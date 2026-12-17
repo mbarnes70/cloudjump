@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build solution
+        run: dotnet build CloudJump.sln -c Release --nologo
+
+      # NOTE: keep this list in sync when test projects are added.
+      # Phase 0 test projects: Protocol (F2), Core (F3).
+      - name: Test (Protocol)
+        run: dotnet test tests/CloudJump.Protocol.Tests -c Release --no-build --nologo
+
+      - name: Test (Core)
+        run: dotnet test tests/CloudJump.Core.Tests -c Release --no-build --nologo
