@@ -10,16 +10,23 @@ namespace CloudJump.App;
 /// named-pipe server; any later launch signals that pipe (to ask the first
 /// instance to activate its window) and exits. This avoids the classic
 /// race where two processes both think they are first.
+///
+/// Implementation notes:
+/// - Message-mode pipes are single-use: after a client disconnects, the server
+///   instance cannot accept another connection, so a fresh server instance is
+///   created for every connection cycle.
+/// - Every error path includes a backoff delay so a persistent failure can
+///   never become a tight loop that saturates the UI thread.
 /// </summary>
 internal sealed class SingleInstanceGuard : IDisposable
 {
     private const string MutexName = "CloudJum…utex";
     private const string PipeName = "CloudJump_SingleInstance_Signal";
+    private const int ErrorBackoffMs = 500;
 
     private Mutex? _mutex;
     private bool _ownsMutex;
     private CancellationTokenSource? _cts;
-    private NamedPipeServerStream? _server;
 
     /// <summary>
     /// Tries to become the single instance. Returns true if this process is
@@ -37,24 +44,9 @@ internal sealed class SingleInstanceGuard : IDisposable
         }
 
         // We are first: host the pipe server so future launches can reach us.
-        try
-        {
-            _server = new NamedPipeServerStream(
-                PipeName,
-                PipeDirection.In,
-                1,
-                PipeTransmissionMode.Message,
-                PipeOptions.Asynchronous);
-            _cts = new CancellationTokenSource();
-            BootLog.Info("Guard: pipe server created, listener started");
-            _ = ListenLoopAsync(_server, _cts.Token, window);
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine("[CloudJump] Pipe server failed: " + ex);
-            // Not fatal: single-instance still works via the mutex; we just
-            // won't get activation signals.
-        }
+        _cts = new CancellationTokenSource();
+        BootLog.Info("Guard: listener started");
+        _ = ListenLoopAsync(_cts.Token, window);
 
         return true;
     }
@@ -70,28 +62,37 @@ internal sealed class SingleInstanceGuard : IDisposable
         }
         catch (TimeoutException)
         {
-            System.Diagnostics.Debug.WriteLine(
-                "[CloudJump] Signal: existing instance not reachable (timed out).",
-                System.Diagnostics.TraceEventType.Information);
+            BootLog.Info("Guard: signal timed out (existing instance not reachable)");
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine("[CloudJump] Signal failed: " + ex);
+            BootLog.Info("Guard: signal failed: " + ex.GetType().Name);
         }
     }
 
-    private async Task ListenLoopAsync(NamedPipeServerStream server, CancellationToken token, Window window)
+    private static async Task ListenLoopAsync(CancellationToken token, Window window)
     {
         var dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+
         while (!token.IsCancellationRequested)
         {
+            NamedPipeServerStream? server = null;
             try
             {
+                server = new NamedPipeServerStream(
+                    PipeName,
+                    PipeDirection.In,
+                    1,
+                    PipeTransmissionMode.Message,
+                    PipeOptions.Asynchronous);
+
                 BootLog.Info("Pipe: waiting for connection");
                 await server.WaitForConnectionAsync(token);
+
                 var buffer = new byte[1];
                 _ = await server.ReadAsync(buffer, 0, 1, token);
                 BootLog.Info("Pipe: signal received");
+
                 dispatcher?.TryEnqueue(() =>
                 {
                     window.AppWindow.Show();
@@ -102,22 +103,34 @@ internal sealed class SingleInstanceGuard : IDisposable
             {
                 break;
             }
-            catch (IOException)
+            catch (Exception ex)
             {
-                // Client disconnected oddly; keep serving.
+                // Transient or permanent pipe error: back off, then retry with a
+                // fresh server instance. Never spin without a delay.
+                BootLog.Info("Pipe: error " + ex.GetType().Name + ", backing off " + ErrorBackoffMs + "ms");
+                try
+                {
+                    await Task.Delay(ErrorBackoffMs, token);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
             }
-            catch (ObjectDisposedException)
+            finally
             {
-                break;
+                try { server?.Dispose(); } catch { /* best effort */ }
             }
         }
+
+        BootLog.Info("Pipe: listener exited");
     }
 
     public void Dispose()
     {
         _cts?.Cancel();
-        _server?.Dispose();
         _cts?.Dispose();
+        _cts = null;
         if (_ownsMutex)
         {
             try { _mutex?.ReleaseMutex(); } catch { /* already released */ }

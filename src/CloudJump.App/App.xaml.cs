@@ -1,5 +1,4 @@
-using System.IO.Pipes;
-using System.Threading;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using CloudJump.App.Tray;
@@ -39,14 +38,29 @@ public partial class App : Application
         // --- Window ----------------------------------------------------
         var windowHandle = WinRT.Interop.WindowNative.GetWindowHandle(_mainWindow);
         var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(windowHandle);
+        _mainWindow.Activate();
+        BootLog.Info("OnLaunched: window activated");
+
         var appWindow = AppWindow.GetFromWindowId(windowId);
         if (appWindow != null)
         {
-            appWindow.Resize(new Windows.Graphics.SizeInt32(900, 600));
+            try
+            {
+                appWindow.Title = "CloudJump";
+                appWindow.Resize(new Windows.Graphics.SizeInt32(900, 600));
+                BootLog.Info("OnLaunched: title+resize applied");
+            }
+            catch (Exception ex)
+            {
+                BootLog.Info("OnLaunched: title/resize FAILED: " + ex);
+            }
         }
-        BootLog.Info("OnLaunched: window resized");
-        _mainWindow.Activate();
-        BootLog.Info("OnLaunched: window activated");
+
+        // AppWindow.Resize is unreliable during OnLaunched in WinUI 3; enforce
+        // the size once via Win32 as well (idempotent if Resize already worked).
+        SetWindowPos(windowHandle, IntPtr.Zero, 0, 0, 900, 600,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        BootLog.Info("OnLaunched: SetWindowPos(900x600) done");
 
         // Closing the window hides it to the tray instead of exiting.
         _mainWindow.AppWindow.Closing += OnWindowClosing;
@@ -88,4 +102,11 @@ public partial class App : Application
         BootLog.Info("UNHANDLED: " + e.Exception);
         e.Handled = true; // keep the app alive in Phase 0
     }
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
 }
