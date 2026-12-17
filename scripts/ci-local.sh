@@ -5,8 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PATH:/c/Program Files/dotnet"
 
-echo "=== Building CloudJump.sln (Release) ==="
-dotnet build CloudJump.sln -c Release --nologo
+echo "=== Building CloudJump.slnx (Release) ==="
+dotnet build CloudJump.slnx -c Release --nologo
 
 shopt -s nullglob
 projs=(tests/*/*.csproj)

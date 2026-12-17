@@ -1,0 +1,306 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cloudjump.dev/schema/protocol.schema.json",
+  "title": "CloudJump Wire Protocol v1",
+  "description": "JSON Schema for CloudJump WebSocket wire protocol messages. See DESIGN.md §7.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "id", "session", "ts", "data"],
+  "properties": {
+    "type": {
+      "type": "string",
+      "description": "Event type identifier",
+      "enum": [
+        "session.hello",
+        "session.capabilities",
+        "frame.push",
+        "audio.push",
+        "task.start",
+        "task.status",
+        "task.done",
+        "plan.line",
+        "tool.call",
+        "act.request",
+        "act.result",
+        "confirm.request",
+        "confirm.response",
+        "decide.request",
+        "decide.response",
+        "mode.set",
+        "stop",
+        "error",
+        "telemetry.tick"
+      ]
+    },
+    "id": {
+      "type": "string",
+      "description": "Unique message ID (UUID v4 recommended)",
+      "minLength": 1
+    },
+    "session": {
+      "type": "string",
+      "description": "Session ID this message belongs to",
+      "minLength": 1
+    },
+    "ts": {
+      "type": "integer",
+      "description": "Unix timestamp in milliseconds (UTC)",
+      "minimum": 1,
+      "maximum": 9999999999999
+    },
+    "data": {
+      "description": "Event-specific payload",
+      "oneOf": [
+        { "$ref": "#/$defs/SessionHelloPayload" },
+        { "$ref": "#/$defs/FramePushPayload" },
+        { "$ref": "#/$defs/AudioPushPayload" },
+        { "$ref": "#/$defs/TaskStartPayload" },
+        { "$ref": "#/$defs/TaskStatusPayload" },
+        { "$ref": "#/$defs/TaskDonePayload" },
+        { "$ref": "#/$defs/PlanLinePayload" },
+        { "$ref": "#/$defs/ToolCallPayload" },
+        { "$ref": "#/$defs/ActRequestPayload" },
+        { "$ref": "#/$defs/ActResultPayload" },
+        { "$ref": "#/$defs/ConfirmRequestPayload" },
+        { "$ref": "#/$defs/ConfirmResponsePayload" },
+        { "$ref": "#/$defs/DecideRequestPayload" },
+        { "$ref": "#/$defs/DecideResponsePayload" },
+        { "$ref": "#/$defs/ModeSetPayload" },
+        { "$ref": "#/$defs/StopPayload" },
+        { "$ref": "#/$defs/ErrorPayload" },
+        { "$ref": "#/$defs/TelemetryTickPayload" }
+      ]
+    }
+  },
+  "$defs": {
+    "ProtocolMode": {
+      "type": "string",
+      "enum": ["dry-run", "background", "drive", "guide"],
+      "description": "Agent operating mode"
+    },
+    "ClientCapabilities": {
+      "type": "array",
+      "description": "Client capability flags",
+      "items": {
+        "type": "string",
+        "enum": ["capture.full", "capture.private", "uia", "draw", "voice.ptt"]
+      },
+      "uniqueItems": true
+    },
+    "FrameKind": {
+      "type": "string",
+      "enum": ["video", "audio"],
+      "description": "Media frame kind"
+    },
+    "SessionHelloPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "capabilities", "mode", "client", "clientVersion"],
+      "properties": {
+        "version": { "type": "string", "description": "Protocol version (e.g., '1.0')" },
+        "capabilities": { "$ref": "#/$defs/ClientCapabilities" },
+        "mode": { "$ref": "#/$defs/ProtocolMode" },
+        "client": { "type": "string", "description": "Client application name", "minLength": 1 },
+        "clientVersion": { "type": "string", "description": "Client application version", "minLength": 1 }
+      }
+    },
+    "FramePushPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "ts", "width", "height", "format", "data", "keyframe"],
+      "properties": {
+        "seq": { "type": "integer", "description": "Frame sequence number", "minimum": 0 },
+        "ts": { "type": "integer", "description": "Frame timestamp (Unix ms)", "minimum": 0 },
+        "width": { "type": "integer", "description": "Frame width in pixels", "minimum": 1, "maximum": 7680 },
+        "height": { "type": "integer", "description": "Frame height in pixels", "minimum": 1, "maximum": 4320 },
+        "format": { "type": "string", "description": "Frame format (e.g., 'jpeg', 'png')", "minLength": 1 },
+        "data": { "type": "string", "description": "Frame data as base64 or binary frame reference", "minLength": 1 },
+        "keyframe": { "type": "boolean", "description": "Whether this frame is a keyframe" }
+      }
+    },
+    "AudioPushPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "ts", "sampleRate", "channels", "format", "data", "durationMs"],
+      "properties": {
+        "seq": { "type": "integer", "description": "Audio sequence number", "minimum": 0 },
+        "ts": { "type": "integer", "description": "Audio timestamp (Unix ms)", "minimum": 0 },
+        "sampleRate": { "type": "integer", "description": "Sample rate in Hz", "minimum": 8000, "maximum": 192000 },
+        "channels": { "type": "integer", "description": "Number of channels", "minimum": 1, "maximum": 8 },
+        "format": { "type": "string", "description": "Audio format (e.g., 'pcm16', 'opus')", "minLength": 1 },
+        "data": { "type": "string", "description": "Audio data as base64 or binary frame reference", "minLength": 1 },
+        "durationMs": { "type": "integer", "description": "Duration in milliseconds", "minimum": 1 }
+      }
+    },
+    "TaskStartPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "description", "targetApp", "mode"],
+      "properties": {
+        "taskId": { "type": "string", "description": "Task ID", "minLength": 1 },
+        "description": { "type": "string", "description": "Task description/text", "minLength": 1 },
+        "targetApp": { "type": "string", "description": "Target application name or process", "minLength": 1 },
+        "mode": { "$ref": "#/$defs/ProtocolMode" }
+      }
+    },
+    "TaskStatusPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "status"],
+      "properties": {
+        "taskId": { "type": "string", "description": "Task ID", "minLength": 1 },
+        "status": { "type": "string", "description": "Current status", "minLength": 1 },
+        "detail": { "type": "string", "description": "Optional detail message" },
+        "progress": { "type": "number", "description": "Progress 0.0-1.0", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "TaskDonePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "result", "success"],
+      "properties": {
+        "taskId": { "type": "string", "description": "Task ID", "minLength": 1 },
+        "result": { "type": "string", "description": "Final result summary", "minLength": 1 },
+        "success": { "type": "boolean", "description": "Whether the task succeeded" },
+        "error": { "type": "string", "description": "Error message if failed" }
+      }
+    },
+    "PlanLinePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "line", "text"],
+      "properties": {
+        "taskId": { "type": "string", "description": "Task ID", "minLength": 1 },
+        "line": { "type": "integer", "description": "Line number in the plan", "minimum": 1 },
+        "text": { "type": "string", "description": "Plan step text", "minLength": 1 },
+        "elementRef": { "type": "string", "description": "Optional element reference (e.g., '#42')" }
+      }
+    },
+    "ToolCallPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "callId", "tool", "arguments"],
+      "properties": {
+        "taskId": { "type": "string", "description": "Task ID", "minLength": 1 },
+        "callId": { "type": "string", "description": "Tool call ID", "minLength": 1 },
+        "tool": { "type": "string", "description": "Tool name", "enum": ["click", "type", "press", "scroll", "drag", "open", "wait", "inspect", "done"] },
+        "arguments": { "type": "object", "description": "Tool arguments as JSON object" }
+      }
+    },
+    "ActRequestPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "actionId", "action", "parameters"],
+      "properties": {
+        "taskId": { "type": "string", "description": "Task ID", "minLength": 1 },
+        "actionId": { "type": "string", "description": "Action ID", "minLength": 1 },
+        "action": { "type": "string", "description": "Action type", "minLength": 1 },
+        "parameters": { "type": "object", "description": "Action parameters" },
+        "elementRef": { "type": "string", "description": "Target element reference" }
+      }
+    },
+    "ActResultPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "actionId", "success", "durationMs"],
+      "properties": {
+        "taskId": { "type": "string", "description": "Task ID", "minLength": 1 },
+        "actionId": { "type": "string", "description": "Action ID", "minLength": 1 },
+        "success": { "type": "boolean", "description": "Whether the action succeeded" },
+        "result": { "type": "object", "description": "Result data" },
+        "error": { "type": "string", "description": "Error message if failed" },
+        "durationMs": { "type": "integer", "description": "Execution time in milliseconds", "minimum": 0 }
+      }
+    },
+    "ConfirmRequestPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "confirmId", "kind", "prompt", "timeoutMs"],
+      "properties": {
+        "taskId": { "type": "string", "description": "Task ID", "minLength": 1 },
+        "confirmId": { "type": "string", "description": "Confirmation ID", "minLength": 1 },
+        "kind": { "type": "string", "description": "Confirmation kind", "enum": ["send", "delete", "pay", "credentials"] },
+        "prompt": { "type": "string", "description": "Human-readable prompt", "minLength": 1 },
+        "timeoutMs": { "type": "integer", "description": "Timeout in milliseconds (0 = no timeout)", "minimum": 0 },
+        "context": { "type": "object", "description": "Additional context data" }
+      }
+    },
+    "ConfirmResponsePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "confirmId", "response"],
+      "properties": {
+        "taskId": { "type": "string", "description": "Task ID", "minLength": 1 },
+        "confirmId": { "type": "string", "description": "Confirmation ID", "minLength": 1 },
+        "response": { "type": "string", "description": "User response", "enum": ["allow", "deny", "timeout"] }
+      }
+    },
+    "DecideRequestPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "decideId", "question", "context", "timeoutMs"],
+      "properties": {
+        "taskId": { "type": "string", "description": "Task ID", "minLength": 1 },
+        "decideId": { "type": "string", "description": "Decision ID", "minLength": 1 },
+        "question": { "type": "string", "description": "Question type", "enum": ["speech-for-me", "step-done", "risky", "plan-stale"] },
+        "context": { "type": "object", "description": "Context data for the decision" },
+        "timeoutMs": { "type": "integer", "description": "Timeout in milliseconds", "minimum": 1 }
+      }
+    },
+    "DecideResponsePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "decideId", "answer", "confidence"],
+      "properties": {
+        "taskId": { "type": "string", "description": "Task ID", "minLength": 1 },
+        "decideId": { "type": "string", "description": "Decision ID", "minLength": 1 },
+        "answer": { "type": "string", "description": "Decision result", "enum": ["yes", "no", "uncertain"] },
+        "confidence": { "type": "number", "description": "Confidence 0.0-1.0", "minimum": 0, "maximum": 1 },
+        "reasoning": { "type": "string", "description": "Optional reasoning" }
+      }
+    },
+    "ModeSetPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {
+        "taskId": { "type": "string", "description": "Task ID (optional for session-wide mode change)" },
+        "mode": { "$ref": "#/$defs/ProtocolMode" },
+        "reason": { "type": "string", "description": "Reason for mode change" }
+      }
+    },
+    "StopPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason"],
+      "properties": {
+        "taskId": { "type": "string", "description": "Task ID (optional for session-wide stop)" },
+        "reason": { "type": "string", "description": "Stop reason", "minLength": 1 },
+        "emergency": { "type": "boolean", "description": "Whether this is an emergency stop (Esc×2)", "default": false }
+      }
+    },
+    "ErrorPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "taskId": { "type": "string", "description": "Task ID (optional)" },
+        "code": { "type": "string", "description": "Error code", "minLength": 1 },
+        "message": { "type": "string", "description": "Human-readable error message", "minLength": 1 },
+        "details": { "type": "object", "description": "Optional error details" },
+        "recoverable": { "type": "boolean", "description": "Whether this error is recoverable", "default": false }
+      }
+    },
+    "TelemetryTickPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "phase", "durationMs"],
+      "properties": {
+        "taskId": { "type": "string", "description": "Task ID", "minLength": 1 },
+        "phase": { "type": "string", "description": "Phase name", "enum": ["observation", "transport", "inference", "dispatch", "app-response", "feedback"] },
+        "durationMs": { "type": "integer", "description": "Duration in milliseconds", "minimum": 0 },
+        "metrics": { "type": "object", "description": "Additional metrics" }
+      }
+    }
+  }
+}

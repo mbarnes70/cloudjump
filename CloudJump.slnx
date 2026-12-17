@@ -1,2 +1,7 @@
 <Solution>
+  <Project Path="src/CloudJump.App/CloudJump.App.csproj" />
+  <Project Path="src/CloudJump.Core/CloudJump.Core.csproj" />
+  <Project Path="src/CloudJump.Protocol/CloudJump.Protocol.csproj" />
+  <Project Path="tests/CloudJump.Core.Tests/CloudJump.Core.Tests.csproj" />
+  <Project Path="tests/CloudJump.Protocol.Tests/CloudJump.Protocol.Tests.csproj" />
 </Solution>
