@@ -5,7 +5,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsPackable>false</IsPackable>
-    <EnableDefaultItems>false</EnableDefaultItems>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
@@ -15,8 +14,5 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\CloudJump.Brain\CloudJump.Brain.csproj" />
     <ProjectReference Include="..\..\src\CloudJump.Protocol\CloudJump.Protocol.csproj" />
-  </ItemGroup>
-  <ItemGroup>
-    <Compile Include="Transport\*.cs" />
   </ItemGroup>
 </Project>
