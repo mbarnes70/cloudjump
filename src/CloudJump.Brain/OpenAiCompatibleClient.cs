@@ -1,0 +1,560 @@
+/// <summary>
+/// An OpenAI-compatible HTTP client for the ProviderLayer.
+/// Communicates with any OpenAI-compatible endpoint (llama.cpp, vLLM, LM Studio, Ollama, Qwen4, etc.).
+/// Uses System.Net.Http.Json — no SDKs required.
+/// </summary>
+namespace CloudJump.Brain;
+
+using System.Net.Http;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+/// <summary>
+/// Configuration for the OpenAiCompatibleClient.
+/// </summary>
+public class OpenAiCompatibleClientOptions
+{
+    /// <summary>The base URL of the provider (e.g. http://192.168.5.70:8096 or http://localhost:1234).</summary>
+    public string BaseUrl { get; set; } = string.Empty;
+
+    /// <summary>The name of the environment variable containing the API key, or null if none (e.g. for LAN servers).</summary>
+    public string? ApiKeyEnvironmentVariable { get; set; }
+
+    /// <summary>Default timeout in seconds for HTTP requests.</summary>
+    public int DefaultTimeoutSeconds { get; set; } = 120;
+}
+
+/// <summary>
+/// A request sent to the openai-compatible chat completions endpoint.
+/// </summary>
+internal class ChatCompletionRequest
+{
+    /// <summary>The model name.</summary>
+    public string Model { get; set; } = string.Empty;
+
+    /// <summary>The messages, in OpenAI wire format.</summary>
+    public List<WireMessage> Messages { get; set; } = new();
+
+    /// <summary>Tool definitions in OpenAI wire format (null when the request has no tools).</summary>
+    public List<WireToolDefinition>? Tools { get; set; }
+
+    /// <summary>Reasoning effort level: "none" (default), "low", "medium", "high". Snake_case on the wire.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("reasoning_effort")]
+    public string? ReasoningEffort { get; set; }
+
+    /// <summary>The temperature for sampling.</summary>
+    public double Temperature { get; set; } = 0.7;
+
+    /// <summary>Maximum number of tokens to generate. Snake_case on the wire.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("max_tokens")]
+    public int MaxTokens { get; set; } = 4096;
+}
+
+/// <summary>
+/// A chat message in OpenAI wire format (role is a lowercase string, not the enum).
+/// </summary>
+internal class WireMessage
+{
+    /// <summary>One of "system", "user", "assistant", "tool".</summary>
+    public string Role { get; set; } = "user";
+
+    /// <summary>The message text.</summary>
+    public string Content { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// A tool definition in OpenAI wire format: {"type":"function","function":{"name":...,"parameters":...}}.
+/// </summary>
+internal class WireToolDefinition
+{
+    /// <summary>Always "function".</summary>
+    public string Type { get; set; } = "function";
+
+    /// <summary>The function spec.</summary>
+    public WireFunctionSpec Function { get; set; } = new();
+}
+
+/// <summary>
+/// The function part of a wire tool definition.
+/// </summary>
+internal class WireFunctionSpec
+{
+    /// <summary>The tool name.</summary>
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>The JSON schema of the tool's parameters (raw JSON node).</summary>
+    public System.Text.Json.Nodes.JsonNode? Parameters { get; set; }
+}
+
+/// <summary>
+/// A choice returned by the chat completions endpoint.
+/// </summary>
+internal class ChatCompletionChoice
+{
+    /// <summary>The index of the choice.</summary>
+    public int Index { get; set; }
+
+    /// <summary>The message produced by the model.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public WireMessage Message { get; set; } = new();
+
+    /// <summary>The finish reason.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("finish_reason")]
+    public string? FinishReason { get; set; }
+
+    /// <summary>The tool calls, if any.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("tool_calls")]
+    public List<WireToolCall>? ToolCalls { get; set; }
+}
+
+/// <summary>
+/// A tool call returned by the chat completions endpoint (nested function object).
+/// </summary>
+internal class WireToolCall
+{
+    /// <summary>The ID of the tool call.</summary>
+    public string Id { get; set; } = string.Empty;
+
+    /// <summary>The type of the tool call ("function").</summary>
+    public string Type { get; set; } = "function";
+
+    /// <summary>The function name + arguments.</summary>
+    public WireFunctionCall Function { get; set; } = new();
+}
+
+/// <summary>
+/// The function payload of a wire tool call.
+/// </summary>
+internal class WireFunctionCall
+{
+    /// <summary>The name of the function.</summary>
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>The JSON arguments (string, per OpenAI spec).</summary>
+    public string Arguments { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// The response from the chat completions endpoint.
+/// </summary>
+internal class ChatCompletionResponse
+{
+    /// <summary>The object type.</summary>
+    public string Object { get; set; } = "chat.completion";
+
+    /// <summary>The model that generated the response.</summary>
+    public string Model { get; set; } = string.Empty;
+
+    /// <summary>The choices (API returns an array).</summary>
+    public List<ChatCompletionChoice> Choices { get; set; } = new();
+
+    /// <summary>Usage statistics.</summary>
+    public ChatCompletionUsage? Usage { get; set; }
+}
+
+/// <summary>
+/// Usage statistics from the chat completions response.
+/// </summary>
+internal class ChatCompletionUsage
+{
+    /// <summary>Prompt tokens.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("prompt_tokens")]
+    public int PromptTokens { get; set; }
+
+    /// <summary>Completion tokens.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("completion_tokens")]
+    public int CompletionTokens { get; set; }
+}
+
+/// <summary>
+/// An OpenAI-compatible chat completions client.
+/// </summary>
+public class OpenAiCompatibleClient
+{
+    private readonly HttpClient _httpClient;
+    private readonly string _baseUrl;
+    private readonly string? _apiKey;
+    private readonly int _defaultTimeoutSeconds;
+
+    /// <summary>
+    /// Creates a new OpenAiCompatibleClient.
+    /// </summary>
+    /// <param name="options">Configuration options.</param>
+    public OpenAiCompatibleClient(OpenAiCompatibleClientOptions options)
+    {
+        _baseUrl = options.BaseUrl ?? throw new ArgumentNullException(nameof(options.BaseUrl));
+        _apiKey = options.ApiKeyEnvironmentVariable != null
+            ? Environment.GetEnvironmentVariable(options.ApiKeyEnvironmentVariable)
+            : null;
+
+        _defaultTimeoutSeconds = options.DefaultTimeoutSeconds;
+
+        _httpClient = new HttpClient
+        {
+            Timeout = TimeSpan.FromSeconds(_defaultTimeoutSeconds)
+        };
+
+        // If an API key environment variable is configured, add it as an Authorization header
+        if (!string.IsNullOrEmpty(_apiKey))
+        {
+            _httpClient.DefaultRequestHeaders.Add("Authorization", $"Bearer {_apiKey}");
+        }
+    }
+
+    /// <summary>
+    /// Sends a chat completion request to the provider.
+    /// </summary>
+    /// <param name="req">The planner request containing messages and options.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The planner response.</returns>
+    /// <exception cref="ProviderUnreachableException">When the server is unreachable or times out.</exception>
+    /// <exception cref="ProviderBadResponseException">When the server returns an error status.</exception>
+    /// <exception cref="ModelNotAvailableException">When the requested model is not available.</exception>
+    public async Task<PlannerResponse> CompleteAsync(PlannerRequest req, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var requestUrl = BuildUrl("/chat/completions");
+
+        // Build the request body
+        var chatRequest = new ChatCompletionRequest
+        {
+            Model = req.Model,
+            Messages = req.Messages.Select(m => new WireMessage { Role = RoleToString(m.Role), Content = m.Content }).ToList(),
+            Temperature = req.Temperature,
+            MaxTokens = req.MaxTokens
+        };
+
+        // Attach tool definitions when the planner provided any
+        if (req.ToolDefinitions is { Count: > 0 })
+        {
+            chatRequest.Tools = req.ToolDefinitions
+                .Select(td => new WireToolDefinition
+                {
+                    Function = new WireFunctionSpec
+                    {
+                        Name = td.Name,
+                        Parameters = System.Text.Json.Nodes.JsonNode.Parse(td.JsonSchema)
+                    }
+                })
+                .ToList();
+        }
+
+        // Add reasoning_effort if specified (Qwen4/llama.cpp accept it)
+        if (!string.IsNullOrEmpty(req.ReasoningEffort))
+        {
+            chatRequest.ReasoningEffort = req.ReasoningEffort;
+        }
+
+        // First attempt: send with reasoning_effort if specified
+        try
+        {
+            var bodyJson = JsonSerializer.Serialize(chatRequest,
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+
+            var content = new StringContent(bodyJson, Encoding.UTF8, "application/json");
+
+            var response = await _httpClient.PostAsync(requestUrl, content, ct);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                // If 400 on reasoning_effort, retry once without it
+                if (response.StatusCode == System.Net.HttpStatusCode.BadRequest &&
+                    !string.IsNullOrEmpty(chatRequest.ReasoningEffort))
+                {
+                    // Retry without reasoning_effort
+                    var retryRequest = new ChatCompletionRequest
+                    {
+                        Model = chatRequest.Model,
+                        Messages = chatRequest.Messages,
+                        Temperature = chatRequest.Temperature,
+                        MaxTokens = chatRequest.MaxTokens
+                        // No ReasoningEffort field
+                    };
+
+                    var retryBodyJson = JsonSerializer.Serialize(retryRequest,
+                        new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+                    var retryContent = new StringContent(retryBodyJson, Encoding.UTF8, "application/json");
+
+                    var retryResponse = await _httpClient.PostAsync(requestUrl, retryContent, ct);
+
+                    if (!retryResponse.IsSuccessStatusCode)
+                    {
+                        throw ProviderBadResponseException.Create(retryResponse.StatusCode, _baseUrl,
+                            await retryResponse.Content.ReadAsStringAsync(ct));
+                    }
+
+                    return ReadPlannerResponse(retryResponse);
+                }
+
+                throw ProviderBadResponseException.Create(response.StatusCode, _baseUrl,
+                    await response.Content.ReadAsStringAsync(ct));
+            }
+
+            return ReadPlannerResponse(response);
+        }
+        catch (TaskCanceledException) when (ct.IsCancellationRequested == false)
+        {
+            throw new ProviderUnreachableException(_baseUrl, $"Provider at {_baseUrl} did not respond within the timeout period.", null);
+        }
+        catch (HttpRequestException) when (ct.IsCancellationRequested == false)
+        {
+            throw new ProviderUnreachableException(_baseUrl, $"Provider at {_baseUrl} is unreachable.", null);
+        }
+    }
+
+    /// <summary>
+    /// Probes the provider for its capabilities by querying GET {base}/v1/models.
+    /// </summary>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The provider capabilities.</exception>
+    public async Task<ProviderCapabilities> ProbeAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var requestUrl = BuildUrl("/models");
+
+        try
+        {
+            var response = await _httpClient.GetAsync(requestUrl, ct);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                // If we can't fetch models, return capabilities from static table
+                // Fall back to known capabilities for common servers
+                return ProviderCapabilitiesFromConfigOrDefault();
+            }
+
+            var modelsJson = await response.Content.ReadAsStringAsync(ct);
+            var models = JsonSerializer.Deserialize<ModelsResponse>(modelsJson,
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+
+            // Static capability table based on known provider behaviors
+            return ProbeCapabilitiesFromModels(models);
+        }
+        catch (TaskCanceledException) when (ct.IsCancellationRequested == false)
+        {
+            throw new ProviderUnreachableException(_baseUrl, $"Provider at {_baseUrl} did not respond during probe.", null);
+        }
+        catch (HttpRequestException)
+        {
+            throw new ProviderUnreachableException(_baseUrl, $"Provider at {_baseUrl} is unreachable during probe.", null);
+        }
+    }
+
+    private static ProviderCapabilities ProbeCapabilitiesFromModels(ModelsResponse? models)
+    {
+        if (models?.Data == null || models.Data.Count == 0)
+        {
+            // No models info available; return default capabilities
+            return new ProviderCapabilities(
+                supportsTools: false,
+                supportsVision: false,
+                contextWindow: null);
+        }
+
+        var firstModel = models.Data[0];
+
+        // Build a capability table based on model name/identifier
+        bool supportsTools = SupportsToolsForModel(firstModel.Id);
+        bool supportsVision = SupportsVisionForModel(firstModel.Id);
+        int? contextWindow = ContextWindowForModel(firstModel.Id);
+
+        return new ProviderCapabilities(supportsTools, supportsVision, contextWindow);
+    }
+
+    /// <summary>
+    /// Default fallback capabilities when probing fails.
+    /// </summary>
+    private static ProviderCapabilities ProviderCapabilitiesFromConfigOrDefault()
+    {
+        // Default: assume basic capabilities; specific values will be filled in per-probe
+        return new ProviderCapabilities(
+            supportsTools: false,
+            supportsVision: false,
+            contextWindow: null);
+    }
+
+    private static bool SupportsToolsForModel(string modelId)
+    {
+        // Check known models/aliases that support tool calling
+        var toolSupportingModels = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "qwen4", "qwen", "llama", "llama2", "llama3", "llama3.1",
+            "mixtral", "gemini", "gpt-4", "gpt-3.5",
+            "default", "default-model"
+        };
+
+        return toolSupportingModels.Contains(modelId);
+    }
+
+    private static bool SupportsVisionForModel(string modelId)
+    {
+        // Qwen4 and other multimodal models support vision
+        var visionSupportingModels = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "qwen4", "qwen", "vision", "llava", "idefics",
+            "mllama", "mllama3", "palm", "claude",
+            "default", "default-model"
+        };
+
+        return visionSupportingModels.Contains(modelId);
+    }
+
+    private static int? ContextWindowForModel(string modelId)
+    {
+        // Known context windows
+        var contextWindows = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["qwen4"] = 131072,
+            ["qwen"] = 32768,
+            ["gpt-4"] = 8192,
+            ["gpt-4o"] = 128000,
+            ["gpt-3.5"] = 16384,
+            ["default"] = 32768,
+            ["default-model"] = 32768
+        };
+
+        if (contextWindows.TryGetValue(modelId, out var window))
+        {
+            return window;
+        }
+
+        // Try to extract a number from the model ID if it looks like "name-128k" etc.
+        var match = System.Text.RegularExpressions.Regex.Match(modelId, @"(\d+)(k|K|ktokens?)?");
+        if (match.Success)
+        {
+            if (int.TryParse(match.Groups[1].Value, out var num))
+            {
+                // Convert to tokens based on the suffix
+                var suffix = match.Groups[2].Value.ToLower();
+                if (suffix == "k" || suffix == "ktokens")
+                {
+                    return num * 1000;
+                }
+                else if (string.IsNullOrEmpty(suffix))
+                {
+                    return num;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static string EnsureTrailingSlash(string url)
+    {
+        if (url.EndsWith('/'))
+            return url;
+        return url + '/';
+    }
+
+    /// <summary>
+    /// Builds a full endpoint URL from the base URL and an API path (e.g. "/chat/completions").
+    /// Handles base URLs that already include a trailing "/v1" or "/v1/" segment, so we never
+    /// produce a doubled "/v1/v1/..." path.
+    /// </summary>
+    private string BuildUrl(string apiPath)
+    {
+        var baseUrl = EnsureTrailingSlash(_baseUrl);
+        // Strip a trailing "/v1/" or "/v1" segment if present so we can re-add a single canonical prefix.
+        if (baseUrl.EndsWith("v1/", StringComparison.OrdinalIgnoreCase))
+        {
+            baseUrl = baseUrl.Substring(0, baseUrl.Length - 3); // drop the "v1/"
+        }
+        else if (baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+        {
+            baseUrl = EnsureTrailingSlash(baseUrl.Substring(0, baseUrl.Length - 3)); // drop "/v1", keep the slash
+        }
+
+        // Ensure exactly one leading slash on the path.
+        if (!apiPath.StartsWith('/'))
+        {
+            apiPath = "/" + apiPath;
+        }
+
+        return baseUrl + "v1" + apiPath;
+    }
+
+    private static PlannerResponse ReadPlannerResponse(HttpResponseMessage response)
+    {
+        using var stream = response.Content.ReadAsStreamAsync().Result;
+        var chatResponse = JsonSerializer.Deserialize<ChatCompletionResponse>(stream,
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+
+        var choice = chatResponse is { Choices.Count: > 0 } ? chatResponse.Choices[0] : null;
+
+        var content = choice?.Message?.Content ?? string.Empty;
+        var finishReason = string.IsNullOrEmpty(choice?.FinishReason) ? "stop" : choice!.FinishReason!;
+
+        // Parse tool calls if present (nested function object per OpenAI spec)
+        List<ToolCall>? parsedToolCalls = null;
+        if (choice?.ToolCalls is { Count: > 0 } toolCalls)
+        {
+            parsedToolCalls = new List<ToolCall>();
+            foreach (var tc in toolCalls)
+            {
+                if (tc?.Function is null) continue;
+                var id = string.IsNullOrEmpty(tc.Id) ? Guid.NewGuid().ToString("N") : tc.Id;
+                var args = string.IsNullOrEmpty(tc.Function.Arguments) ? "{}" : tc.Function.Arguments;
+                parsedToolCalls.Add(new ToolCall(id, tc.Function.Name, args));
+            }
+            if (parsedToolCalls.Count == 0) parsedToolCalls = null;
+        }
+
+        var usage = chatResponse?.Usage;
+        var parsedUsage = usage != null
+            ? new Usage(usage.PromptTokens, usage.CompletionTokens)
+            : new Usage(0, 0);
+
+        return new PlannerResponse(content, parsedToolCalls, finishReason, parsedUsage);
+    }
+
+    /// <summary>
+    /// Maps a MessageRole enum value to its OpenAI wire-format string.
+    /// </summary>
+    private static string RoleToString(MessageRole role) => role switch
+    {
+        MessageRole.System => "system",
+        MessageRole.User => "user",
+        MessageRole.Assistant => "assistant",
+        MessageRole.Tool => "tool",
+        _ => "user"
+    };
+}
+
+/// <summary>
+/// Root model for /v1/models response.
+/// </summary>
+internal class ModelsResponse
+{
+    /// <summary>The data array.</summary>
+    public List<ModelInfo> Data { get; set; } = new();
+
+    /// <summary>The object type.</summary>
+    public string Object { get; set; } = "list";
+
+    /// <summary>First page number.</summary>
+    public int? Page { get; set; }
+
+    /// <summary>Number of items per page.</summary>
+    public int? PerPage { get; set; }
+}
+
+/// <summary>
+/// Information about a model.
+/// </summary>
+internal class ModelInfo
+{
+    /// <summary>The model name/id.</summary>
+    public string Id { get; set; } = string.Empty;
+
+    /// <summary>The object type.</summary>
+    public string Object { get; set; } = "model";
+
+    /// <summary>The model's ownership entity.</summary>
+    public string OwnedBy { get; set; } = string.Empty;
+}
