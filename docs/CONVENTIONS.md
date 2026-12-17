@@ -20,7 +20,7 @@ code, designs only.
 | `src/CloudJump.App/` | freellmapi-1 |
 | `src/CloudJump.Protocol/`, `tests/CloudJump.Protocol.Tests/` | freellmapi-2 |
 | `src/CloudJump.Core/`, `tests/CloudJump.Core.Tests/` | freellmapi-3 |
-| `docs/`, `.github/`, `scripts/`, `CloudJump.sln`, `AGENTS.md`, everything else | orchestrator only |
+| `docs/`, `.github/`, `scripts/`, `CloudJump.slnx`, `AGENTS.md`, everything else | orchestrator only |
 
 Workers share ONE repo concurrently: never edit files outside your assigned directories,
 never reorganize or reformat shared files.
@@ -31,7 +31,7 @@ never reorganize or reformat shared files.
 2. Build/test ONLY your own project: `dotnet build src/<Proj>/<Proj>.csproj`,
    `dotnet test tests/<Proj>.Tests/<Proj>.Tests.csproj`. Never build or test the whole
    solution (other agents are mid-work in it).
-3. Do not edit `CloudJump.sln` — the orchestrator adds projects at merge time.
+3. Do not edit `CloudJump.slnx` — the orchestrator adds projects at merge time.
 4. Report only what you actually ran and observed. Paste real command output into the
    task comment. If a build fails, paste the real error. Never fabricate results,
    line numbers, or file contents.

@@ -19,7 +19,7 @@ jobs:
           dotnet-version: '10.0.x'
 
       - name: Build solution
-        run: dotnet build CloudJump.sln -c Release --nologo
+        run: dotnet build CloudJump.slnx -c Release --nologo
 
       # NOTE: keep this list in sync when test projects are added.
       # Phase 0 test projects: Protocol (F2), Core (F3).
