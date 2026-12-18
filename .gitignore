@@ -3,6 +3,7 @@ bin/
 obj/
 out/
 artifacts/
+/replay/
 *.user
 *.suo
 .vs/

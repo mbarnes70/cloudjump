@@ -18,8 +18,14 @@ code, designs only.
 | Path | Owner |
 |---|---|
 | `src/CloudJump.App/` | freellmapi-1 |
+| `src/CloudJump.InstantCmds/`, `tests/CloudJump.InstantCmds.Tests/` | freellmapi-1 |
+| `src/CloudJump.Uia/`, `tests/CloudJump.Uia.Tests/` | freellmapi-1 |
 | `src/CloudJump.Protocol/`, `tests/CloudJump.Protocol.Tests/` | freellmapi-2 |
+| `src/CloudJump.Capture/`, `tests/CloudJump.Capture.Tests/` | freellmapi-2 |
+| `src/CloudJump.Input/`, `tests/CloudJump.Input.Tests/` | freellmapi-2 |
 | `src/CloudJump.Core/`, `tests/CloudJump.Core.Tests/` | freellmapi-3 |
+| `src/CloudJump.Brain/`, `tests/CloudJump.Brain.Tests/` | freellmapi-3 |
+| `src/CloudJump.Safety/`, `tests/CloudJump.Safety.Tests/` | orchestrator |
 | `docs/`, `.github/`, `scripts/`, `CloudJump.slnx`, `AGENTS.md`, everything else | orchestrator only |
 
 Workers share ONE repo concurrently: never edit files outside your assigned directories,
