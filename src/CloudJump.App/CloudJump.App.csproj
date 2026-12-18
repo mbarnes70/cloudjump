@@ -31,10 +31,15 @@
                             FakeProvider, OpenAiCompatibleClient, replay events.
          CloudJump.InstantCmds -> the real InstantCommandMatcher (exists since P1-1);
                             passed to PlannerSession via Brain's InstantCommandMatcherAdapter.
-         CloudJump.Safety -> ConfirmationGate, RiskModel, SafetyConfig for confirmation pill (P2-6). -->
+         CloudJump.Safety -> ConfirmationGate, RiskModel, SafetyConfig for confirmation pill (P2-6);
+                            SafetyService facade for the real wiring (SafetyComposition).
+         CloudJump.Input  -> InputService, RealUIAPatternDriver, RealInputSink (gated by Safety).
+         CloudJump.Capture -> CaptureService + ExcludeListCapturePolicy (policy enforcement). -->
     <ProjectReference Include="..\CloudJump.Core\CloudJump.Core.csproj" />
     <ProjectReference Include="..\CloudJump.Brain\CloudJump.Brain.csproj" />
     <ProjectReference Include="..\CloudJump.InstantCmds\CloudJump.InstantCmds.csproj" />
     <ProjectReference Include="..\CloudJump.Safety\CloudJump.Safety.csproj" />
+    <ProjectReference Include="..\CloudJump.Input\CloudJump.Input.csproj" />
+    <ProjectReference Include="..\CloudJump.Capture\CloudJump.Capture.csproj" />
   </ItemGroup>
 </Project>

@@ -42,6 +42,10 @@ namespace CloudJump.App
         private readonly ConfirmationGate _gate;
         private readonly ConfirmationPillPresenter _pillPresenter;
 
+        // Phase 2 wiring: real safety composition (SafetyService + InputService + CaptureService).
+        private SafetyComposition? _composition;
+        private SessionMode _defaultMode = SessionMode.DryRun;
+
         // Track added steps to prevent duplicates (CallId is unique per action)
         private readonly HashSet<string> _addedCallIds = [];
 
@@ -83,9 +87,20 @@ namespace CloudJump.App
 
             _uiQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
 
-            // Initialize confirmation gate + presenter (uses the same SafetyConfig instance
-            // so the AutoProceedCheck toggle mutates the live config).
-            _gate = new ConfirmationGate(_safetyConfig);
+            // Phase 2 wiring: compose the real SafetyService (gate + kill switch +
+            // takeover + gated InputService + policy-gated CaptureService). The pill
+            // presenter binds to SafetyService.Confirmations, so pills raised by the
+            // real safety flow render through the same presenter. The shared
+            // _safetyConfig instance keeps the AutoProceedCheck toggle live.
+            _composition = SafetyComposition.Create(_safetyConfig, _defaultMode);
+            _gate = _composition.PillGate;
+            _composition.Safety.Stopped += OnSafetyStopped;
+            _composition.Safety.StartMonitoring();
+            BootLog.Info(_composition.Safety.HooksActive
+                ? $"[safety] composed (mode={_composition.Safety.Mode}); kill-switch hooks active"
+                : $"[safety] composed (mode={_composition.Safety.Mode}); kill-switch hooks FAILED: {_composition.Safety.HookFailureDetail}");
+            this.Closed += OnWindowClosed;
+
             _pillPresenter = new ConfirmationPillPresenter(
                 _gate,
                 _pills,
@@ -107,6 +122,7 @@ namespace CloudJump.App
             if (!string.IsNullOrWhiteSpace(s.Provider.Model)) _model = s.Provider.Model;
             if (!string.IsNullOrWhiteSpace(s.Provider.ApiKeyEnvVar)) _apiKeyEnv = s.Provider.ApiKeyEnvVar;
             if (!string.IsNullOrWhiteSpace(s.Provider.ReasoningEffort)) _reasoningEffort = s.Provider.ReasoningEffort;
+            _defaultMode = s.Mode.DefaultMode;
         }
 
         private void LoadFakeScriptIfConfigured()
@@ -147,6 +163,14 @@ namespace CloudJump.App
         private void OnRunClicked(object sender, RoutedEventArgs e)
         {
             if (_running) return;
+
+            // If a kill switch / takeover stopped the safety service earlier,
+            // restart it so the new session isn't vetoed at the gate.
+            if (_composition is { } comp && comp.Safety.IsStopped)
+            {
+                comp.Safety.Restart(_defaultMode);
+                BootLog.Info($"[safety] restarted for new session (mode={comp.Safety.Mode})");
+            }
 
             var taskText = TaskInput.Text.Trim();
             if (string.IsNullOrWhiteSpace(taskText)) return;
@@ -316,6 +340,37 @@ namespace CloudJump.App
             _cts?.Cancel();
             // Also cancel any pending confirmations so nothing is left in flight.
             _pillPresenter.CancelAllPending();
+        }
+
+        /// <summary>
+        /// SafetyService stopped everything (Esc×2 kill switch or takeover).
+        /// The service is already stopped and input released by the facade;
+        /// tear down the running demo session and surface the reason.
+        /// </summary>
+        private void OnSafetyStopped(object? sender, SafetyStoppedEventArgs e)
+        {
+            BootLog.Info($"[safety] stopped: {e.Reason}");
+            _cts?.Cancel();
+            // Cancel pills BEFORE queuing the status message, so the presenter's
+            // "cancelling all pending" doesn't overwrite our final status line.
+            _pillPresenter.CancelAllPending();
+            _uiQueue.TryEnqueue(() =>
+            {
+                _running = false;
+                RunButton.IsEnabled = true;
+                StopButton.IsEnabled = false;
+                _timer?.Stop();
+                _timer = null;
+                PhaseLabel.Text = "stopped";
+                StatusLine.Text = $"Stopped by safety ({e.Reason}) — press Run to restart";
+            });
+        }
+
+        private void OnWindowClosed(object sender, WindowEventArgs e)
+        {
+            // Stop kill-switch hooks and release anything held before the process exits.
+            _composition?.Dispose();
+            _composition = null;
         }
 
         private void OnTestConfirmation(object sender, RoutedEventArgs e)
