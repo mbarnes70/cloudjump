@@ -1,0 +1,357 @@
+/// <summary>
+/// Real screen-capture adapter: Windows.Graphics.Capture (WinRT) → D3D11 texture →
+/// CPU staging readback → BGRA32 buffer → downscale ≤1920 → JPEG q75.
+/// </summary>
+/// <remarks>
+/// Projections: the inbox Microsoft.Windows.SDK.NET / WinRT.Runtime projections that ship
+/// with the net10.0-windows10.0.19041.0 TFM (no CsWinRT NuGet needed). The D3D11 COM
+/// interop uses Vortice.Direct3D11 — hand-rolling ID3D11DeviceContext's ~90-slot vtable
+/// is error-prone; a maintained SharpGen interop package is the minimal safe dependency.
+/// </remarks>
+namespace CloudJump.Capture;
+
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+using Windows.Graphics.Capture;
+using Windows.Graphics.DirectX;
+using Windows.Graphics.DirectX.Direct3D11;
+using Vortice.Direct3D11;
+using Vortice.DXGI;
+using WinRT;
+
+public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
+{
+    private readonly Channel<FrameData> _channel = Channel.CreateUnbounded<FrameData>(
+        new UnboundedChannelOptions { SingleReader = false, SingleWriter = true });
+    private readonly IntPtr _hmonitor;
+    private readonly int _maxWidth;
+
+    private ID3D11Device? _device;
+    private ID3D11DeviceContext? _context;
+    private ID3D11Texture2D? _staging;
+    private Direct3D11CaptureFramePool? _framePool;
+    private GraphicsCaptureSession? _session;
+    private GraphicsCaptureItem? _item;
+    private long _sequence;
+    private bool _completed;
+    private readonly object _lock = new();
+
+    /// <summary>WinRT activation interop for creating a capture item from an HMONITOR.</summary>
+    [ComImport]
+    [Guid("3628E81B-3CAC-4C60-B7F4-23CE0E0C3356")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IGraphicsCaptureItemInterop
+    {
+        IntPtr CreateForWindow(IntPtr window, ref Guid iid);
+        IntPtr CreateForMonitor(IntPtr hmon, ref Guid iid);
+    }
+
+    /// <summary>COM access to the D3D11 texture behind a WinRT IDirect3DSurface.</summary>
+    [ComImport]
+    [Guid("A9B3D012-3DF2-4EE3-B8D1-8695F457D3C1")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDirect3DDxgiInterfaceAccess
+    {
+        IntPtr GetInterface([In] ref Guid iid);
+    }
+
+    // IID_IGraphicsCaptureItem
+    private static readonly Guid IID_IGraphicsCaptureItem = new("79C3F95B-31F7-4EC2-A464-632EF5D30760");
+    // IID_ID3D11Texture2D
+    private static readonly Guid IID_ID3D11Texture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
+
+    /// <summary>
+    /// Creates a frame source for the given monitor (HMONITOR). Phase 1: one monitor per
+    /// instance; instantiate several for multi-monitor.
+    /// </summary>
+    public GraphicsCaptureFrameSource(IntPtr hmonitor, int maxWidth = 1920)
+    {
+        if (hmonitor == IntPtr.Zero)
+        {
+            throw new ArgumentException("Monitor handle must not be zero.", nameof(hmonitor));
+        }
+
+        _hmonitor = hmonitor;
+        _maxWidth = maxWidth;
+    }
+
+    /// <summary>Starts the capture session. Throws on headless/unsupported sessions.</summary>
+    public void Start()
+    {
+        if (!GraphicsCaptureSession.IsSupported())
+        {
+            throw new PlatformNotSupportedException(
+                "Windows.Graphics.Capture is not supported on this session (headless or older OS).");
+        }
+
+        Vortice.Direct3D11.D3D11.D3D11CreateDevice(
+            null,
+            Vortice.Direct3D.DriverType.Hardware,
+            DeviceCreationFlags.BgraSupport,
+            new[]
+            {
+                Vortice.Direct3D.FeatureLevel.Level_11_1,
+                Vortice.Direct3D.FeatureLevel.Level_11_0,
+                Vortice.Direct3D.FeatureLevel.Level_10_1,
+                Vortice.Direct3D.FeatureLevel.Level_10_0
+            },
+            out _device!,
+            out _context!).CheckError();
+
+        // Wrap the D3D11 device as a WinRT IDirect3DDevice.
+        using var dxgiDevice = _device!.QueryInterface<IDXGIDevice>();
+        var hr2 = CreateDirect3D11DeviceFromDXGIDevice(dxgiDevice.NativePointer, out var inspectable);
+        Marshal.ThrowExceptionForHR(hr2);
+        IDirect3DDevice direct3DDevice;
+        try
+        {
+            direct3DDevice = MarshalInspectable<object>.FromAbi(inspectable) is IDirect3DDevice d
+                ? d
+                : throw new InvalidOperationException("Failed to wrap D3D11 device as IDirect3DDevice.");
+        }
+        finally
+        {
+            Marshal.Release(inspectable);
+        }
+
+        // GraphicsCaptureItem for the monitor via IGraphicsCaptureItemInterop.
+        var factory = WinRT.ActivationFactory.Get("Windows.Graphics.Capture.GraphicsCaptureItem");
+        var interop = factory.AsInterface<IGraphicsCaptureItemInterop>();
+        var iid = IID_IGraphicsCaptureItem;
+        var itemPtr = interop.CreateForMonitor(_hmonitor, ref iid);
+        try
+        {
+            _item = GraphicsCaptureItem.FromAbi(itemPtr);
+        }
+        finally
+        {
+            Marshal.Release(itemPtr);
+        }
+
+        _framePool = Direct3D11CaptureFramePool.CreateFreeThreaded(
+            direct3DDevice,
+            DirectXPixelFormat.B8G8R8A8UIntNormalized,
+            2,
+            _item.Size);
+        _framePool.FrameArrived += OnFrameArrived;
+        _session = _framePool.CreateCaptureSession(_item);
+        _session.StartCapture();
+    }
+
+    /// <inheritdoc />
+    public IAsyncEnumerable<FrameData> GetFramesAsync() => _channel.Reader.ReadAllAsync();
+
+    private void OnFrameArrived(Direct3D11CaptureFramePool sender, object args)
+    {
+        try
+        {
+            using var frame = sender.TryGetNextFrame();
+            if (frame == null)
+            {
+                return;
+            }
+
+            var frameData = ProcessFrame(frame);
+            if (frameData != null && !_completed)
+            {
+                _channel.Writer.TryWrite(frameData);
+            }
+        }
+        catch (Exception)
+        {
+            // Frame-processing failure (e.g. device lost) — skip this frame.
+        }
+    }
+
+    private FrameData? ProcessFrame(Direct3D11CaptureFrame frame)
+    {
+        // Retrieve the underlying D3D11 texture from the WinRT surface.
+        var surfaceAbi = MarshalInterface<IDirect3DSurface>.FromManaged(frame.Surface);
+        try
+        {
+            var access = (IDirect3DDxgiInterfaceAccess)Marshal.GetObjectForIUnknown(surfaceAbi);
+            var iidTex = IID_ID3D11Texture2D;
+            var texPtr = access.GetInterface(ref iidTex);
+            using var tex = new ID3D11Texture2D(texPtr);
+
+            var desc = tex.Description;
+            int width = (int)desc.Width;
+            int height = (int)desc.Height;
+
+            lock (_lock)
+            {
+                // Ensure a matching CPU-readable staging texture.
+                if (_staging == null)
+                {
+                    _staging = _device!.CreateTexture2D(new Texture2DDescription
+                    {
+                        Width = (uint)width,
+                        Height = (uint)height,
+                        MipLevels = 1,
+                        ArraySize = 1,
+                        Format = desc.Format,
+                        SampleDescription = new SampleDescription(1, 0),
+                        Usage = ResourceUsage.Staging,
+                        BindFlags = BindFlags.None,
+                        CPUAccessFlags = CpuAccessFlags.Read,
+                        MiscFlags = ResourceOptionFlags.None
+                    });
+                }
+
+                _context!.CopyResource(_staging!, tex);
+
+                var mapped = _context!.Map(_staging!, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
+                var pixels = new byte[width * height * 4];
+                try
+                {
+                    int srcRowPitch = (int)mapped.RowPitch;
+                    unsafe
+                    {
+                        byte* src = (byte*)mapped.DataPointer;
+                        fixed (byte* dst = pixels)
+                        {
+                            for (int y = 0; y < height; y++)
+                            {
+                                Buffer.MemoryCopy(src + (long)y * srcRowPitch, dst + (long)y * width * 4, width * 4, width * 4);
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    _context.Unmap(_staging!, 0);
+                }
+
+                return BuildFrameData(pixels, width, height);
+            }
+        }
+        finally
+        {
+            Marshal.Release(surfaceAbi);
+        }
+    }
+
+    private FrameData BuildFrameData(byte[] pixels, int width, int height)
+    {
+        // Downscale to ≤1920 wide, preserving aspect ratio.
+        var (downW, downH) = CaptureService.DownscaleDimensions(width, height, _maxWidth);
+        byte[] downPixels = pixels;
+        byte[] jpeg;
+
+        if (downW != width || downH != height)
+        {
+            unsafe
+            {
+                fixed (byte* p = pixels)
+                {
+                    using var bmp = new Bitmap(width, height, width * 4, PixelFormat.Format32bppArgb, (IntPtr)p);
+                    using var downBmp = new Bitmap(downW, downH, PixelFormat.Format32bppArgb);
+                    using (var g = Graphics.FromImage(downBmp))
+                    {
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(bmp, 0, 0, downW, downH);
+                    }
+
+                    jpeg = EncodeJpeg(downBmp);
+
+                    var rect = new Rectangle(0, 0, downW, downH);
+                    var bmpData = downBmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                    try
+                    {
+                        downPixels = new byte[Math.Abs(bmpData.Stride) * downH];
+                        Marshal.Copy(bmpData.Scan0, downPixels, 0, downPixels.Length);
+                    }
+                    finally
+                    {
+                        downBmp.UnlockBits(bmpData);
+                    }
+                }
+            }
+        }
+        else
+        {
+            unsafe
+            {
+                fixed (byte* p = pixels)
+                {
+                    using var bmp = new Bitmap(width, height, width * 4, PixelFormat.Format32bppArgb, (IntPtr)p);
+                    jpeg = EncodeJpeg(bmp);
+                }
+            }
+        }
+
+        var metadata = MonitorMetadata.ForMonitor(_hmonitor, downW, downH);
+        return new FrameData
+        {
+            Pixels = downPixels,
+            JpegBytes = jpeg,
+            Metadata = metadata,
+            Timestamp = DateTime.UtcNow,
+            Width = downW,
+            Height = downH,
+            Sequence = (ulong)Interlocked.Increment(ref _sequence) - 1
+        };
+    }
+
+    private static byte[] EncodeJpeg(Bitmap bmp)
+    {
+        var encoders = ImageCodecInfo.GetImageEncoders();
+        var jpegCodec = Array.Find(encoders, e => e.MimeType == "image/jpeg");
+        using var ms = new MemoryStream();
+        if (jpegCodec != null)
+        {
+            using var encParams = new EncoderParameters(1);
+            encParams.Param[0] = new EncoderParameter(Encoder.Quality, 75L);
+            bmp.Save(ms, jpegCodec, encParams);
+        }
+        else
+        {
+            bmp.Save(ms, ImageFormat.Jpeg);
+        }
+
+        return ms.ToArray();
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_completed)
+        {
+            return;
+        }
+
+        _completed = true;
+        if (_framePool != null)
+        {
+            _framePool.FrameArrived -= OnFrameArrived;
+        }
+
+        _session?.Dispose();
+        _framePool?.Dispose();
+        _item = null;
+        lock (_lock)
+        {
+            _staging?.Dispose();
+            _staging = null;
+        }
+
+        _context?.Dispose();
+        _device?.Dispose();
+        _channel.Writer.TryComplete();
+    }
+
+    /// <inheritdoc />
+    public ValueTask DisposeAsync()
+    {
+        Dispose();
+        return ValueTask.CompletedTask;
+    }
+
+    [DllImport("d3d11.dll", EntryPoint = "CreateDirect3D11DeviceFromDXGIDevice", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+    private static extern int CreateDirect3D11DeviceFromDXGIDevice(IntPtr dxgiDevice, out IntPtr graphicsDevice);
+}

@@ -2,6 +2,12 @@
   <Project Path="src/CloudJump.App/CloudJump.App.csproj" />
   <Project Path="src/CloudJump.Core/CloudJump.Core.csproj" />
   <Project Path="src/CloudJump.Protocol/CloudJump.Protocol.csproj" />
+  <Project Path="src/CloudJump.InstantCmds/CloudJump.InstantCmds.csproj" />
+  <Project Path="src/CloudJump.Capture/CloudJump.Capture.csproj" />
+  <Project Path="src/CloudJump.Brain/CloudJump.Brain.csproj" />
   <Project Path="tests/CloudJump.Core.Tests/CloudJump.Core.Tests.csproj" />
   <Project Path="tests/CloudJump.Protocol.Tests/CloudJump.Protocol.Tests.csproj" />
+  <Project Path="tests/CloudJump.InstantCmds.Tests/CloudJump.InstantCmds.Tests.csproj" />
+  <Project Path="tests/CloudJump.Capture.Tests/CloudJump.Capture.Tests.csproj" />
+  <Project Path="tests/CloudJump.Brain.Tests/CloudJump.Brain.Tests.csproj" />
 </Solution>
