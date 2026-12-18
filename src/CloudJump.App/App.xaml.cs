@@ -47,7 +47,8 @@ public partial class App : Application
             try
             {
                 appWindow.Title = "CloudJump";
-                appWindow.Resize(new Windows.Graphics.SizeInt32(900, 600));
+                // Use 1200 effective pixels width to accommodate settings row at all DPI scalings
+                appWindow.Resize(new Windows.Graphics.SizeInt32(1200, 600));
                 BootLog.Info("OnLaunched: title+resize applied");
             }
             catch (Exception ex)
@@ -58,9 +59,11 @@ public partial class App : Application
 
         // AppWindow.Resize is unreliable during OnLaunched in WinUI 3; enforce
         // the size once via Win32 as well (idempotent if Resize already worked).
-        SetWindowPos(windowHandle, IntPtr.Zero, 0, 0, 900, 600,
+        // Use physical pixels: at 150% scaling, 1200 DIPs = 1800 physical pixels.
+        // We use 1800 to handle 150% scaling; 1200 DIPs should be visible.
+        SetWindowPos(windowHandle, IntPtr.Zero, 0, 0, 1800, 600,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        BootLog.Info("OnLaunched: SetWindowPos(900x600) done");
+        BootLog.Info("OnLaunched: SetWindowPos(1800x600) done");
 
         // Closing the window hides it to the tray instead of exiting.
         _mainWindow.AppWindow.Closing += OnWindowClosing;

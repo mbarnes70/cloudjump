@@ -24,4 +24,15 @@
          in-box System.Drawing facade); without the reference the type is missing. -->
     <PackageReference Include="System.Drawing.Common" Version="9.0.0" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Phase 1 dry-run console wiring (task P1-5):
+         CloudJump.Core  -> ConfigStore (settings) + LogSetup (logging).
+         CloudJump.Brain -> PlannerSession, IPlannerClient, RecordingDryRunExecutor,
+                            FakeProvider, OpenAiCompatibleClient, replay events.
+         CloudJump.InstantCmds -> the real InstantCommandMatcher (exists since P1-1);
+                            passed to PlannerSession via Brain's InstantCommandMatcherAdapter. -->
+    <ProjectReference Include="..\CloudJump.Core\CloudJump.Core.csproj" />
+    <ProjectReference Include="..\CloudJump.Brain\CloudJump.Brain.csproj" />
+    <ProjectReference Include="..\CloudJump.InstantCmds\CloudJump.InstantCmds.csproj" />
+  </ItemGroup>
 </Project>

@@ -1,14 +1,86 @@
 <Window
     x:Class="CloudJump.App.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Grid Background="#FF1E1E1E">
-        <TextBlock
-            x:Name="PlaceholderText"
-            HorizontalAlignment="Center"
-            VerticalAlignment="Center"
-            Foreground="#FFCCCCCC"
-            FontSize="18"
-            Text="CloudJump — Phase 0 skeleton" />
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:CloudJump.App">
+    <Grid x:Name="RootGrid" Background="#FF1E1E1E" Padding="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Row 0: minimal planner settings (endpoint / model / provider type) -->
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8" Margin="0,0,0,4">
+            <TextBlock Text="Endpoint:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Margin="0,0,4,0" />
+            <TextBox x:Name="EndpointBox" Width="240" MaxLength="300"
+                     LostFocus="OnSettingsLostFocus"
+                     ToolTipService.ToolTip="OpenAI-compatible base URL (e.g. http://192.168.5.70:8096/v1). Saved to settings on change." />
+            <TextBlock Text="Model:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Margin="12,0,4,0" />
+            <TextBox x:Name="ModelBox" Width="120" MaxLength="100"
+                     LostFocus="OnSettingsLostFocus"
+                     ToolTipService.ToolTip="Planner model name. Saved to settings on change." />
+            <TextBlock Text="Provider:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Margin="12,0,4,0" />
+            <TextBox x:Name="ProviderBox" Width="120" MaxLength="40"
+                     LostFocus="OnSettingsLostFocus"
+                     ToolTipService.ToolTip="&quot;fake&quot; for dev demos (scripted via env CJ_DEV_FAKE_SCRIPT) or &quot;openai-compatible&quot; for a real server." />
+        </StackPanel>
+
+        <!-- Row 1: task input (Enter runs, Shift+Enter newline) + Run / Stop. -->
+        <Grid Grid.Row="1" Margin="0,12,0,4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="TaskInput" Grid.Column="0"
+                     AcceptsReturn="True" TextWrapping="Wrap"
+                     VerticalAlignment="Top" Height="80"
+                     KeyDown="OnTaskKeyDown"
+                     ToolTipService.ToolTip="Type the task. Enter runs it; Shift+Enter adds a newline." />
+            <Button x:Name="RunButton" Grid.Column="1" Content="Run" MinWidth="72" Margin="8,0,8,0"
+                    Click="OnRunClicked" VerticalAlignment="Top"
+                    ToolTipService.ToolTip="Start the dry-run session." />
+            <Button x:Name="StopButton" Grid.Column="2" Content="Stop" MinWidth="72"
+                    Click="OnStopClicked" VerticalAlignment="Top" IsEnabled="False"
+                    ToolTipService.ToolTip="Cancels the in-flight dry-run session." />
+        </Grid>
+
+        <!-- Row 2: live phase indicator + step timeline. -->
+        <StackPanel Grid.Row="2" Margin="0,8,0,8">
+            <TextBlock x:Name="PhaseLabel" Text="idle" Foreground="#FF6FD3FF" FontSize="16" FontWeight="SemiBold" />
+            <ListView x:Name="Timeline" Margin="0,8,0,0" SelectionMode="None"
+                      ItemsSource="{Binding Steps}">
+                <ListView.ItemTemplate>
+                    <DataTemplate>
+                        <Grid Margin="0,2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="70" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="120" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="{Binding TurnPrefix}" Foreground="#FF8A8A8A" />
+                            <TextBlock Grid.Column="1" Text="{Binding Detail}" Foreground="#FFDDDDDD" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Grid.Column="2" Text="{Binding Status}" Foreground="#FF66CC66" TextAlignment="Right" />
+                        </Grid>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+        </StackPanel>
+
+        <!-- Row 3: status line (session status, scrubbed error, replay path, elapsed) + copy. -->
+        <Grid Grid.Row="3">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" x:Name="StatusLine"
+                       Foreground="#FFAAAAAA" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Content="Copy replay path" MinWidth="120" Margin="8,0,0,0"
+                    Click="OnCopyReplayPath" x:Name="CopyButton" IsEnabled="False"
+                    VerticalAlignment="Center"
+                    ToolTipService.ToolTip="Copies the replay log path to the clipboard." />
+        </Grid>
     </Grid>
 </Window>
