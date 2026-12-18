@@ -47,6 +47,11 @@ internal class ChatCompletionRequest
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasoningEffort { get; set; }
 
+    /// <summary>OpenAI-style structured output constraint: {"type":"json_schema","json_schema":{...}}. Snake_case on the wire; omitted when null (free-form planning).</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("response_format")]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ResponseFormatWire? ResponseFormat { get; set; }
+
     /// <summary>The temperature for sampling.</summary>
     public double Temperature { get; set; } = 0.7;
 
@@ -89,6 +94,19 @@ internal class WireFunctionSpec
 
     /// <summary>The JSON schema of the tool's parameters (raw JSON node).</summary>
     public System.Text.Json.Nodes.JsonNode? Parameters { get; set; }
+}
+
+/// <summary>
+/// A response format constraint in OpenAI wire format: {"type":"json_schema","json_schema":{...}}.
+/// </summary>
+internal class ResponseFormatWire
+{
+    /// <summary>Always "json_schema" in this implementation.</summary>
+    public string Type { get; set; } = "json_schema";
+
+    /// <summary>The JSON schema (raw JSON node) the response content must conform to.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("json_schema")]
+    public System.Text.Json.Nodes.JsonNode? JsonSchema { get; set; }
 }
 
 /// <summary>
@@ -261,6 +279,15 @@ public class OpenAiCompatibleClient
             chatRequest.ReasoningEffort = req.ReasoningEffort;
         }
 
+        // Attach response_format when a JSON schema constraint was requested (decider layer)
+        if (!string.IsNullOrEmpty(req.JsonSchema))
+        {
+            chatRequest.ResponseFormat = new ResponseFormatWire
+            {
+                JsonSchema = System.Text.Json.Nodes.JsonNode.Parse(req.JsonSchema)
+            };
+        }
+
         // First attempt: send with reasoning_effort if specified
         try
         {
@@ -283,7 +310,8 @@ public class OpenAiCompatibleClient
                         Model = chatRequest.Model,
                         Messages = chatRequest.Messages,
                         Temperature = chatRequest.Temperature,
-                        MaxTokens = chatRequest.MaxTokens
+                        MaxTokens = chatRequest.MaxTokens,
+                        ResponseFormat = chatRequest.ResponseFormat
                         // No ReasoningEffort field
                     };
 

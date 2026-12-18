@@ -142,6 +142,13 @@ public class PlannerRequest
     public IReadOnlyList<ToolDefinition>? ToolDefinitions { get; }
 
     /// <summary>
+    /// Optional JSON schema that the model's response content must conform to
+    /// (sent as OpenAI-style <c>response_format: {"type":"json_schema","json_schema":...}</c>).
+    /// Used by the decider layer for bounded structured answers; null for free-form planning.
+    /// </summary>
+    public string? JsonSchema { get; }
+
+    /// <summary>
     /// The desired reasoning effort level.
     /// "none" (default), "low", "medium", or "high".
     /// </summary>
@@ -160,13 +167,15 @@ public class PlannerRequest
     /// <param name="temperature">Sampling temperature.</param>
     /// <param name="maxTokens">Maximum tokens to generate.</param>
     /// <param name="toolDefinitions">Optional tool definitions.</param>
+    /// <param name="jsonSchema">Optional JSON schema constraining the response content (decider layer).</param>
     public PlannerRequest(
         IReadOnlyList<ChatMessage> messages,
         string model,
         string reasoningEffort = "none",
         double temperature = 0.7,
         int maxTokens = 4096,
-        IReadOnlyList<ToolDefinition>? toolDefinitions = null)
+        IReadOnlyList<ToolDefinition>? toolDefinitions = null,
+        string? jsonSchema = null)
     {
         Messages = messages ?? throw new ArgumentNullException(nameof(messages));
         Model = model ?? throw new ArgumentNullException(nameof(model));
@@ -174,6 +183,7 @@ public class PlannerRequest
         Temperature = temperature;
         MaxTokens = maxTokens;
         ToolDefinitions = toolDefinitions;
+        JsonSchema = jsonSchema;
     }
 }
 
