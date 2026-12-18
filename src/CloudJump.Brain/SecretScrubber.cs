@@ -32,8 +32,9 @@ public static class SecretScrubbber
             "<scrubbed>");
 
         // 3. Mask query string key=value pairs where value looks like a key
+        // Handles both "?key=value" and "&key=value" as well as "key=value" at start
         result = Regex.Replace(result,
-            @"[?&](api_key|auth|token|secret|password)\s*=\s*\S+",
+            @"(?<=^|[?&])(api_key|auth|token|secret|password)\s*=\s*\S+",
             m => m.Groups[1].Value + "=<scrubbed>");
 
         return result;

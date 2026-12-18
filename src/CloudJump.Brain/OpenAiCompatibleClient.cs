@@ -39,10 +39,12 @@ internal class ChatCompletionRequest
     public List<WireMessage> Messages { get; set; } = new();
 
     /// <summary>Tool definitions in OpenAI wire format (null when the request has no tools).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public List<WireToolDefinition>? Tools { get; set; }
 
-    /// <summary>Reasoning effort level: "none" (default), "low", "medium", "high". Snake_case on the wire.</summary>
+    /// <summary>Reasoning effort level: "none" (default), "low", "medium", "high". Snake_case on the wire; omitted when null (retry-without fallback).</summary>
     [System.Text.Json.Serialization.JsonPropertyName("reasoning_effort")]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasoningEffort { get; set; }
 
     /// <summary>The temperature for sampling.</summary>
@@ -184,6 +186,16 @@ public class OpenAiCompatibleClient
     /// </summary>
     /// <param name="options">Configuration options.</param>
     public OpenAiCompatibleClient(OpenAiCompatibleClientOptions options)
+        : this(options, httpClient: null)
+    {
+    }
+
+    /// <summary>
+    /// Creates a new OpenAiCompatibleClient with a custom HttpClient for testing.
+    /// </summary>
+    /// <param name="options">Configuration options.</param>
+    /// <param name="httpClient">Custom HttpClient for testing; if null, a default HttpClient is created.</param>
+    internal OpenAiCompatibleClient(OpenAiCompatibleClientOptions options, HttpClient? httpClient = null)
     {
         _baseUrl = options.BaseUrl ?? throw new ArgumentNullException(nameof(options.BaseUrl));
         _apiKey = options.ApiKeyEnvironmentVariable != null
@@ -192,7 +204,7 @@ public class OpenAiCompatibleClient
 
         _defaultTimeoutSeconds = options.DefaultTimeoutSeconds;
 
-        _httpClient = new HttpClient
+        _httpClient = httpClient ?? new HttpClient
         {
             Timeout = TimeSpan.FromSeconds(_defaultTimeoutSeconds)
         };
@@ -330,7 +342,7 @@ public class OpenAiCompatibleClient
 
             var modelsJson = await response.Content.ReadAsStringAsync(ct);
             var models = JsonSerializer.Deserialize<ModelsResponse>(modelsJson,
-                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true });
 
             // Static capability table based on known provider behaviors
             return ProbeCapabilitiesFromModels(models);

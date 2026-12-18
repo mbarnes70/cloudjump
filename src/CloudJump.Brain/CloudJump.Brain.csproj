@@ -7,5 +7,9 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\CloudJump.Protocol\CloudJump.Protocol.csproj" />
+    <ProjectReference Include="..\..\src\CloudJump.InstantCmds\CloudJump.InstantCmds.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="CloudJump.Brain.Tests" />
   </ItemGroup>
 </Project>
