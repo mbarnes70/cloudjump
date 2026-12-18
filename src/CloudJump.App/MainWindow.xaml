@@ -2,9 +2,11 @@
     x:Class="CloudJump.App.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="using:CloudJump.App">
+    xmlns:local="using:CloudJump.App"
+    xmlns:confirm="clr-namespace:CloudJump.App.Confirmations;assembly=CloudJump.App">
     <Grid x:Name="RootGrid" Background="#FF1E1E1E" Padding="8">
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -27,10 +29,12 @@
                      ToolTipService.ToolTip="&quot;fake&quot; for dev demos (scripted via env CJ_DEV_FAKE_SCRIPT) or &quot;openai-compatible&quot; for a real server." />
         </StackPanel>
 
-        <!-- Row 1: task input (Enter runs, Shift+Enter newline) + Run / Stop. -->
+        <!-- Row 1: task input (Enter runs, Shift+Enter newline) + Run / Stop + Test confirm. -->
         <Grid Grid.Row="1" Margin="0,12,0,4">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
@@ -45,13 +49,51 @@
             <Button x:Name="StopButton" Grid.Column="2" Content="Stop" MinWidth="72"
                     Click="OnStopClicked" VerticalAlignment="Top" IsEnabled="False"
                     ToolTipService.ToolTip="Cancels the in-flight dry-run session." />
+            <Button x:Name="TestConfirmButton" Grid.Column="3" Content="Test confirmation" MinWidth="110" Margin="8,0,8,0"
+                    Click="OnTestConfirmation" VerticalAlignment="Top"
+                    ToolTipService.ToolTip="Opens a sample confirmation pill (20 s countdown) through the real ConfirmationGate." />
+            <CheckBox x:Name="AutoProceedCheck" Grid.Column="4" Content="Auto-proceed on timeout"
+                      IsChecked="True" VerticalAlignment="Top" Margin="8,0,0,0"
+                      ToolTipService.ToolTip="When checked, the pill auto-Allows on expiry; unchecked → auto-Denies (SafetyConfig.CountdownAutoProceeds)." />
         </Grid>
 
-        <!-- Row 2: live phase indicator + step timeline. -->
-        <StackPanel Grid.Row="2" Margin="0,8,0,8">
+        <!-- Row 2: confirmation pills (ItemsControl bound to Pills collection). -->
+        <ItemsControl x:Name="ConfirmationPills" Grid.Row="2" Margin="0,8,0,8"
+                      ItemsSource="{x:Bind Pills, Mode=OneWay}">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                    <Border Background="#FF33290F" BorderBrush="#FFFFA500" BorderThickness="1"
+                            CornerRadius="12" Padding="12,8" Margin="0,0,0,4"
+                            HorizontalAlignment="Left">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <TextBlock Text="{Binding DisplayText}"
+                                       Foreground="#FFFFF0D0" VerticalAlignment="Center" FontSize="14" />
+                            <Button Content="Cancel" MinWidth="64"
+                                    Click="OnPillCancel"
+                                    DataContext="{Binding}"
+                                    Foreground="#FFDDDDDD"
+                                    Background="#FF442200"
+                                    BorderBrush="#FFFFA500"
+                                    BorderThickness="1"
+                                    ToolTipService.ToolTip="Deny this action." />
+                            <Button Content="Now" MinWidth="64"
+                                    Click="OnPillNow"
+                                    DataContext="{Binding}"
+                                    Foreground="#FF1E1E1E"
+                                    Background="#FFFFA500"
+                                    BorderThickness="0"
+                                    ToolTipService.ToolTip="Allow this action immediately." />
+                        </StackPanel>
+                    </Border>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <!-- Row 3: live phase indicator + step timeline. -->
+        <StackPanel Grid.Row="3" Margin="0,8,0,8">
             <TextBlock x:Name="PhaseLabel" Text="idle" Foreground="#FF6FD3FF" FontSize="16" FontWeight="SemiBold" />
             <ListView x:Name="Timeline" Margin="0,8,0,0" SelectionMode="None"
-                      ItemsSource="{Binding Steps}">
+                      ItemsSource="{x:Bind Steps, Mode=OneWay}">
                 <ListView.ItemTemplate>
                     <DataTemplate>
                         <Grid Margin="0,2">
@@ -69,8 +111,8 @@
             </ListView>
         </StackPanel>
 
-        <!-- Row 3: status line (session status, scrubbed error, replay path, elapsed) + copy. -->
-        <Grid Grid.Row="3">
+        <!-- Row 4: status line (session status, scrubbed error, replay path, elapsed) + copy. -->
+        <Grid Grid.Row="4">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />

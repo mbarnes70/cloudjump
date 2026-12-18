@@ -6,12 +6,14 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using CloudJump.App.Confirmations;
 using CloudJump.App.Tray;
 using CloudJump.Brain;
 using CloudJump.Brain.Planner;
 using CloudJump.Core.Logging;
 using CloudJump.Core.Settings;
 using CloudJump.InstantCmds;
+using CloudJump.Safety;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -26,6 +28,7 @@ namespace CloudJump.App
         private readonly ConfigStore _configStore;
         private readonly ProviderSidecar _sidecar;
         private readonly ObservableCollection<StepRow> _steps = [];
+        private readonly ObservableCollection<ConfirmationPillViewModel> _pills = [];
         private readonly Microsoft.UI.Dispatching.DispatcherQueue _uiQueue;
         private Microsoft.UI.Xaml.DispatcherTimer? _timer;
         private DateTime _phaseStartTime;
@@ -33,6 +36,11 @@ namespace CloudJump.App
         private Task? _runningTask;
         private bool _running;
         private string? _replayPath;
+
+        // === Confirmation pill wiring (P2-6) ===
+        private readonly SafetyConfig _safetyConfig = new();
+        private readonly ConfirmationGate _gate;
+        private readonly ConfirmationPillPresenter _pillPresenter;
 
         // Track added steps to prevent duplicates (CallId is unique per action)
         private readonly HashSet<string> _addedCallIds = [];
@@ -74,9 +82,24 @@ namespace CloudJump.App
             RootGrid.DataContext = this;
 
             _uiQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+
+            // Initialize confirmation gate + presenter (uses the same SafetyConfig instance
+            // so the AutoProceedCheck toggle mutates the live config).
+            _gate = new ConfirmationGate(_safetyConfig);
+            _pillPresenter = new ConfirmationPillPresenter(
+                _gate,
+                _pills,
+                _safetyConfig,
+                marshal: a => _uiQueue.TryEnqueue(() => a()),
+                log: msg =>
+                {
+                    BootLog.Info($"[confirm] {msg}");
+                    _uiQueue.TryEnqueue(() => StatusLine.Text = msg);
+                });
         }
 
         public ObservableCollection<StepRow> Steps => _steps;
+        public ObservableCollection<ConfirmationPillViewModel> Pills => _pills;
 
         private void ApplyLoadedSettings(AppSettings s)
         {
@@ -291,6 +314,38 @@ namespace CloudJump.App
         {
             if (!_running) return;
             _cts?.Cancel();
+            // Also cancel any pending confirmations so nothing is left in flight.
+            _pillPresenter.CancelAllPending();
+        }
+
+        private void OnTestConfirmation(object sender, RoutedEventArgs e)
+        {
+            // Apply the current AutoProceedCheck state to the shared SafetyConfig.
+            _safetyConfig.CountdownAutoProceeds = AutoProceedCheck.IsChecked == true;
+
+            var request = new ConfirmationRequest(
+                ConfirmId: Guid.NewGuid().ToString("N"),
+                Category: RiskCategory.Send,
+                Prompt: "Send test email?",
+                CountdownMs: 20_000);
+
+            _ = _gate.RequestAsync(request);
+        }
+
+        private void OnPillCancel(object sender, RoutedEventArgs e)
+        {
+            if (sender is FrameworkElement fe && fe.DataContext is ConfirmationPillViewModel vm)
+            {
+                vm.Cancel();
+            }
+        }
+
+        private void OnPillNow(object sender, RoutedEventArgs e)
+        {
+            if (sender is FrameworkElement fe && fe.DataContext is ConfirmationPillViewModel vm)
+            {
+                vm.Now();
+            }
         }
 
         private void OnTaskKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
