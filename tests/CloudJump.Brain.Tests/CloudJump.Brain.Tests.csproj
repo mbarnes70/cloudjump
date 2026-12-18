@@ -14,5 +14,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\CloudJump.Brain\CloudJump.Brain.csproj" />
     <ProjectReference Include="..\..\src\CloudJump.Protocol\CloudJump.Protocol.csproj" />
+    <ProjectReference Include="..\..\src\CloudJump.InstantCmds\CloudJump.InstantCmds.csproj" />
   </ItemGroup>
 </Project>
