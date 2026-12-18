@@ -30,7 +30,9 @@ public class PermissiveCapturePolicy : ICapturePolicy
 }
 
 /// <summary>
-/// Exclude-list implementation: captures everything except processes in the exclude list.
+/// Exclude-list implementation: captures everything except processes in the user's
+/// exclude list AND processes in the always-refused HardRefusals set (DESIGN.md §6.1:
+/// the hard-refusal rule can never be overridden by the user's exclude list).
 /// </summary>
 public class ExcludeListCapturePolicy : ICapturePolicy
 {
@@ -44,5 +46,14 @@ public class ExcludeListCapturePolicy : ICapturePolicy
     }
 
     /// <inheritdoc />
-    public bool ShouldCapture(string processName) => !_excludeList.Contains(processName);
+    public bool ShouldCapture(string processName)
+    {
+        // Hard refusal applies even when not on the user's exclude list.
+        if (HardRefusals.IsRefused(processName))
+        {
+            return false;
+        }
+
+        return !_excludeList.Contains(processName);
+    }
 }

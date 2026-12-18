@@ -60,14 +60,16 @@ public sealed class CapturePolicyTests
     }
 
     [Fact]
-    public void ExcludeListCapturePolicy_EmptyList_AllowsAll()
+    public void ExcludeListCapturePolicy_EmptyList_AllowsNonHardRefused()
     {
         // Arrange
         var policy = new ExcludeListCapturePolicy(Array.Empty<string>());
 
         // Act & Assert
         Assert.True(policy.ShouldCapture("anything"));
-        Assert.True(policy.ShouldCapture("WindowsTerminal"));
+
+        // Hard refusals apply even with an empty exclude list (DESIGN.md §6.1).
+        Assert.False(policy.ShouldCapture("WindowsTerminal"));
     }
 
     [Fact]

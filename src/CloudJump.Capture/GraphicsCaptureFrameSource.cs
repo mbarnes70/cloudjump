@@ -30,6 +30,8 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
         new UnboundedChannelOptions { SingleReader = false, SingleWriter = true });
     private readonly IntPtr _hmonitor;
     private readonly int _maxWidth;
+    private readonly ICapturePolicy? _policy;
+    private readonly Func<CaptureSourceContext>? _sourceIdentityProvider;
 
     private ID3D11Device? _device;
     private ID3D11DeviceContext? _context;
@@ -66,10 +68,18 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
     private static readonly Guid IID_ID3D11Texture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
 
     /// <summary>
-    /// Creates a frame source for the given monitor (HMONITOR). Phase 1: one monitor per
-    /// instance; instantiate several for multi-monitor.
+    /// Creates a frame source with a capture exclusion policy.
+    /// If <paramref name="sourceIdentityProvider"/> is supplied, it is consulted per frame
+    /// BEFORE any readback/downscale/JPEG encode: refused frames are dropped and never
+    /// encoded or emitted (DESIGN.md §6.1 / §9 enforcement point). The provider's
+    /// identity is always attached to the emitted frame (attribution does not depend on
+    /// policy configuration); without a provider the frame carries a Desktop-kind source.
     /// </summary>
-    public GraphicsCaptureFrameSource(IntPtr hmonitor, int maxWidth = 1920)
+    public GraphicsCaptureFrameSource(
+        IntPtr hmonitor,
+        int maxWidth = 1920,
+        ICapturePolicy? policy = null,
+        Func<CaptureSourceContext>? sourceIdentityProvider = null)
     {
         if (hmonitor == IntPtr.Zero)
         {
@@ -78,6 +88,8 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
 
         _hmonitor = hmonitor;
         _maxWidth = maxWidth;
+        _policy = policy;
+        _sourceIdentityProvider = sourceIdentityProvider;
     }
 
     /// <summary>Starts the capture session. Throws on headless/unsupported sessions.</summary>
@@ -156,7 +168,26 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
                 return;
             }
 
-            var frameData = ProcessFrame(frame);
+            // Source identity: from the provider when one is supplied, otherwise a
+            // Desktop-kind default (monitor capture has no per-window identity yet).
+            // Attribution is attached to the emitted frame independent of policy config.
+            var source = _sourceIdentityProvider != null
+                ? _sourceIdentityProvider()
+                : new CaptureSourceContext
+                {
+                    Kind = CaptureSourceKind.Desktop,
+                    ProcessName = string.Empty,
+                    WindowTitle = string.Empty,
+                    WindowHandle = 0
+                };
+
+            // Enforcement point: consult the policy BEFORE readback/downscale/encode.
+            if (!CapturePolicyGate.ShouldEmit(_policy, source))
+            {
+                return; // refused — drop before encode, never emitted
+            }
+
+            var frameData = ProcessFrame(frame, source);
             if (frameData != null && !_completed)
             {
                 _channel.Writer.TryWrite(frameData);
@@ -168,7 +199,7 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
         }
     }
 
-    private FrameData? ProcessFrame(Direct3D11CaptureFrame frame)
+    private FrameData? ProcessFrame(Direct3D11CaptureFrame frame, CaptureSourceContext source)
     {
         // Retrieve the underlying D3D11 texture from the WinRT surface.
         var surfaceAbi = MarshalInterface<IDirect3DSurface>.FromManaged(frame.Surface);
@@ -227,7 +258,7 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
                     _context.Unmap(_staging!, 0);
                 }
 
-                return BuildFrameData(pixels, width, height);
+                return BuildFrameData(pixels, width, height, source);
             }
         }
         finally
@@ -236,7 +267,7 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
         }
     }
 
-    private FrameData BuildFrameData(byte[] pixels, int width, int height)
+    private FrameData BuildFrameData(byte[] pixels, int width, int height, CaptureSourceContext source)
     {
         // Downscale to ≤1920 wide, preserving aspect ratio.
         var (downW, downH) = CaptureService.DownscaleDimensions(width, height, _maxWidth);
@@ -294,7 +325,8 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
             Timestamp = DateTime.UtcNow,
             Width = downW,
             Height = downH,
-            Sequence = (ulong)Interlocked.Increment(ref _sequence) - 1
+            Sequence = (ulong)Interlocked.Increment(ref _sequence) - 1,
+            Source = source
         };
     }
 

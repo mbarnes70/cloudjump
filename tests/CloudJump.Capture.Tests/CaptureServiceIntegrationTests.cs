@@ -104,6 +104,39 @@ public sealed class CaptureServiceIntegrationTests
         Assert.True(frameCount >= 1, "Should receive at least one frame");
     }
 
+    [Fact]
+    public async Task CaptureService_EmittedFrames_CarryNonNullSource()
+    {
+        // Regression: the GDI producer must attach the source identity it computed
+        // for the policy gate to the emitted FrameData too — attribution must not
+        // depend on policy configuration, and a downstream PolicyGateFrameSource
+        // must see an attributable frame (a null Source would silently bypass the
+        // exclude list via the gate's legacy-frame branch).
+        await using var captureService = new CaptureService();
+        FrameData? frame = null;
+
+        try
+        {
+            await foreach (var f in captureService.GetFramesAsync())
+            {
+                frame = f;
+                break; // one frame is enough
+            }
+        }
+        catch (Exception ex) when (IsHeadlessOrRdpError(ex))
+        {
+            return; // headless/RDP — skip
+        }
+
+        if (frame == null)
+        {
+            return; // no frame received — likely headless/RDP
+        }
+
+        Assert.NotNull(frame.Source);
+        Assert.Equal(CaptureSourceKind.Desktop, frame.Source!.Kind);
+    }
+
     private static bool IsHeadlessOrRdpError(Exception ex)
     {
         var msg = ex.Message.ToLowerInvariant();

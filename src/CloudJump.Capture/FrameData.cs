@@ -14,6 +14,13 @@ public sealed class FrameData
     /// <summary>Per-monitor DPI/metadata (scale factor + bounds).</summary>
     public FrameMetadata Metadata { get; init; } = new FrameMetadata(1.0f, new Rect(0, 0, 0, 0));
 
+    /// <summary>
+    /// What this frame was captured from (process/window identity), so the capture
+    /// policy can decide before encode/emit. Null on legacy frames produced before
+    /// source attribution existed; new producers always set it.
+    /// </summary>
+    public CaptureSourceContext? Source { get; init; }
+
     /// <summary>Timestamp when this frame was captured.</summary>
     public DateTime Timestamp { get; init; } = DateTime.UtcNow;
 

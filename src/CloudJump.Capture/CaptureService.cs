@@ -30,6 +30,7 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
 {
     private readonly Channel<FrameData> _frameChannel;
     private readonly CancellationTokenSource _cts;
+    private readonly ICapturePolicy? _policy;
     private bool _disposed;
 
     // JPEG encoding assistance (System.Drawing.Common provides this inbox in .NET 10 Windows TFM)
@@ -47,7 +48,18 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
 
     /// <summary>Creates a CaptureService for the primary monitor and starts capturing.</summary>
     public CaptureService()
+        : this(policy: null)
     {
+    }
+
+    /// <summary>
+    /// Creates a CaptureService with a capture exclusion policy. The policy is consulted
+    /// BEFORE any downscale/JPEG encoding; refused frames are dropped and never encoded
+    /// or emitted (DESIGN.md §6.1 / §9 enforcement point).
+    /// </summary>
+    public CaptureService(ICapturePolicy? policy)
+    {
+        _policy = policy;
         _cts = new CancellationTokenSource();
         _frameChannel = Channel.CreateUnbounded<FrameData>();
         _ = Task.Run(() => CaptureLoopAsync(_cts.Token));
@@ -108,6 +120,23 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
             Marshal.Copy(bmpData.Scan0, data, 0, totalBytes);
             bmp.UnlockBits(bmpData);
 
+            // Source identity: full-screen GDI capture is a whole-desktop frame.
+            // Private-mode per-window attribution is the Phase-4 compositing seam
+            // (see IPrivateModeCompositor); until then the policy sees a Desktop source.
+            var source = new CaptureSourceContext
+            {
+                Kind = CaptureSourceKind.Desktop,
+                ProcessName = string.Empty,
+                WindowTitle = string.Empty,
+                WindowHandle = 0
+            };
+
+            // Enforcement point: consult the policy BEFORE any downscale/encode work.
+            if (!CapturePolicyGate.ShouldEmit(_policy, source))
+            {
+                return Task.FromResult<FrameData?>(null); // refused — drop before encode
+            }
+
             // Downscale to ≤1920 wide preserving aspect
             var (downW, downH) = DownscaleDimensions(screenW, screenH);
 
@@ -126,7 +155,8 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
                 Metadata = metadata,
                 Timestamp = DateTime.UtcNow,
                 Width = downW,
-                Height = downH
+                Height = downH,
+                Source = source
             });
         }
         catch (Exception)
