@@ -5,6 +5,8 @@
 /// </summary>
 namespace CloudJump.Capture;
 
+using System.Collections.Generic;
+
 /// <summary>Kind of capture source a frame came from.</summary>
 public enum CaptureSourceKind
 {
@@ -38,4 +40,14 @@ public sealed record CaptureSourceContext
 
     /// <summary>Top-level window handle the frame came from (0 for desktop captures).</summary>
     public nint WindowHandle { get; init; }
+
+    /// <summary>
+    /// Target app's window bounds in virtualized screen coordinates, when known
+    /// (Phase 4 private-mode plumbing). Private-mode compositing masks a frame
+    /// down to exactly these rects; null or an empty list means the rects are
+    /// UNKNOWN, and private-mode enforcement must then fail closed (drop the
+    /// frame) rather than emit the unmasked full screen. Additive: producers that
+    /// do not know the bounds simply leave this null.
+    /// </summary>
+    public IReadOnlyList<Rect>? TargetRects { get; init; }
 }
