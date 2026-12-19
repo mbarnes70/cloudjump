@@ -1,4 +1,6 @@
 using System;
+using System.Net.Http;
+using System.Reflection;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -6,109 +8,134 @@ using System.Threading.Tasks;
 namespace CloudJump.App;
 
 /// <summary>
-/// Manifest entry representing an available update.
+/// Result of an update check.
 /// </summary>
-public sealed record UpdateInfo(string Version, Uri Url);
+public sealed record UpdateInfo(
+    string Version,
+    string? Url,
+    string? StatusMessage
+);
 
 /// <summary>
-/// Minimal update checker stub (Phase 4). Off-by-default; raised/return
-/// a result the UI can show as a one-line status message.
+/// Minimal update checker stub (off by default). No download, no install.
+/// Manifest format: {"version": "0.5.0", "url": "https://..."}
 /// </summary>
 public sealed class UpdateChecker
 {
-    private static readonly Version CurrentVersion = GetCurrentVersion();
+    private readonly HttpClient _httpClient;
 
-    /// <summary>
-    /// Reads the app's informational version from assembly metadata.
-    /// Falls back to "0.0.0-dev" if unavailable.
-    /// </summary>
-    private static Version GetCurrentVersion()
+    public UpdateChecker(HttpClient? httpClient = null)
     {
-        try
-        {
-            var assembly = typeof(UpdateChecker).Assembly;
-            var infoVersion = assembly.GetName().Version;
-            return infoVersion ?? new Version(0, 0, 0);
-        }
-        catch
-        {
-            // Fall back to 0.0.0-dev if version cannot be read
-            return new Version(0, 0, 0);
-        }
+        _httpClient = httpClient ?? new HttpClient();
     }
 
     /// <summary>
-    /// Checks for an available update from the given manifest URL.
-    /// Manifest JSON format: {"version": "0.5.0", "url": "https://..."}.
-    /// Returns null if: manifest is invalid, version comparison fails,
-    /// or no update is available.
+    /// Checks for updates against the given manifest URL.
+    /// Returns null if no update available, check failed, or manifest invalid.
     /// </summary>
-    public async Task<UpdateInfo?> CheckAsync(Uri manifestUrl, CancellationToken ct)
+    public async Task<UpdateInfo?> CheckAsync(Uri manifestUrl, CancellationToken ct = default)
     {
-        if (manifestUrl is null) return null;
+        if (manifestUrl == null)
+            return null;
 
         try
         {
-            using var client = new HttpClient();
-            client.Timeout = TimeSpan.FromSeconds(10);
-
-            var json = await client.GetStringAsync(manifestUrl, ct).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(json)) return null;
-
-            if (!TryParseManifest(json, out var remoteVersion, out var url))
+            using var response = await _httpClient.GetAsync(manifestUrl, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
                 return null;
 
-            // Compare versions - update if remote > current
-            if (remoteVersion > CurrentVersion)
-            {
-                return new UpdateInfo(remoteVersion.ToString(), url);
-            }
-        }
-        catch
-        {
-            // Network error, JSON error, etc. - return null, no crash.
-            // This is a stub; in production we'd surface the error.
-        }
+            var json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(json))
+                return null;
 
-        return null;
-    }
-
-    private static bool TryParseManifest(
-        string json,
-        out Version remoteVersion,
-        out Uri url)
-    {
-        remoteVersion = new Version(0, 0, 0);
-        url = null!;
-
-        try
-        {
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
 
-            if (!root.TryGetProperty("version", out var versionProp))
-                return false;
+            // Tolerant parsing: missing/invalid fields -> null
+            if (!root.TryGetProperty("version", out var versionElement) ||
+                versionElement.ValueKind != JsonValueKind.String)
+                return null;
 
-            if (!root.TryGetProperty("url", out var urlProp))
-                return false;
+            if (!root.TryGetProperty("url", out var urlElement) ||
+                urlElement.ValueKind != JsonValueKind.String)
+                return null;
 
-            var versionStr = versionProp.GetString();
-            if (string.IsNullOrWhiteSpace(versionStr))
-                return false;
+            var newVersionStr = versionElement.GetString();
+            var downloadUrl = urlElement.GetString();
 
-            if (!Version.TryParse(versionStr, out var parsedVersion))
-                return false;
+            if (string.IsNullOrWhiteSpace(newVersionStr) || string.IsNullOrWhiteSpace(downloadUrl))
+                return null;
 
-            if (!Uri.TryCreate(urlProp.GetString(), UriKind.Absolute, out var parsedUrl))
-                return false;
+            var currentVersion = GetCurrentVersion();
+            var newVersion = ParseVersion(newVersionStr);
 
-            remoteVersion = parsedVersion;
-            url = parsedUrl;
-            return true;
+            if (newVersion == null || currentVersion == null)
+                return null;
+
+            if (newVersion > currentVersion)
+            {
+                return new UpdateInfo(
+                    Version: newVersionStr,
+                    Url: downloadUrl,
+                    StatusMessage: $"Update available: {newVersionStr}"
+                );
+            }
+
+            return new UpdateInfo(
+                Version: newVersionStr,
+                Url: downloadUrl,
+                StatusMessage: "Up to date"
+            );
         }
-        catch
+        catch (OperationCanceledException)
         {
-            return false;
+            throw;
         }
+        catch (Exception)
+        {
+            // Tolerant: any parse/network error -> null (no crash)
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Gets the current app version from assembly informational version.
+    /// Falls back to "0.0.0-dev" if not available.
+    /// </summary>
+    private static Version? GetCurrentVersion()
+    {
+        var assembly = typeof(UpdateChecker).Assembly;
+        var informationalVersion = assembly.GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        
+        if (!string.IsNullOrWhiteSpace(informationalVersion))
+        {
+            // AssemblyInformationalVersion may contain git hash suffix (e.g. "1.0.0+abc123")
+            // Parse only the semantic version part before '+' or '-'
+            var versionPart = informationalVersion.Split('+', '-')[0];
+            if (Version.TryParse(versionPart, out var parsed))
+                return parsed;
+        }
+
+        // Fallback to assembly version
+        var assemblyVersion = assembly.GetName().Version;
+        if (assemblyVersion != null)
+            return assemblyVersion;
+
+        // Final fallback per spec
+        return new Version(0, 0, 0);
+    }
+
+    private static Version? ParseVersion(string versionString)
+    {
+        if (string.IsNullOrWhiteSpace(versionString))
+            return null;
+
+        // Handle potential prefix like "v0.5.0"
+        var cleaned = versionString.TrimStart('v', 'V');
+        
+        // Take only the semantic version part before any suffix
+        cleaned = cleaned.Split('+', '-')[0];
+
+        return Version.TryParse(cleaned, out var parsed) ? parsed : null;
     }
 }
