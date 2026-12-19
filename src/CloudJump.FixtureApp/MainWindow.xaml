@@ -1,0 +1,53 @@
+<Window x:Class="CloudJump.FixtureApp.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="CloudJump FixtureApp"
+        Width="420" Height="380"
+        AutomationProperties.Name="CloudJump Fixture Window">
+  <!-- Known, stable control tree for end-to-end background-mode tests.
+       Every test-relevant element carries an explicit AutomationId so UIA
+       tests can find it deterministically regardless of layout changes. -->
+  <StackPanel Margin="16">
+    <TextBox x:Name="FixtureInput"
+             AutomationProperties.AutomationId="FixtureInput"
+             AutomationProperties.Name="Fixture input" />
+
+    <Button x:Name="FixtureSubmit"
+            AutomationProperties.AutomationId="FixtureSubmit"
+            AutomationProperties.Name="Fixture submit"
+            Content="Submit"
+            Margin="0,8,0,0"
+            HorizontalAlignment="Left"
+            Click="OnSubmitClick" />
+
+    <TextBlock x:Name="FixtureOutput"
+               AutomationProperties.AutomationId="FixtureOutput"
+               AutomationProperties.Name="Fixture output"
+               Margin="0,8,0,0"
+               Text="" />
+
+    <CheckBox x:Name="FixtureToggle"
+              AutomationProperties.AutomationId="FixtureToggle"
+              AutomationProperties.Name="Fixture toggle"
+              Content="Fixture toggle"
+              Margin="0,8,0,0" />
+
+    <ComboBox x:Name="FixtureChoice"
+              AutomationProperties.AutomationId="FixtureChoice"
+              AutomationProperties.Name="Fixture choice"
+              Margin="0,8,0,0"
+              HorizontalAlignment="Left"
+              Width="160"
+              SelectedIndex="0">
+      <ComboBoxItem>Alpha</ComboBoxItem>
+      <ComboBoxItem>Beta</ComboBoxItem>
+      <ComboBoxItem>Gamma</ComboBoxItem>
+    </ComboBox>
+
+    <TextBlock x:Name="FixtureStatus"
+               AutomationProperties.AutomationId="FixtureStatus"
+               AutomationProperties.Name="Fixture status"
+               Margin="0,12,0,0"
+               Text="Ready" />
+  </StackPanel>
+</Window>

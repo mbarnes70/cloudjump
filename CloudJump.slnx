@@ -8,6 +8,7 @@
   <Project Path="src/CloudJump.Uia/CloudJump.Uia.csproj" />
   <Project Path="src/CloudJump.Input/CloudJump.Input.csproj" />
   <Project Path="src/CloudJump.Safety/CloudJump.Safety.csproj" />
+  <Project Path="src/CloudJump.FixtureApp/CloudJump.FixtureApp.csproj" />
   <Project Path="tests/CloudJump.Core.Tests/CloudJump.Core.Tests.csproj" />
   <Project Path="tests/CloudJump.Protocol.Tests/CloudJump.Protocol.Tests.csproj" />
   <Project Path="tests/CloudJump.InstantCmds.Tests/CloudJump.InstantCmds.Tests.csproj" />

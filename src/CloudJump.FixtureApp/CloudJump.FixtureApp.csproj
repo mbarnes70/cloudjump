@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- Plain WPF (not WinUI 3): the fixture is launched as a process and
+         driven over UIA by other projects' E2E tests, so it needs no
+         WindowsAppSDK bootstrap, packaging, or self-contained runtime.
+         WPF keeps it dependency-free and fast to build. -->
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>CloudJump.FixtureApp</RootNamespace>
+    <AssemblyName>CloudJump.FixtureApp</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <UseWPF>true</UseWPF>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>
