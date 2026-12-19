@@ -548,6 +548,15 @@ namespace CloudJump.App
 
         private void OnSafetyToggleChanged(object sender, RoutedEventArgs e)
         {
+            // The XAML sets IsChecked="True" on these checkboxes; the BAML parser
+            // assigns fields and raises Checked in document order during
+            // InitializeComponent, so later siblings are still null when the first
+            // handler fires. Guard against that — the authoritative initial sync
+            // is InitializeSettingsUi() (constructor, after full construction).
+            if (ConfirmSendCheck is null || ConfirmDeleteCheck is null || ConfirmPayCheck is null
+                || ConfirmCredsCheck is null || TakeoverEnabledCheck is null || KillSwitchEnabledCheck is null)
+                return;
+
             // All knobs can only make the gate more cautious; mirrors SafetyConfig defaults.
             _safetyConfig.ConfirmBeforeSend = ConfirmSendCheck.IsChecked == true;
             _safetyConfig.ConfirmBeforeDelete = ConfirmDeleteCheck.IsChecked == true;
