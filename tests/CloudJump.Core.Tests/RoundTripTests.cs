@@ -22,6 +22,8 @@ public class RoundTripTests
         original.Voice.PttHotkey = "Ctrl+Alt+M";
         original.Voice.SttLanguage = "de";
         original.Voice.SttEndpoint = "http://localhost:9000/v1";
+        original.Voice.ServerExecutablePath = @"C:\tools\whisper-server.exe";
+        original.Voice.WakeWord = "hey cloud";
         original.General.StartWithWindows = true;
         original.General.LogLevel = "Debug";
 
@@ -42,6 +44,8 @@ public class RoundTripTests
         Assert.Equal("Ctrl+Alt+M", r.Voice.PttHotkey);
         Assert.Equal("de", r.Voice.SttLanguage);
         Assert.Equal("http://localhost:9000/v1", r.Voice.SttEndpoint);
+        Assert.Equal(@"C:\tools\whisper-server.exe", r.Voice.ServerExecutablePath);
+        Assert.Equal("hey cloud", r.Voice.WakeWord);
         Assert.True(r.General.StartWithWindows);
         Assert.Equal("Debug", r.General.LogLevel);
     }
@@ -78,5 +82,41 @@ public class RoundTripTests
 
         ConfigLoadResult result = store.Load();
         Assert.Equal("model-b", result.Settings.Provider.Model);
+    }
+
+    [Fact]
+    public void Save_Then_Load_VoiceExecutablePathAndWakeWord_RoundTripEmptyDefaults()
+    {
+        using TempDir dir = TempDir.Create();
+        ConfigStore store = new(dir.Path);
+
+        AppSettings defaults = AppSettings.CreateDefault();
+        Assert.Equal("", defaults.Voice.ServerExecutablePath);
+        Assert.Equal("", defaults.Voice.WakeWord);
+
+        Assert.True(store.Save(defaults).Success);
+        ConfigLoadResult loaded = store.Load();
+        Assert.Equal(ConfigLoadStatus.Loaded, loaded.Status);
+        Assert.Equal("", loaded.Settings.Voice.ServerExecutablePath);
+        Assert.Equal("", loaded.Settings.Voice.WakeWord);
+    }
+
+    [Fact]
+    public void VoiceClone_CopiesExecutablePathAndWakeWord()
+    {
+        VoiceSettings v = AppSettings.CreateDefault().Voice;
+        v.ServerExecutablePath = @"C:\tools\whisper-server.exe";
+        v.WakeWord = "hey cloud";
+
+        VoiceSettings clone = v.Clone();
+
+        Assert.Equal(v.ServerExecutablePath, clone.ServerExecutablePath);
+        Assert.Equal(v.WakeWord, clone.WakeWord);
+
+        // Mutating the clone must not affect the original.
+        clone.ServerExecutablePath = "changed";
+        clone.WakeWord = "changed";
+        Assert.Equal(@"C:\tools\whisper-server.exe", v.ServerExecutablePath);
+        Assert.Equal("hey cloud", v.WakeWord);
     }
 }

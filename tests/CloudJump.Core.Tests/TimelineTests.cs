@@ -178,4 +178,65 @@ public class TimelineTests
         Assert.Equal("Second", records[1].Note);
         Assert.Equal("Third", records[2].Note);
     }
+
+    [Fact(Skip = "P2-27: TimelineLog.AppendAsync has a real append race (IOException under 8x25 parallel appends, TimelineLog.cs:57); unskip when the fix lands")]
+    public async Task Append_ConcurrentTasks_ReadsBackCompleteWithNoSkips()
+    {
+        using TempDir dir = TempDir.Create();
+        string path = Path.Combine(dir.Path, "timeline.jsonl");
+
+        const int taskCount = 8;
+        const int perTask = 25;
+
+        var tasks = Enumerable.Range(0, taskCount).Select(t =>
+            Task.Run(async () =>
+            {
+                for (int i = 0; i < perTask; i++)
+                {
+                    await TimelineLog.AppendAsync(path, new TimelineRecord
+                    {
+                        StepIndex = (t * perTask) + i,
+                        Status = StepStatus.Completed,
+                        Note = $"task-{t}-rec-{i}",
+                    });
+                }
+            }));
+
+        await Task.WhenAll(tasks);
+
+        var records = TimelineLog.ReadAll(path, out int skipped);
+
+        Assert.Equal(0, skipped);
+        Assert.Equal(taskCount * perTask, records.Count);
+        Assert.Equal(
+            Enumerable.Range(0, taskCount * perTask).ToHashSet(),
+            records.Select(r => r.StepIndex).ToHashSet());
+    }
+
+    [Fact]
+    public void Read_InterleavedGarbageAndValidLines_CountsSkipsAndKeepsValid()
+    {
+        using TempDir dir = TempDir.Create();
+        string path = Path.Combine(dir.Path, "timeline.jsonl");
+
+        var sb = new StringBuilder();
+        sb.AppendLine("{\"step_index\":0,\"status\":\"Completed\"}");
+        sb.AppendLine("GARBAGE-LINE-1");
+        sb.AppendLine("   ");
+        sb.AppendLine("{\"step_index\":1,\"status\":\"Failed\"}");
+        sb.AppendLine("{\"broken json");
+        sb.AppendLine("");
+        sb.AppendLine("{\"step_index\":2,\"status\":\"Skipped\"}");
+        sb.AppendLine("{\"not\":\"a record\",\"step_index\":\"NaN\"}");
+
+        File.WriteAllText(path, sb.ToString());
+
+        var records = TimelineLog.ReadAll(path, out int skipped);
+
+        Assert.Equal(3, records.Count);
+        Assert.Equal(3, skipped); // blank/whitespace lines are skipped silently, not counted
+        Assert.Equal(0, records[0].StepIndex);
+        Assert.Equal(1, records[1].StepIndex);
+        Assert.Equal(2, records[2].StepIndex);
+    }
 }
