@@ -3,6 +3,7 @@ bin/
 obj/
 out/
 artifacts/
+packaging/.wix/
 /replay/
 *.user
 *.suo

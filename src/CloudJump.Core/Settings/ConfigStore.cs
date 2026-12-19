@@ -297,6 +297,9 @@ public sealed class ConfigStore
         // General — bool adopted as-is; log level only when a known value.
         defaults.General.StartWithWindows = candidate.General.StartWithWindows;
         if (IsKnownLogLevel(candidate.General.LogLevel)) defaults.General.LogLevel = candidate.General.LogLevel;
+
+        // UpdateCheckEnabled — bool adopted as-is.
+        defaults.UpdateCheckEnabled = candidate.UpdateCheckEnabled;
     }
 
     private static bool IsValidUrl(string value)

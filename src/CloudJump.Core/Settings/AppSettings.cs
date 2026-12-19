@@ -20,6 +20,11 @@ public sealed class AppSettings
     public GeneralSettings General { get; set; } = new();
 
     /// <summary>
+    /// Whether to check for app updates. Default false (stub only; no automatic install).
+    /// </summary>
+    public bool UpdateCheckEnabled { get; set; }
+
+    /// <summary>
     /// Creates a settings object with every default applied.
     /// </summary>
     public static AppSettings CreateDefault() => new();
@@ -33,5 +38,6 @@ public sealed class AppSettings
         Mode = Mode.Clone(),
         Voice = Voice.Clone(),
         General = General.Clone(),
+        UpdateCheckEnabled = UpdateCheckEnabled,
     };
 }
