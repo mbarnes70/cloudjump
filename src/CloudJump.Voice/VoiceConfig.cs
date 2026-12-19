@@ -38,6 +38,9 @@ public sealed record VoiceConfig
     /// </summary>
     public string Language { get; init; } = SttLanguages.Auto;
 
+    /// <summary>The wake word phrase for the decider to detect if speech is addressed to the agent.</summary>
+    public string WakeWord { get; init; } = string.Empty;
+
     /// <summary>Seconds to poll the health endpoint before giving up.</summary>
     public int StartupTimeoutSeconds { get; init; } = 30;
 

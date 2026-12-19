@@ -6,6 +6,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <PlatformTarget>x64</PlatformTarget>
     <IsTestProject>true</IsTestProject>
+    <DefineConstants>EXCLUDE_WINRT_MICROPHONE_CODE</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -19,5 +20,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\CloudJump.Voice\CloudJump.Voice.csproj" />
+    <ProjectReference Include="..\..\src\CloudJump.Brain\CloudJump.Brain.csproj" />
   </ItemGroup>
 </Project>
