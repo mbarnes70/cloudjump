@@ -28,8 +28,19 @@ using Windows.System.Display;
 /// </summary>
 public sealed class CaptureService : IFrameSource, IAsyncDisposable
 {
+    /// <summary>
+    /// Maximum frames buffered while no (or a slow) consumer is draining.
+    /// The channel is bounded with DropOldest so an abandoned or stalled
+    /// consumer can never grow memory without limit (P0 memory fix: an
+    /// unbounded channel + always-on loop with no consumer reached ~8 GB).
+    /// </summary>
+    public const int MaxQueuedFrames = 4;
+
     private readonly Channel<FrameData> _frameChannel;
-    private readonly CancellationTokenSource _cts;
+    private readonly CancellationTokenSource _disposeCts;
+    private CancellationTokenSource? _runCts;
+    private int _running; // 0 = stopped, 1 = running (Interlocked-guarded)
+    private bool _stopped; // Stop() was called; restart is not supported
     private readonly ICapturePolicy? _policy;
     private bool _disposed;
 
@@ -46,7 +57,12 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
         _jpegParams.Param[0] = new EncoderParameter(Encoder.Quality, 75L); // q75
     }
 
-    /// <summary>Creates a CaptureService for the primary monitor and starts capturing.</summary>
+    /// <summary>
+    /// Creates a CaptureService for the primary monitor. Capture is ON-DEMAND
+    /// (DESIGN.md §6): the capture loop does NOT start here — call
+    /// <see cref="Start"/> when frames are actually needed. Constructing a
+    /// CaptureService alone captures nothing and buffers nothing.
+    /// </summary>
     public CaptureService()
         : this(policy: null)
     {
@@ -55,15 +71,66 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
     /// <summary>
     /// Creates a CaptureService with a capture exclusion policy. The policy is consulted
     /// BEFORE any downscale/JPEG encoding; refused frames are dropped and never encoded
-    /// or emitted (DESIGN.md §6.1 / §9 enforcement point).
+    /// or emitted (DESIGN.md §6.1 / §9 enforcement point). Capture starts only via
+    /// <see cref="Start"/>; the frame backlog is bounded (<see cref="MaxQueuedFrames"/>,
+    /// DropOldest) so undrained frames cannot grow memory without limit.
     /// </summary>
     public CaptureService(ICapturePolicy? policy)
     {
         _policy = policy;
-        _cts = new CancellationTokenSource();
-        _frameChannel = Channel.CreateUnbounded<FrameData>();
-        _ = Task.Run(() => CaptureLoopAsync(_cts.Token));
+        _disposeCts = new CancellationTokenSource();
+        _frameChannel = Channel.CreateBounded<FrameData>(new BoundedChannelOptions(MaxQueuedFrames)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest // a stalled consumer drops the oldest frame, never blocks the loop
+        });
+        // P0 memory fix: previously the ctor fire-and-forget started a continuous
+        // ~10 fps capture loop writing into an UNBOUNDED channel. Nothing consumed
+        // the frames, so they accumulated (~8 GB observed). Capture is now on-demand.
     }
+
+    /// <summary>
+    /// Starts the capture loop (idempotent). No-op if already running.
+    /// Throws <see cref="ObjectDisposedException"/> after Dispose, and
+    /// <see cref="InvalidOperationException"/> after <see cref="Stop"/>
+    /// (restart is not supported — create a new CaptureService).
+    /// </summary>
+    public void Start()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_stopped)
+        {
+            throw new InvalidOperationException(
+                "CaptureService.Stop() was called; capture cannot restart. Create a new CaptureService.");
+        }
+
+        if (Interlocked.Exchange(ref _running, 1) == 1)
+        {
+            return; // already running
+        }
+
+        var runCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+        _runCts = runCts;
+        _ = Task.Run(() => CaptureLoopAsync(runCts.Token));
+    }
+
+    /// <summary>
+    /// Stops the capture loop (idempotent). The channel completes, so consumers
+    /// observing <see cref="GetFramesAsync"/> finish cleanly. After Stop(),
+    /// <see cref="Start"/> throws — create a new CaptureService to capture again.
+    /// </summary>
+    public void Stop()
+    {
+        if (Interlocked.Exchange(ref _running, 0) == 0 && _runCts is null)
+        {
+            return; // never started / already stopped
+        }
+
+        _stopped = true;
+        _runCts?.Cancel();
+    }
+
+    /// <summary>Frames currently buffered (diagnostics; bounded by <see cref="MaxQueuedFrames"/>).</summary>
+    public int QueuedFrameCount => _frameChannel.Reader.Count;
 
     /// <summary>
     /// Captures frames via GDI+ (primary monitor). Writes FrameData to the channel.
@@ -250,9 +317,12 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _cts.Cancel();
+        _runCts?.Cancel();
+        _disposeCts.Cancel();
         _frameChannel.Writer.TryComplete();
-        _cts.Dispose();
+        _disposeCts.Dispose();
+        // _runCts intentionally not disposed here: the loop may still observe its
+        // token briefly; cancelling is sufficient and avoids dispose races.
     }
 
     /// <inheritdoc />

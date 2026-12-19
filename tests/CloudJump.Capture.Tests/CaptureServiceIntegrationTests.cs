@@ -17,6 +17,7 @@ public sealed class CaptureServiceIntegrationTests
     {
         // Arrange
         await using var captureService = new CaptureService();
+        captureService.Start(); // capture is on-demand (P0 memory fix): start explicitly
         bool gotFrame = false;
         byte[]? jpegBytes = null;
         FrameMetadata? metadata = null;
@@ -75,6 +76,7 @@ public sealed class CaptureServiceIntegrationTests
 
         // Arrange
         await using var captureService = new CaptureService();
+        captureService.Start(); // capture is on-demand (P0 memory fix): start explicitly
         // ChangeGating doesn't implement IAsyncDisposable, so use regular using
         var gated = new ChangeGating(captureService, changeThreshold: 32.0);
 
@@ -113,6 +115,7 @@ public sealed class CaptureServiceIntegrationTests
         // must see an attributable frame (a null Source would silently bypass the
         // exclude list via the gate's legacy-frame branch).
         await using var captureService = new CaptureService();
+        captureService.Start(); // capture is on-demand (P0 memory fix): start explicitly
         FrameData? frame = null;
 
         try
