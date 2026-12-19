@@ -32,6 +32,10 @@
 
         <!-- Row 1: task input (Enter runs, Shift+Enter newline) + Run / Stop + Test confirm. -->
         <Grid Grid.Row="1" Margin="0,12,0,4">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
@@ -56,6 +60,10 @@
             <CheckBox x:Name="AutoProceedCheck" Grid.Column="4" Content="Auto-proceed on timeout"
                       IsChecked="True" VerticalAlignment="Top" Margin="8,0,0,0"
                       ToolTipService.ToolTip="When checked, the pill auto-Allows on expiry; unchecked auto-Denies (SafetyConfig.CountdownAutoProceeds)." />
+            <!-- Guide-mode narration strip (P2-11 §6.10): explains each step in Guide mode. -->
+            <TextBlock x:Name="GuideNarration" Grid.Row="1" Grid.ColumnSpan="5" Margin="0,6,0,0"
+                       Foreground="#FF9CDCFE" FontSize="12" TextWrapping="Wrap" Text=""
+                       ToolTipService.ToolTip="Guide mode narration: what the current step does and why." />
         </Grid>
 
         <!-- Row 2: confirmation pills (ItemsControl bound to Pills collection). -->
@@ -138,9 +146,9 @@
                         </ListView>
                     </StackPanel>
 
-                    <!-- STT Language + Voice Settings (placeholders for CloudJump.Voice) -->
+                    <!-- Voice / STT (CloudJump.Voice — push-to-talk voice input) -->
                     <StackPanel Spacing="8" BorderBrush="#FF444444" BorderThickness="0,1,0,0" Padding="0,8,0,0">
-                        <TextBlock Text="Voice / STT (placeholders — CloudJump.Voice being built in parallel):" Foreground="#FF888888" FontSize="12" />
+                        <TextBlock Text="Voice (local whisper.cpp, push-to-talk Ctrl+Space):" Foreground="#FF888888" FontSize="12" />
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <TextBlock Text="STT Language:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="100" />
                             <TextBox x:Name="SttLanguageBox" Width="120" MaxLength="10"
@@ -155,7 +163,17 @@
                             <TextBlock Text="STT Endpoint:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Margin="12,0,4,0" />
                             <TextBox x:Name="SttEndpointBox" Width="220" MaxLength="300"
                                      LostFocus="OnVoiceSettingsLostFocus"
-                                     ToolTipService.ToolTip="Local whisper.cpp server endpoint. Saved to settings." />
+                                     ToolTipService.ToolTip="Local whisper.cpp server endpoint (loopback only). Saved to settings." />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="Server Executable:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="100" />
+                            <TextBox x:Name="WhisperServerExeBox" Width="360" MaxLength="400"
+                                     LostFocus="OnVoiceSettingsLostFocus"
+                                     ToolTipService.ToolTip="Full path to whisper-server.exe. Empty = voice disabled. The app never launches it automatically." />
+                            <Button x:Name="EnableVoiceButton" Content="Enable Voice" Click="OnEnableVoiceClicked"
+                                    ToolTipService.ToolTip="Compose the voice pipeline (PTT to mic to local STT to decider). Transcribed speech fills the task box." />
+                            <TextBlock x:Name="VoiceStatusLabel" Text="voice: off" Foreground="#FF888888"
+                                       VerticalAlignment="Center" FontSize="12" />
                         </StackPanel>
                     </StackPanel>
 

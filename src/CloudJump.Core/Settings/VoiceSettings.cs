@@ -31,11 +31,25 @@ public sealed class VoiceSettings
     /// <summary>Endpoint of the local whisper.cpp server. Loopback default.</summary>
     public string SttEndpoint { get; set; } = "http://127.0.0.1:8080/v1";
 
+    /// <summary>
+    /// Full path to the whisper.cpp server executable (e.g. whisper-server.exe).
+    /// Empty = voice disabled. The app never auto-launches it.
+    /// </summary>
+    public string ServerExecutablePath { get; set; } = "";
+
+    /// <summary>
+    /// Wake word phrase for the "is this for me?" decider. Empty in PTT mode
+    /// (every held-key utterance is intentional, so no keyword gate).
+    /// </summary>
+    public string WakeWord { get; set; } = "";
+
     public VoiceSettings Clone() => new()
     {
         Model = Model,
         PttHotkey = PttHotkey,
         SttLanguage = SttLanguage,
         SttEndpoint = SttEndpoint,
+        ServerExecutablePath = ServerExecutablePath,
+        WakeWord = WakeWord,
     };
 }

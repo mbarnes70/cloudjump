@@ -294,6 +294,7 @@ namespace CloudJump.App
                 var settings = _configStore.Load().Settings;
                 SttLanguageBox.Text = settings.Voice.SttLanguage;
                 SttEndpointBox.Text = settings.Voice.SttEndpoint;
+                WhisperServerExeBox.Text = settings.Voice.ServerExecutablePath;
                 SelectComboByTag(WhisperModelCombo, settings.Voice.Model.ToString());
 
                 // Capture exclusion list: sidecar -> policy + UI.
@@ -451,6 +452,7 @@ namespace CloudJump.App
                 var settings = _configStore.Load().Settings;
                 settings.Voice.SttLanguage = SttLanguageBox.Text.Trim();
                 settings.Voice.SttEndpoint = SttEndpointBox.Text.Trim();
+                settings.Voice.ServerExecutablePath = WhisperServerExeBox?.Text.Trim() ?? "";
                 if ((WhisperModelCombo.SelectedItem as ComboBoxItem)?.Tag as string is { } tag)
                     settings.Voice.Model = tag.Equals("Turbo", StringComparison.OrdinalIgnoreCase)
                         ? WhisperModel.Turbo : WhisperModel.Small;
@@ -460,6 +462,86 @@ namespace CloudJump.App
             {
                 BootLog.Info($"[settings] failed to persist voice settings: {Scrub(ex.Message)}");
             }
+        }
+
+        // === Voice glue (P3): PTT → mic → local STT → decider → task box ===
+
+        private VoiceComposition? _voice;
+
+        private void OnEnableVoiceClicked(object sender, RoutedEventArgs e)
+        {
+            // Tear down any previous composition first (idempotent re-enable).
+            if (_voice is not null)
+            {
+                _ = _voice.DisposeAsync().AsTask();
+                _voice = null;
+            }
+
+            try
+            {
+                // Persist whatever is in the boxes before composing.
+                var settings = _configStore.Load().Settings;
+                settings.Voice.SttLanguage = SttLanguageBox.Text.Trim();
+                settings.Voice.SttEndpoint = SttEndpointBox.Text.Trim();
+                settings.Voice.ServerExecutablePath = WhisperServerExeBox.Text.Trim();
+                _configStore.Save(settings);
+
+                var composition = VoiceComposition.TryCreate(settings);
+                if (composition.Session is null)
+                {
+                    VoiceStatusLabel.Text = "voice: unavailable";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.OrangeRed);
+                    SetStatus(composition.Error ?? "Voice unavailable.");
+                    BootLog.Info($"[voice] enable failed: {Scrub(composition.Error ?? "unknown")}");
+                    return;
+                }
+
+                _voice = composition;
+                composition.Session.TranscriptReady += OnVoiceTranscriptReady;
+                composition.Ptt.Held += () => DispatcherQueue.TryEnqueue(() =>
+                    VoiceStatusLabel.Text = "voice: ● listening");
+                composition.Ptt.Released += () => DispatcherQueue.TryEnqueue(() =>
+                    VoiceStatusLabel.Text = "voice: transcribing…");
+                VoiceStatusLabel.Text = "voice: on (Ctrl+Space)";
+                VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
+                SetStatus("Voice enabled. Hold Ctrl+Space, speak, release — the transcript fills the task box.");
+            }
+            catch (Exception ex)
+            {
+                VoiceStatusLabel.Text = "voice: error";
+                SetStatus($"Voice could not start: {Scrub(ex.Message)}");
+                BootLog.Info($"[voice] enable crashed: {Scrub(ex.Message)}");
+            }
+        }
+
+        private void OnVoiceTranscriptReady(string transcript)
+        {
+            // Speech is intentional input: put it in the task box for review,
+            // then run it (same path as typing + Run). Failures surface via
+            // ShowStatus; nothing is ever typed into other apps from here.
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                try
+                {
+                    TaskInput.Text = transcript;
+                    VoiceStatusLabel.Text = "voice: captured";
+                    SetStatus($"Voice captured: “{Scrub(truncate(transcript, 80))}” — starting run.");
+                    OnRunClicked(sender: this, e: new RoutedEventArgs());
+                }
+                catch (Exception ex)
+                {
+                    SetStatus($"Voice transcript handling failed: {Scrub(ex.Message)}");
+                }
+            });
+        }
+
+        private static string truncate(string s, int max) =>
+            s.Length <= max ? s : s[..max] + "…";
+
+        private void SetStatus(string msg)
+        {
+            try { _uiQueue?.TryEnqueue(() => StatusLine.Text = msg); }
+            catch { /* window closing */ }
         }
 
         // === P2-10: safety toggles -> live shared SafetyConfig ===
@@ -902,6 +984,11 @@ namespace CloudJump.App
             _composition = null;
             _overlay?.Dispose(); // P2-12: tear down the overlay thread
             _overlay = null;
+            if (_voice is not null) // Voice glue: release mic + PTT hooks
+            {
+                _ = _voice.DisposeAsync().AsTask();
+                _voice = null;
+            }
         }
 
         private void OnTestConfirmation(object sender, RoutedEventArgs e)
