@@ -1,0 +1,313 @@
+using System.Text.Json.Nodes;
+using CloudJump.Input;
+using CloudJump.Uia;
+
+namespace CloudJump.Brain.Planner;
+
+/// <summary>
+/// Thrown when a planner tool-call cannot be executed through the gated input
+/// pipeline. Propagates out of <see cref="PlannerSession.RunAsync"/>, which
+/// ends the session as Failed with the reason — fail-closed: a failed step
+/// is never silently retried and never falls back to raw coordinates.
+/// </summary>
+public sealed class PlanExecutionException : Exception
+{
+    /// <summary>Machine-readable failure reason (also the exception message).</summary>
+    public string Reason { get; }
+
+    public PlanExecutionException(string reason) : base(reason) => Reason = reason;
+}
+
+/// <summary>
+/// The REAL action executor: turns planner tool-calls into InputRequests and
+/// dispatches them through <see cref="InputService.ExecuteAsync"/>, which owns
+/// the safety gate, mode rules, takeover and kill-switch behavior.
+/// <para>
+/// Element refs ("#N") from the planner's element-list snapshot are resolved
+/// through <see cref="IUIAutomationAdapter.GetElementByRuntimeId"/> using the
+/// RuntimeId recorded in the snapshot's <see cref="UiaNode"/>. A ref that is
+/// malformed, out of range, or whose RuntimeId no longer resolves (stale tree)
+/// fails the step with a clear reason. Every request is dispatched in
+/// <see cref="InputMode.Background"/> — the pointer never moves — and goes
+/// through the InputService constructed with <see cref="InputService.DefaultTag"/>,
+/// so takeover detection can ignore our synthetic input. No tag override, no
+/// direct sink/driver access: InputService is the only dispatch path.
+/// </para>
+/// </summary>
+public sealed class InputPlanExecutor : IDryRunExecutor
+{
+    /// <summary>Upper bound for the 'wait' tool (ms); longer waits must be composed by the planner.</summary>
+    public const int MaxWaitMs = 5000;
+
+    private readonly IUIAutomationAdapter _adapter;
+    private readonly InputService _input;
+    private readonly Func<IntPtr>? _rootWindowProvider;
+    private readonly Func<IReadOnlyList<UiaNode>?>? _snapshotProvider;
+
+    private readonly List<DryRunAction> _actions = [];
+
+    /// <summary>
+    /// The InputService this executor dispatches through (exposed for tests
+    /// and for the safety layer's ForceReleaseAll wiring).
+    /// </summary>
+    public InputService Input => _input;
+
+    /// <param name="adapter">UIA adapter used to resolve #N refs to live elements.</param>
+    /// <param name="input">The gated InputService (must be constructed with the default tag).</param>
+    /// <param name="rootWindowProvider">Returns the target's top-level window handle for the current session; may return IntPtr.Zero.</param>
+    /// <param name="snapshotProvider">
+    /// Returns the element-list snapshot the planner prompt was built from
+    /// (same node order as the "#N" refs). When null, the executor re-exports
+    /// the current tree instead — indices then refer to that fresh export.
+    /// </param>
+    public InputPlanExecutor(IUIAutomationAdapter adapter, InputService input,
+        Func<IntPtr>? rootWindowProvider = null, Func<IReadOnlyList<UiaNode>?>? snapshotProvider = null)
+    {
+        _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
+        _input = input ?? throw new ArgumentNullException(nameof(input));
+        _rootWindowProvider = rootWindowProvider;
+        _snapshotProvider = snapshotProvider;
+    }
+
+    public Task<DryRunAction> ExecuteAsync(int turnNumber, string callId, string toolName,
+        JsonObject arguments, string? elementRef, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        ArgumentException.ThrowIfNullOrEmpty(callId);
+        ArgumentException.ThrowIfNullOrEmpty(toolName);
+
+        var action = new DryRunAction
+        {
+            TurnNumber = turnNumber,
+            ActionType = toolName,
+            Parameters = arguments,
+            ElementRef = elementRef,
+            TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            CallId = callId,
+        };
+
+        try
+        {
+            ExecuteTool(toolName, arguments, elementRef, ct);
+        }
+        catch (PlanExecutionException)
+        {
+            _actions.Add(action); // record the failed attempt for the replay log, then propagate
+            throw;
+        }
+
+        _actions.Add(action);
+        return Task.FromResult(action);
+    }
+
+    public IReadOnlyList<DryRunAction> GetRecordedActions() => _actions.AsReadOnly();
+
+    public void Clear() => _actions.Clear();
+
+    // ===== Tool dispatch =====
+
+    private void ExecuteTool(string toolName, JsonObject args, string? elementRef, CancellationToken ct)
+    {
+        switch (toolName)
+        {
+            case "click":
+                Dispatch(BuildRequest(InputActionKind.Invoke, RequireElement(elementRef), text: null));
+                return;
+
+            case "type":
+            {
+                string text = RequireString(args, "text");
+                Dispatch(BuildRequest(InputActionKind.SetValue, RequireElement(elementRef), text));
+                return;
+            }
+
+            case "press":
+            {
+                string keys = RequireString(args, "keys");
+                uint vk = ParseSingleKey(keys);
+                // A raw key post must pass InputService's window-ownership
+                // check, which needs element bounds — anchor on the window's
+                // root element when the tool-call carries no element ref.
+                IUIElement? anchor = elementRef is null ? RootElement() : RequireElement(elementRef);
+                Dispatch(BuildRequest(InputActionKind.PressKey, anchor, text: null, virtualKey: vk));
+                return;
+            }
+
+            case "wait":
+            {
+                int ms = args["ms"]?.GetValue<int?>() ?? 0;
+                if (ms < 0)
+                    throw new PlanExecutionException($"'wait' ms must be >= 0 (got {ms})");
+                if (ms > MaxWaitMs)
+                    throw new PlanExecutionException($"'wait' ms {ms} exceeds the {MaxWaitMs}ms cap");
+                Task.Delay(ms, ct).GetAwaiter().GetResult();
+                return;
+            }
+
+            case "inspect":
+            {
+                // Resolve-only: validates the ref against the live tree, touches nothing.
+                RequireElement(elementRef);
+                return;
+            }
+
+            case "done":
+                // Session control handled by PlannerSession; nothing to inject.
+                return;
+
+            case "scroll":
+            case "drag":
+            case "open":
+            default:
+                throw new PlanExecutionException(
+                    $"tool '{toolName}' has no gated input path (no coordinate fallback exists); step failed");
+        }
+    }
+
+    private void Dispatch(InputRequest request)
+    {
+        InputResult result = _input.ExecuteAsync(request, CancellationToken.None).GetAwaiter().GetResult();
+        if (result.Succeeded)
+            return;
+
+        throw result.FailReason == InputFailReason.Vetoed
+            ? new PlanExecutionException($"safety gate vetoed {request.Kind}: {result.Detail ?? "no reason given"}")
+            : new PlanExecutionException($"{request.Kind} failed ({result.FailReason}): {result.Detail ?? "no detail"}");
+    }
+
+    private InputRequest BuildRequest(InputActionKind kind, IUIElement? element,
+        string? text, uint? virtualKey = null)
+    {
+        return new InputRequest
+        {
+            Kind = kind,
+            Mode = InputMode.Background, // planner sessions never drive the pointer
+            Element = element,
+            Text = text,
+            VirtualKey = virtualKey,
+            TargetWindow = RootWindow(),
+        };
+    }
+
+    // ===== Element resolution (fail-closed) =====
+
+    private IntPtr RootWindow() => _rootWindowProvider?.Invoke() ?? IntPtr.Zero;
+
+    private IUIElement RootElement()
+    {
+        IntPtr window = RootWindow();
+        IUIElement? root = _adapter.GetRootElement(window);
+        return root ?? throw new PlanExecutionException(
+            "no UIA root element for the target window; cannot anchor key input");
+    }
+
+    private IUIElement RequireElement(string? elementRef)
+    {
+        if (string.IsNullOrEmpty(elementRef) || elementRef[0] != '#'
+            || !int.TryParse(elementRef[1..], out int index) || index < 1)
+            throw new PlanExecutionException(
+                $"malformed element ref '{elementRef ?? "null"}' (expected \"#N\" from the element list)");
+
+        IReadOnlyList<UiaNode> nodes = CurrentSnapshot();
+        if (index > nodes.Count)
+            throw new PlanExecutionException(
+                $"element #{index} not found in the tree snapshot ({nodes.Count} elements); ref is stale or out of range");
+
+        UiaNode node = nodes[index - 1];
+        IUIElement? element = _adapter.GetElementByRuntimeId(RuntimeIdToArray(node.RuntimeId));
+        if (element is null)
+            throw new PlanExecutionException(
+                $"element #{index} is stale: runtime ID {node.RuntimeId} no longer resolves in the live tree");
+        if (_adapter.GetRuntimeIdAsLong(element) != node.RuntimeId)
+            throw new PlanExecutionException(
+                $"element #{index} changed identity after resolution (was runtime ID {node.RuntimeId})");
+
+        return element;
+    }
+
+    private IReadOnlyList<UiaNode> CurrentSnapshot()
+    {
+        if (_snapshotProvider is not null)
+        {
+            IReadOnlyList<UiaNode>? snapshot = _snapshotProvider.Invoke();
+            if (snapshot is not null)
+                return snapshot;
+            // Provider returned nothing (e.g. no snapshot yet) — fall through
+            // to a fresh export so the ref is validated against the live tree.
+        }
+
+        IUIElement root = RootElement();
+        var nodes = new List<UiaNode>();
+        CollectNodes(root, 0, new HashSet<object>(), nodes, new UiaTreeWalkOptions());
+        return nodes.Count > 0
+            ? nodes
+            : throw new PlanExecutionException("the live UIA tree is empty; no element can be resolved");
+    }
+
+    private void CollectNodes(IUIElement element, int depth, HashSet<object> visited,
+        List<UiaNode> nodes, UiaTreeWalkOptions options)
+    {
+        if (!visited.Add(element.NativeHandle) || depth > options.MaxDepth || nodes.Count >= options.MaxNodes)
+            return;
+        if (_adapter.IsPasswordElement(element) || _adapter.IsOffscreen(element))
+            return;
+
+        nodes.Add(new UiaNode
+        {
+            Index = nodes.Count + 1,
+            Role = _adapter.GetControlTypeName(element),
+            Name = _adapter.GetName(element),
+            AutomationId = _adapter.GetAutomationId(element),
+            RuntimeId = _adapter.GetRuntimeIdAsLong(element),
+            Bounds = _adapter.GetBoundingRectangle(element),
+            IsInteractive = _adapter.HasInteractivePatterns(element),
+        });
+
+        foreach (IUIElement child in _adapter.GetChildren(element))
+            CollectNodes(child, depth + 1, visited, nodes, options);
+    }
+
+    /// <summary>Same encoding as UiaTreeExporter.RuntimeIdToArray (long → int[2]).</summary>
+    private static int[] RuntimeIdToArray(long runtimeId) =>
+        [(int)(runtimeId >> 32), (int)(runtimeId & 0xFFFFFFFF)];
+
+    // ===== Argument helpers =====
+
+    private static string RequireString(JsonObject args, string name)
+    {
+        string? value = args[name]?.ToString();
+        if (string.IsNullOrEmpty(value))
+            throw new PlanExecutionException($"tool argument '{name}' is required but missing or empty");
+        return value;
+    }
+
+    private static uint ParseSingleKey(string keys)
+    {
+        if (keys.Contains('+'))
+            throw new PlanExecutionException(
+                $"key combination '{keys}' is not supported by the gated input path (single keys only)");
+
+        uint vk = keys.ToLowerInvariant() switch
+        {
+            "enter" or "return" => 0x0D,
+            "tab" => 0x09,
+            "esc" or "escape" => 0x1B,
+            "space" => 0x20,
+            "backspace" => 0x08,
+            "delete" or "del" => 0x2E,
+            "insert" => 0x2D,
+            "home" => 0x24,
+            "end" => 0x23,
+            "pageup" => 0x21,
+            "pagedown" => 0x22,
+            "up" => 0x26,
+            "down" => 0x28,
+            "left" => 0x25,
+            "right" => 0x27,
+            _ when keys.Length == 1 && char.IsAsciiLetterOrDigit(keys[0]) =>
+                char.ToUpperInvariant(keys[0]), // 'A'-'Z' → 0x41+, '0'-'9' → 0x30+
+            _ => throw new PlanExecutionException($"unknown key '{keys}' (named keys, letters and digits only)"),
+        };
+        return vk;
+    }
+}

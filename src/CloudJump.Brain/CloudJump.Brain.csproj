@@ -11,6 +11,9 @@
     <!-- Safety contract (IRiskAdvisor / RiskAssessment). Safety does not
          reference Brain, so this introduces no cycle (P2-7 advisor bridge). -->
     <ProjectReference Include="..\CloudJump.Safety\CloudJump.Safety.csproj" />
+    <!-- InputPlanExecutor (P2-8) dispatches planner tool-calls through the
+         gated InputService. Input references only Uia — no cycle. -->
+    <ProjectReference Include="..\CloudJump.Input\CloudJump.Input.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="CloudJump.Brain.Tests" />

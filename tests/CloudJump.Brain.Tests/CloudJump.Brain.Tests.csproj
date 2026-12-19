@@ -15,5 +15,8 @@
     <ProjectReference Include="..\..\src\CloudJump.Brain\CloudJump.Brain.csproj" />
     <ProjectReference Include="..\..\src\CloudJump.Protocol\CloudJump.Protocol.csproj" />
     <ProjectReference Include="..\..\src\CloudJump.InstantCmds\CloudJump.InstantCmds.csproj" />
+    <!-- InputPlanExecutorTests use Input's fakes (FakeInputSink, FakeUIAPatternDriver). -->
+    <ProjectReference Include="..\..\src\CloudJump.Input\CloudJump.Input.csproj" />
+    <ProjectReference Include="..\..\src\CloudJump.Uia\CloudJump.Uia.csproj" />
   </ItemGroup>
 </Project>
