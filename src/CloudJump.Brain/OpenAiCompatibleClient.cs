@@ -327,14 +327,14 @@ public class OpenAiCompatibleClient
                             await retryResponse.Content.ReadAsStringAsync(ct));
                     }
 
-                    return ReadPlannerResponse(retryResponse);
+                    return ReadPlannerResponse(retryResponse, _baseUrl);
                 }
 
                 throw ProviderBadResponseException.Create(response.StatusCode, _baseUrl,
                     await response.Content.ReadAsStringAsync(ct));
             }
 
-            return ReadPlannerResponse(response);
+            return ReadPlannerResponse(response, _baseUrl);
         }
         catch (TaskCanceledException) when (ct.IsCancellationRequested == false)
         {
@@ -519,11 +519,22 @@ public class OpenAiCompatibleClient
         return baseUrl + "v1" + apiPath;
     }
 
-    private static PlannerResponse ReadPlannerResponse(HttpResponseMessage response)
+    private static PlannerResponse ReadPlannerResponse(HttpResponseMessage response, string providerUrl)
     {
         using var stream = response.Content.ReadAsStreamAsync().Result;
-        var chatResponse = JsonSerializer.Deserialize<ChatCompletionResponse>(stream,
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+
+        ChatCompletionResponse? chatResponse;
+        try
+        {
+            chatResponse = JsonSerializer.Deserialize<ChatCompletionResponse>(stream,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        }
+        catch (System.Text.Json.JsonException ex)
+        {
+            // Malformed/truncated/too-deep provider body: clean failure, never an unhandled crash.
+            throw ProviderBadResponseException.Create(response.StatusCode, providerUrl,
+                $"Provider returned an unparseable response body: {SecretScrubbber.Scrub(ex.Message)}");
+        }
 
         var choice = chatResponse is { Choices.Count: > 0 } ? chatResponse.Choices[0] : null;
 
