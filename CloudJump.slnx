@@ -17,4 +17,5 @@
   <Project Path="tests/CloudJump.Uia.Tests/CloudJump.Uia.Tests.csproj" />
   <Project Path="tests/CloudJump.Input.Tests/CloudJump.Input.Tests.csproj" />
   <Project Path="tests/CloudJump.Safety.Tests/CloudJump.Safety.Tests.csproj" />
+  <Project Path="tools/CloudJump.Bench/CloudJump.Bench.csproj" />
 </Solution>

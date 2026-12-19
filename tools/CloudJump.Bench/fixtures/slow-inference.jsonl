@@ -1,0 +1,6 @@
+{"type":"session_start","TimestampMs":1700000010000,"TurnNumber":0,"TaskText":"fill form","Mode":"DryRun","Provider":"local","Model":"qwen4","MaxTurns":5}
+{"type":"dry_run_action","TimestampMs":1700000010100,"TurnNumber":1,"CallId":"c1","ActionType":"click","ArgumentsJson":"{\"x\":1,\"y\":2}"}
+{"type":"telemetry_tick","TimestampMs":1700000025000,"TurnNumber":1,"CallId":"c1","EnqueueMs":1700000010100,"StartMs":1700000010150,"FirstTokenMs":1700000010200,"LastTokenMs":1700000024900,"DispatchMs":1700000024950,"CompleteMs":1700000025000}
+{"type":"dry_run_action","TimestampMs":1700000025100,"TurnNumber":2,"CallId":"c2","ActionType":"scroll","ArgumentsJson":"{\"dy\":-3}"}
+{"type":"telemetry_tick","TimestampMs":1700000040000,"TurnNumber":2,"CallId":"c2","EnqueueMs":1700000025100,"StartMs":1700000025120,"FirstTokenMs":1700000025160,"LastTokenMs":1700000039900,"DispatchMs":1700000039950,"CompleteMs":1700000040000}
+{"type":"done","TimestampMs":1700000040050,"TurnNumber":2,"Summary":"done","Success":true}

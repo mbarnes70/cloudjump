@@ -1,0 +1,6 @@
+{"type":"session_start","TimestampMs":1700000020000,"TurnNumber":0,"TaskText":"tolerance case","Mode":"DryRun","Provider":"local","Model":"qwen4","MaxTurns":5}
+{"type":"dry_run_action","TimestampMs":1700000020100,"TurnNumber":1,"CallId":"m1","ActionType":"hotkey","ArgumentsJson":"{\"keys\":\"ctrl+s\"}"}
+{"type":"telemetry_tick","TimestampMs":1700000020400,"TurnNumber":1,"CallId":"m1","EnqueueMs":1700000020100,"StartMs":1700000020130,"LastTokenMs":1700000020350,"CompleteMs":1700000020400}
+{"type":"telemetry_tick","TimestampMs":1700000020800,"TurnNumber":2,"CallId":"m2","FirstTokenMs":1700000020700,"DispatchMs":1700000020750,"CompleteMs":1700000020800}
+this is not json at all
+{"type":"done","TimestampMs":1700000020900,"TurnNumber":2,"Summary":"done","Success":true}

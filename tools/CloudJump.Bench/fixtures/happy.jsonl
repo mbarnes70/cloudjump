@@ -1,0 +1,6 @@
+{"type":"session_start","TimestampMs":1700000000000,"TurnNumber":0,"TaskText":"open notepad","Mode":"DryRun","Provider":"local","Model":"qwen4","MaxTurns":5}
+{"type":"dry_run_action","TimestampMs":1700000000100,"TurnNumber":1,"CallId":"call_001","ActionType":"click","ArgumentsJson":"{\"x\":100,\"y\":200}","ElementRef":"e12"}
+{"type":"telemetry_tick","TimestampMs":1700000000300,"TurnNumber":1,"CallId":"call_001","EnqueueMs":1700000000100,"StartMs":1700000000120,"FirstTokenMs":1700000000170,"LastTokenMs":1700000000250,"DispatchMs":1700000000260,"CompleteMs":1700000000290}
+{"type":"dry_run_action","TimestampMs":1700000000500,"TurnNumber":2,"CallId":"call_002","ActionType":"type","ArgumentsJson":"{\"text\":\"hi\"}"}
+{"type":"telemetry_tick","TimestampMs":1700000000700,"TurnNumber":2,"CallId":"call_002","EnqueueMs":1700000000500,"StartMs":1700000000510,"FirstTokenMs":1700000000560,"LastTokenMs":1700000000640,"DispatchMs":1700000000650,"CompleteMs":1700000000690}
+{"type":"done","TimestampMs":1700000000750,"TurnNumber":2,"Summary":"opened notepad","Success":true}
