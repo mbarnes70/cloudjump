@@ -4,6 +4,7 @@ obj/
 out/
 artifacts/
 packaging/.wix/
+packaging/out/
 /replay/
 *.user
 *.suo

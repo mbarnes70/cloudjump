@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  CloudJump MSI package — DESIGN.md §6.11 (Phase 4, task P2-13).
+
+  Per-user install, no admin required:
+    * Package Scope="perUser" declares the per-user intent (WiX v5). Note:
+      on Windows 11 build 26300 the MSI engine still does not write the
+      per-user display-info (Add/Remove Programs) key on its own, so
+      UninstallEntryComponent below authors it explicitly.
+    * Files go to %LOCALAPPDATA%\Programs\CloudJump — deliberately NOT
+      %LOCALAPPDATA%\CloudJump, which is the app's user-data directory
+      (boot.log, capture_exclusions.json, settings). User data must survive
+      upgrade and uninstall, and nothing here removes it.
+    * The uninstall entry (Add/Remove Programs) is authored explicitly by
+      UninstallEntryComponent under HKCU (per-user context), so it is
+      visible in Settings > Apps / Control Panel on every build, uninstall
+      is clean, and nothing needs elevation. It writes the same key path
+      the engine would use ([ProductCode]), so builds where the engine also
+      registers display info end up with exactly one entry. User data
+      (%LOCALAPPDATA%\CloudJump) is never touched.
+
+  Product version: single source of truth is <Version> in
+  src/CloudJump.App/CloudJump.App.csproj. packaging/build-installer.ps1
+  reads it and passes it here as -d ProductVersion=...
+
+  Application files: the ComponentGroup "AppFiles" is NOT in this file.
+  packaging/build-installer.ps1 harvests the publish output into
+  out/Components.wxs (one component per file, deterministic component
+  GUIDs derived from the file's relative path so rebuilds stay stable).
+  That generated file also defines the install directory tree
+  (%LOCALAPPDATA%\Programs\CloudJump) so the harvested publish
+  subdirectory structure can nest under APPLICATIONFOLDER.
+
+  Build with the WiX v5 CLI (local tool manifest in packaging/):
+    dotnet wix build Product.wxs out/Components.wxs -ext WixToolset.UI.wixext -d ProductVersion=X.Y.Z -o out/CloudJump-X.Y.Z-x64.msi
+  Prefer: packaging/build-installer.ps1 (publish + harvest + build + checksums).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package
+      Name="CloudJump"
+      Manufacturer="CloudJump"
+      Version="$(var.ProductVersion)"
+      UpgradeCode="{70C47237-74FA-4B96-B276-0A6B01DA1DBC}"
+      Scope="perUser"
+      Language="1033"
+      Codepage="1252"
+      InstallerVersion="500">
+
+    <!-- Upgrade: same UpgradeCode + higher version replaces the old product. -->
+    <MajorUpgrade DowngradeErrorMessage="A newer version of CloudJump is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <WixVariable Id="WixUILicenseRtf" Value="license.rtf" />
+
+    <!-- Main program: files + Start-menu shortcut. Level 1 = installed by
+         default (default INSTALLLEVEL is 1). -->
+    <Feature Id="MainFeature" Title="CloudJump" Level="1"
+             Description="CloudJump voice and screen agent (main program).">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcutComponent" />
+      <ComponentRef Id="UninstallEntryComponent" />
+    </Feature>
+
+    <!-- Optional desktop shortcut. Level 2 > default INSTALLLEVEL, so it is
+         NOT installed unless the user ticks it in the feature dialog (or
+         passes ADDLOCAL=DesktopShortcutFeature on the command line). -->
+    <Feature Id="DesktopShortcutFeature" Title="Desktop shortcut" Level="2"
+             Description="Optional. Creates a CloudJump shortcut on the desktop.">
+      <ComponentRef Id="DesktopShortcutComponent" />
+    </Feature>
+
+    <!-- Install location: %LOCALAPPDATA%\Programs\CloudJump (per-user
+         convention; keeps program files away from %LOCALAPPDATA%\CloudJump
+         user data). The LocalAppDataFolder tree (LocalProgramsFolder ->
+         APPLICATIONFOLDER) is defined in the GENERATED out/Components.wxs
+         so harvested subdirectories can nest under APPLICATIONFOLDER.
+         ProgramMenuFolder/DesktopFolder are standard (virtual) directories
+         resolved per install context. -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="CloudJump" />
+    </StandardDirectory>
+
+    <!-- Start-menu shortcut (part of MainFeature). -->
+    <Component Id="StartMenuShortcutComponent" Guid="{1FCC7F5B-89E6-42BA-9CEB-4EA37AD48F54}" Directory="ApplicationProgramsFolder">
+      <Shortcut Id="StartMenuShortcut"
+                Name="CloudJump"
+                Target="[APPLICATIONFOLDER]CloudJump.App.exe"
+                WorkingDirectory="APPLICATIONFOLDER" />
+      <!-- No RemoveFolder here on purpose. A RemoveFile entry makes the engine
+           register a SharedComponentProvider for this component, which inflates
+           its client count and makes uninstall SKIP the whole component
+           (observed: "Disallowing uninstallation ... since another client
+           exists"), orphaning the .lnk. The Start-menu folder is removed by the
+           engine's empty-directory auto-cleanup instead. -->
+      <!-- Shortcuts cannot be component key paths; use a per-user registry
+           value as the key path. HKCU only — nothing lands in HKLM. -->
+      <RegistryValue Root="HKCU" Key="Software\CloudJump" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- (InstallDirectoryCleanupComponent removed: its only content was
+         RemoveFolder rows, which triggered the SharedComponentProvider uninstall
+         skip above. MSI's own empty-directory auto-cleanup already removes
+         %LOCALAPPDATA%\Programs\CloudJump on uninstall — verified — and
+         %LOCALAPPDATA%\Programs is a shared directory this app should not
+         delete anyway.) -->
+
+    <!-- Optional desktop shortcut (separate feature; see above). -->
+    <Component Id="DesktopShortcutComponent" Guid="{3FAFB284-4C50-4349-9AF1-CCA1F6622A79}" Directory="DesktopFolder">
+      <Shortcut Id="DesktopShortcut"
+                Name="CloudJump"
+                Target="[APPLICATIONFOLDER]CloudJump.App.exe"
+                WorkingDirectory="APPLICATIONFOLDER" />
+      <RegistryValue Root="HKCU" Key="Software\CloudJump" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- Add/Remove Programs entry (Settings > Apps / Control Panel).
+         Some Windows 11 builds do not let the MSI engine register per-user
+         display info on its own (verified on build 26300: neither this
+         package nor a minimal WiX v5 probe gets an engine-written
+         HKCU\...\Uninstall key), which would leave the app invisible in the
+         shell's app list. Authoring the entry explicitly under HKCU at the
+         key path the engine would use ([ProductCode]) guarantees exactly one
+         visible entry; where the engine does register display info too, both
+         write the same key with the same values. Uninstalling removes these
+         values with the component. Key path follows the package's existing
+         HKCU\Software\CloudJump convention. Nothing here touches user data. -->
+    <Component Id="UninstallEntryComponent" Guid="{9F6B6D92-CDDF-4AFD-8FAF-D4EAFDDC85CA}" Directory="APPLICATIONFOLDER">
+      <RegistryValue Root="HKCU" Key="Software\CloudJump" Name="UninstallEntry" Type="integer" Value="1" KeyPath="yes" />
+      <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\[ProductCode]"
+                     Name="DisplayName" Type="string" Value="CloudJump" />
+      <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\[ProductCode]"
+                     Name="DisplayVersion" Type="string" Value="$(var.ProductVersion)" />
+      <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\[ProductCode]"
+                     Name="Publisher" Type="string" Value="CloudJump" />
+      <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\[ProductCode]"
+                     Name="DisplayIcon" Type="string" Value="[APPLICATIONFOLDER]CloudJump.App.exe" />
+      <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\[ProductCode]"
+                     Name="UninstallString" Type="string" Value="MsiExec.exe /X[ProductCode]" />
+      <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\[ProductCode]"
+                     Name="QuietUninstallString" Type="string" Value="MsiExec.exe /X[ProductCode] /qn" />
+    </Component>
+
+    <!-- Feature-tree wizard: welcome -> license -> feature selection
+         (desktop shortcut is tickable here) -> confirm -> progress. -->
+    <ui:WixUI Id="WixUI_FeatureTree" />
+  </Package>
+</Wix>
