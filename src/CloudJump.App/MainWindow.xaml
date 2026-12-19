@@ -178,6 +178,17 @@
                             <CheckBox x:Name="KillSwitchEnabledCheck" Content="Kill Switch Enabled" IsChecked="True"
                                       Checked="OnSafetyToggleChanged" Unchecked="OnSafetyToggleChanged" />
                         </StackPanel>
+                    <!-- Update Check (stub, off by default) -->
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <CheckBox x:Name="UpdateCheckEnabledCheck" Content="Check for updates"
+                                  IsChecked="False" VerticalAlignment="Center"
+                                  Checked="OnUpdateCheckChanged" Unchecked="OnUpdateCheckChanged"
+                                  ToolTipService.ToolTip="Check for app updates (stub only, no auto-download). Default: disabled." />
+                        <Button x:Name="CheckNowButton" Content="Check Now"
+                                Margin="8,0,0,0" VerticalAlignment="Center"
+                                Click="OnCheckNowClicked"
+                                ToolTipService.ToolTip="Immediately check for available updates." />
+                    </StackPanel>
                     </StackPanel>
                 </StackPanel>
             </ScrollViewer>

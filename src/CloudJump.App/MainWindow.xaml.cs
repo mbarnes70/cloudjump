@@ -9,6 +9,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using CloudJump.App.Confirmations;
+using CloudJump.App.Overlay;
 using CloudJump.App.Tray;
 using CloudJump.Brain;
 using CloudJump.Brain.Planner;
@@ -73,6 +74,10 @@ namespace CloudJump.App
         // === Dev hook: CJ_DEV_FAKE_SCRIPT env var ===
         private List<FakeProviderResponse>? _scriptedResponses;
 
+        // === P2-17: updater stub (off by default) ===
+        private readonly UpdateChecker _updateChecker = new();
+        private bool _updateCheckEnabled;
+
         public MainWindow()
         {
             this.InitializeComponent();
@@ -129,7 +134,106 @@ namespace CloudJump.App
             // === P2-10 initialization ===
             InitializeSettingsUi();
             InitializeTaskPanel();
+
+            // === P2-12: deterministic overlay demo when CJ_DEV_TEST_OVERLAY=1 ===
+            // (the orchestrator can verify the overlay without typing anything)
+            if (Environment.GetEnvironmentVariable("CJ_DEV_TEST_OVERLAY") == "1")
+            {
+                var timer = new Microsoft.UI.Xaml.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+                timer.Tick += (_, _) =>
+                {
+                    timer.Stop();
+                    RunOverlayDemo();
+                };
+                timer.Start();
+            }
+
+            // === P2-11 (§6.10): first-run onboarding — shown when no settings
+            // file exists yet, i.e. the user has never completed setup. ===
+            if (IsFirstRun())
+                _ = ShowOnboardingAsync(firstRun: true);
         }
+
+        // === P2-12: overlay wiring ===
+
+        private ScreenOverlayWindow Overlay => _overlay ??= ScreenOverlayWindow.GetOrCreate();
+        private ScreenOverlayWindow? _overlay;
+
+        /// <summary>
+        /// Deterministic overlay demo: state indicator + a highlight rectangle
+        /// over the foreground window. Bounds are the foreground window's
+        /// PHYSICAL pixel rect (GetWindowRect under a PerMonitorV2 process —
+        /// exactly what CloudJump.Uia reports for element bounding rects), so
+        /// the placement proves physical-pixel correctness at any DPI.
+        /// </summary>
+        private void RunOverlayDemo()
+        {
+            var overlay = Overlay;
+            overlay.SetState(OverlayAgentState.Acting);
+            var bounds = GetForegroundWindowRect();
+            overlay.ShowElementHighlight("#12 Button", bounds);
+            overlay.ShowNotice("Overlay demo — no confirmation is pending (pill presenter owns confirmations).");
+
+            var hide = new Microsoft.UI.Xaml.DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
+            hide.Tick += (_, _) =>
+            {
+                hide.Stop();
+                if (!_running) overlay.Hide();
+            };
+            hide.Start();
+        }
+
+        private void OnTestOverlayClicked(object sender, RoutedEventArgs e)
+        {
+            RunOverlayDemo();
+            StatusLine.Text = "Overlay demo: state pill + #12 highlight over the foreground window (auto-hides in 8 s).";
+        }
+
+        /// <summary>
+        /// Highlight coords source of truth: element bounding rectangles arrive as
+        /// physical screen pixels from CloudJump.Uia (IUIAutomationAdapter
+        /// .GetBoundingRectangle). This demo uses the foreground window rect, which
+        /// is the same coordinate space under a PerMonitorV2 process.
+        /// </summary>
+        private static System.Drawing.Rectangle GetForegroundWindowRect()
+        {
+            var hwnd = GetForegroundWindowNative();
+            if (hwnd == IntPtr.Zero)
+                return new System.Drawing.Rectangle(100, 100, 400, 200);
+            return GetWindowRectPhysical(hwnd, out var r) ? r
+                : new System.Drawing.Rectangle(100, 100, 400, 200);
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindowNative();
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct RECTOverlay { public int Left, Top, Right, Bottom; }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool GetWindowRectOverlay(IntPtr hwnd, out RECTOverlay rect);
+
+        private static bool GetWindowRectPhysical(IntPtr hwnd, out System.Drawing.Rectangle managed)
+        {
+            managed = default;
+            if (!GetWindowRectOverlay(hwnd, out var r)) return false;
+            managed = System.Drawing.Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+            return managed.Width > 0 && managed.Height > 0;
+        }
+
+        /// <summary>Overlay follows the phase label: planning→Thinking, executing→Acting.</summary>
+        private void UpdateOverlayPhase(string phase)
+        {
+            var state = phase switch
+            {
+                "planning" or "starting" => OverlayAgentState.Thinking,
+                "executing" => OverlayAgentState.Acting,
+                _ => (OverlayAgentState?)null,
+            };
+            if (state is { } s) Overlay.SetState(s);
+        }
+
+        private void HideOverlay() => _overlay?.Hide();
 
         public ObservableCollection<StepRow> Steps => _steps;
         public ObservableCollection<ConfirmationPillViewModel> Pills => _pills;
@@ -143,6 +247,7 @@ namespace CloudJump.App
             if (!string.IsNullOrWhiteSpace(s.Provider.ApiKeyEnvVar)) _apiKeyEnv = s.Provider.ApiKeyEnvVar;
             if (!string.IsNullOrWhiteSpace(s.Provider.ReasoningEffort)) _reasoningEffort = s.Provider.ReasoningEffort;
             _defaultMode = s.Mode.DefaultMode;
+            _updateCheckEnabled = s.UpdateCheckEnabled;
         }
 
         private void LoadFakeScriptIfConfigured()
@@ -181,6 +286,9 @@ namespace CloudJump.App
                 ConfirmCredsCheck.IsChecked = _safetyConfig.ConfirmBeforeCredentials;
                 TakeoverEnabledCheck.IsChecked = _safetyConfig.TakeoverEnabled;
                 KillSwitchEnabledCheck.IsChecked = _safetyConfig.KillSwitchEnabled;
+
+                // Update check toggle (stub, off by default).
+                UpdateCheckEnabledCheck.IsChecked = _updateCheckEnabled;
 
                 // Voice/STT placeholders (CloudJump.Voice is built in parallel; nothing referenced).
                 var settings = _configStore.Load().Settings;
@@ -367,6 +475,64 @@ namespace CloudJump.App
             _safetyConfig.KillSwitchEnabled = KillSwitchEnabledCheck.IsChecked == true;
         }
 
+        // === P2-17: updater stub toggle ===
+        private void OnUpdateCheckChanged(object sender, RoutedEventArgs e)
+        {
+            _updateCheckEnabled = UpdateCheckEnabledCheck.IsChecked == true;
+
+            // Persist the setting through ConfigStore.
+            try
+            {
+                var settings = _configStore.Load().Settings;
+                settings.UpdateCheckEnabled = _updateCheckEnabled;
+                _configStore.Save(settings);
+            }
+            catch (Exception ex)
+            {
+                BootLog.Info($"[settings] failed to persist update check setting: {Scrub(ex.Message)}");
+            }
+        }
+
+        /// <summary>
+        /// Called when user clicks "Check Now" button to manually check for updates.
+        /// This is a stub - it calls UpdateChecker but does not actually download/install.
+        /// </summary>
+        private async void OnCheckNowClicked(object sender, RoutedEventArgs e)
+        {
+            if (CheckNowButton is null) return;
+
+            // Disable button during check
+            CheckNowButton.IsEnabled = false;
+            StatusLine.Text = "Checking for updates…";
+
+            try
+            {
+                // Use a placeholder manifest URL for the stub.
+                // In production this would be a real URL from the app manifest.
+                var manifestUri = new Uri("https://example.com/cloudjump-manifest.json");
+                var update = await _updateChecker.CheckAsync(manifestUri, default);
+
+                if (update is not null)
+                {
+                    StatusLine.Text = $"Update available: {update.Version}";
+                    BootLog.Info($"[update] available: {update.Version} at {update.Url}");
+                }
+                else
+                {
+                    StatusLine.Text = "Up to date";
+                }
+            }
+            catch (Exception ex)
+            {
+                StatusLine.Text = "Update check failed";
+                BootLog.Info($"[update] check failed: {Scrub(ex.Message)}");
+            }
+            finally
+            {
+                CheckNowButton.IsEnabled = true;
+            }
+        }
+
         // === P2-10: task panel ===
 
         private void InitializeTaskPanel()
@@ -425,7 +591,75 @@ namespace CloudJump.App
 
         // === Event handlers ===
 
-        private void OnSettingsLostFocus(object sender, RoutedEventArgs e)
+        // === P2-11: onboarding flow + guide mode narration (§6.10) ===
+
+        /// <summary>
+        /// First run = no settings file yet (%APPDATA%\CloudJump\CloudJump\settings.json),
+        /// i.e. the user has never persisted any config. Once the onboarding
+        /// Finish persists provider settings through OnSettingsLostFocus, this
+        /// turns false and later launches open the normal console directly.
+        /// </summary>
+        private bool IsFirstRun()
+            => !File.Exists(Path.Combine(_configStore.BasePath, "settings.json"));
+
+        private void OnOnboardingClicked(object sender, RoutedEventArgs e)
+            => _ = ShowOnboardingAsync(firstRun: false);
+
+        /// <summary>
+        /// Three-step onboarding dialog (welcome/privacy → provider pick →
+        /// capture-exclusion primer + sample task). On Finish the picked
+        /// provider fields flow through the same persistence path as manual
+        /// edits, and the console is seeded with a first dry-run sample task
+        /// the user can Run immediately ("onboarding reaches dry-run without
+        /// hand-holding").
+        /// </summary>
+        private async System.Threading.Tasks.Task ShowOnboardingAsync(bool firstRun)
+        {
+            var dialog = new Onboarding.OnboardingDialog(_endpoint, _model, _providerType);
+            dialog.Finished += () => _uiQueue.TryEnqueue(() =>
+            {
+                // Persist through the exact path a manual settings edit uses.
+                EndpointBox.Text = dialog.EndpointText;
+                ModelBox.Text = dialog.ModelText;
+                ProviderBox.Text = dialog.ProviderText;
+                OnSettingsLostFocus(EndpointBox, new RoutedEventArgs());
+
+                if (firstRun && string.IsNullOrWhiteSpace(TaskInput.Text))
+                    TaskInput.Text = "Open Notepad and type Hello";
+                StatusLine.Text = firstRun
+                    ? "Onboarding complete — press Run to try the sample dry-run task."
+                    : "Onboarding reviewed.";
+                // Surface the capture-exclusion primer's landing place.
+                SettingsExpander.IsExpanded = true;
+                BootLog.Info("[onboarding] finished; provider settings persisted");
+            });
+
+            try
+            {
+                await dialog.ShowAsync(Content.XamlRoot);
+            }
+            catch (Exception ex)
+            {
+                BootLog.Info($"[onboarding] failed to show: {Scrub(ex.Message)}");
+            }
+        }
+
+        /// <summary>
+        /// Guide mode (§6.10): presentation layer over the existing planner
+        /// step events. In Guide mode each step row is tagged [guide] and the
+        /// narration strip explains what the step will do and why. Dry-run
+        /// behavior is unchanged.
+        /// </summary>
+        private void UpdateGuideNarration(DryRunAction action, StepRow row)
+                {
+                    if (_defaultMode != SessionMode.Guide)
+                        return;
+
+                    row.Status = "[guide]";
+                    GuideNarration.Text = $"#{action.TurnNumber} — {Onboarding.GuideNarrations.For(action.ActionType)}";
+                }
+
+                private void OnSettingsLostFocus(object sender, RoutedEventArgs e)
         {
             // Persist endpoint, model, provider type to Core ConfigStore + sidecar
             _endpoint = EndpointBox.Text.Trim();
@@ -458,9 +692,9 @@ namespace CloudJump.App
             if (string.IsNullOrWhiteSpace(taskText)) return;
 
             // Build UI initial state
-            _steps.Clear();
-            _addedCallIds.Clear(); // Reset duplicate tracking
-            PhaseLabel.Text = "starting…";
+                        _steps.Clear();
+                        _addedCallIds.Clear(); // Reset duplicate tracking
+                        PhaseLabel.Text = "starting…";
             StatusLine.Text = "running…";
             CopyButton.IsEnabled = false;
             RunButton.IsEnabled = false;
@@ -468,6 +702,7 @@ namespace CloudJump.App
             _running = true;
             SetPhase("starting", 0);
             _replayPath = null;
+            UpdateOverlayPhase("starting"); // P2-12: overlay shown while a session runs
 
             // P2-10: register the task in the task panel
             BeginTask(taskText);
@@ -588,6 +823,7 @@ namespace CloudJump.App
             CopyButton.IsEnabled = true;
 
             FinishActiveTask(statusText == "Completed" ? "done" : "failed");
+            HideOverlay(); // P2-12: overlay hidden on session end
 
             // Log actions from result for completeness (some may not have been tailed yet)
             foreach (var action in result.Actions)
@@ -608,6 +844,7 @@ namespace CloudJump.App
             StatusLine.Text = "Status: Stopped by user";
             CopyButton.IsEnabled = false;
             FinishActiveTask("stopped");
+            HideOverlay(); // P2-12: overlay hidden on stop/kill
         }
 
         private void ReportFailure(string context, string message)
@@ -621,6 +858,7 @@ namespace CloudJump.App
             _timer?.Stop();
             _timer = null;
             FinishActiveTask("failed");
+            HideOverlay(); // P2-12: overlay hidden on failure
         }
 
         private void OnStopClicked(object sender, RoutedEventArgs e)
@@ -653,6 +891,7 @@ namespace CloudJump.App
                 PhaseLabel.Text = "stopped";
                 StatusLine.Text = $"Stopped by safety ({e.Reason}) — press Run to restart";
                 FinishActiveTask("stopped");
+                HideOverlay(); // P2-12: overlay hidden on kill switch
             });
         }
 
@@ -661,6 +900,8 @@ namespace CloudJump.App
             // Stop kill-switch hooks and release anything held before the process exits.
             _composition?.Dispose();
             _composition = null;
+            _overlay?.Dispose(); // P2-12: tear down the overlay thread
+            _overlay = null;
         }
 
         private void OnTestConfirmation(object sender, RoutedEventArgs e)
