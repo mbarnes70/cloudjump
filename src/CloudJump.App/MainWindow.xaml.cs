@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -56,6 +58,18 @@ namespace CloudJump.App
         private string _reasoningEffort = "none";
         private string _providerType = "openai-compatible"; // "fake" or "openai-compatible"
 
+        // === P2-10: capture exclusion list (sidecar-persisted, live) ===
+        private readonly CaptureExclusionStore _exclusionStore = CaptureExclusionStore.Load();
+        private readonly MutableExcludeListCapturePolicy _capturePolicy = new();
+
+        // === P2-10: task panel ===
+        private readonly ObservableCollection<TaskRow> _tasks = [];
+        private TaskRow? _activeTask;
+        private Microsoft.UI.Xaml.DispatcherTimer? _taskTimer;
+
+        // Suppresses SelectionChanged handlers while programmatically initializing UI state.
+        private bool _suppressModeEvents;
+
         // === Dev hook: CJ_DEV_FAKE_SCRIPT env var ===
         private List<FakeProviderResponse>? _scriptedResponses;
 
@@ -92,7 +106,7 @@ namespace CloudJump.App
             // presenter binds to SafetyService.Confirmations, so pills raised by the
             // real safety flow render through the same presenter. The shared
             // _safetyConfig instance keeps the AutoProceedCheck toggle live.
-            _composition = SafetyComposition.Create(_safetyConfig, _defaultMode);
+            _composition = SafetyComposition.Create(_safetyConfig, _defaultMode, _capturePolicy);
             _gate = _composition.PillGate;
             _composition.Safety.Stopped += OnSafetyStopped;
             _composition.Safety.StartMonitoring();
@@ -111,10 +125,16 @@ namespace CloudJump.App
                     BootLog.Info($"[confirm] {msg}");
                     _uiQueue.TryEnqueue(() => StatusLine.Text = msg);
                 });
+
+            // === P2-10 initialization ===
+            InitializeSettingsUi();
+            InitializeTaskPanel();
         }
 
         public ObservableCollection<StepRow> Steps => _steps;
         public ObservableCollection<ConfirmationPillViewModel> Pills => _pills;
+        public ObservableCollection<TaskRow> Tasks => _tasks;
+        public ObservableCollection<string> Exclusions { get; } = [];
 
         private void ApplyLoadedSettings(AppSettings s)
         {
@@ -138,6 +158,268 @@ namespace CloudJump.App
                     ProviderBox.Text = "fake";
                     BootLog.Info("Auto-switched provider to 'fake' per CJ_DEV_FAKE_SCRIPT env var");
                 }
+            }
+        }
+
+        // === P2-10: settings surface initialization ===
+
+        private void InitializeSettingsUi()
+        {
+            _suppressModeEvents = true;
+            try
+            {
+                // Mode selector from persisted DefaultMode.
+                SelectModeItem(_defaultMode.ToString());
+
+                // Drive opt-in from the shared SafetyConfig (in-memory; not persisted).
+                DriveOptInCheck.IsChecked = _safetyConfig.DriveOptIn;
+
+                // Safety toggles mirror the shared SafetyConfig instance.
+                ConfirmSendCheck.IsChecked = _safetyConfig.ConfirmBeforeSend;
+                ConfirmDeleteCheck.IsChecked = _safetyConfig.ConfirmBeforeDelete;
+                ConfirmPayCheck.IsChecked = _safetyConfig.ConfirmBeforePay;
+                ConfirmCredsCheck.IsChecked = _safetyConfig.ConfirmBeforeCredentials;
+                TakeoverEnabledCheck.IsChecked = _safetyConfig.TakeoverEnabled;
+                KillSwitchEnabledCheck.IsChecked = _safetyConfig.KillSwitchEnabled;
+
+                // Voice/STT placeholders (CloudJump.Voice is built in parallel; nothing referenced).
+                var settings = _configStore.Load().Settings;
+                SttLanguageBox.Text = settings.Voice.SttLanguage;
+                SttEndpointBox.Text = settings.Voice.SttEndpoint;
+                SelectComboByTag(WhisperModelCombo, settings.Voice.Model.ToString());
+
+                // Capture exclusion list: sidecar -> policy + UI.
+                _capturePolicy.UpdateExclusions(_exclusionStore.Exclusions);
+                Exclusions.Clear();
+                foreach (var e in _exclusionStore.Exclusions)
+                    Exclusions.Add(e);
+                BootLog.Info($"[capture] exclusion list loaded: {Exclusions.Count} user entr{(Exclusions.Count == 1 ? "y" : "ies")} (hard refusals always apply)");
+            }
+            finally
+            {
+                _suppressModeEvents = false;
+            }
+        }
+
+        private void SelectModeItem(string tag)
+        {
+            foreach (var item in ModeCombo.Items.OfType<ComboBoxItem>())
+            {
+                if (string.Equals(item.Tag as string, tag, StringComparison.OrdinalIgnoreCase))
+                {
+                    ModeCombo.SelectedItem = item;
+                    return;
+                }
+            }
+        }
+
+        private static void SelectComboByTag(ComboBox combo, string tag)
+        {
+            foreach (var item in combo.Items.OfType<ComboBoxItem>())
+            {
+                if (string.Equals(item.Tag as string, tag, StringComparison.OrdinalIgnoreCase))
+                {
+                    combo.SelectedItem = item;
+                    return;
+                }
+            }
+        }
+
+        private static SessionMode? TryParseMode(string? tag) => tag?.ToLowerInvariant() switch
+        {
+            "dryrun" => SessionMode.DryRun,
+            "background" => SessionMode.Background,
+            "guide" => SessionMode.Guide,
+            "drive" => SessionMode.Drive,
+            _ => null,
+        };
+
+        private void OnModeSelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppressModeEvents) return;
+
+            var tag = (ModeCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+            var mode = TryParseMode(tag);
+            if (mode is null || mode == _defaultMode) return;
+
+            // Drive is gated behind the existing risk model: SafetyService.SetMode
+            // returns false unless SafetyConfig.DriveOptIn is set (fail-closed).
+            if (_composition is { } comp)
+            {
+                if (!comp.Safety.SetMode(mode.Value))
+                {
+                    // Revert the selector and surface why.
+                    _suppressModeEvents = true;
+                    try { SelectModeItem(comp.Safety.Mode.ToString()); }
+                    finally { _suppressModeEvents = false; }
+                    StatusLine.Text = mode == SessionMode.Drive
+                        ? "Drive requires the Drive opt-in checkbox (explicit opt-in per DESIGN §6.3)."
+                        : "Mode change rejected by SafetyService.";
+                    return;
+                }
+            }
+
+            _defaultMode = mode.Value;
+            PersistMode(_defaultMode);
+            StatusLine.Text = $"Session mode: {_defaultMode}";
+        }
+
+        private void OnDriveOptInChanged(object sender, RoutedEventArgs e)
+        {
+            if (_suppressModeEvents) return;
+            _safetyConfig.DriveOptIn = DriveOptInCheck.IsChecked == true;
+
+            // Unchecking while in Drive drops back to DryRun (fail-safe).
+            if (!_safetyConfig.DriveOptIn && _composition is { } comp && comp.Safety.Mode == SessionMode.Drive)
+            {
+                comp.Safety.SetMode(SessionMode.DryRun);
+                _defaultMode = SessionMode.DryRun;
+                PersistMode(SessionMode.DryRun);
+                _suppressModeEvents = true;
+                try { SelectModeItem("DryRun"); }
+                finally { _suppressModeEvents = false; }
+                StatusLine.Text = "Drive opt-in removed — back to DryRun.";
+            }
+        }
+
+        private void PersistMode(SessionMode mode)
+        {
+            try
+            {
+                var settings = _configStore.Load().Settings;
+                settings.Mode.DefaultMode = mode;
+                _configStore.Save(settings);
+            }
+            catch (Exception ex)
+            {
+                BootLog.Info($"[settings] failed to persist mode: {Scrub(ex.Message)}");
+            }
+        }
+
+        // === P2-10: capture exclusion editor ===
+
+        private void OnExclusionKeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (e.Key == VirtualKey.Enter)
+            {
+                e.Handled = true;
+                AddExclusionFromInput();
+            }
+        }
+
+        private void OnAddExclusionClicked(object sender, RoutedEventArgs e) => AddExclusionFromInput();
+
+        private void AddExclusionFromInput()
+        {
+            var name = ExclusionInput.Text.Trim();
+            if (name.Length == 0) return;
+            // Strip a trailing ".exe" for consistency with the hard-refusal matching.
+            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                name = name[..^4];
+
+            _exclusionStore.Add(name);
+            _capturePolicy.UpdateExclusions(_exclusionStore.Exclusions);
+            if (!Exclusions.Contains(name, StringComparer.OrdinalIgnoreCase))
+                Exclusions.Add(name);
+            ExclusionInput.Text = string.Empty;
+            StatusLine.Text = $"Capture exclusion added: {name}";
+        }
+
+        private void OnRemoveExclusionClicked(object sender, RoutedEventArgs e)
+        {
+            if (ExclusionListView.SelectedItem is not string selected) return;
+            _exclusionStore.Remove(selected);
+            _capturePolicy.UpdateExclusions(_exclusionStore.Exclusions);
+            Exclusions.Remove(selected);
+            StatusLine.Text = $"Capture exclusion removed: {selected}";
+        }
+
+        // === P2-10: voice/STT placeholder persistence (no CloudJump.Voice reference) ===
+
+        private void OnVoiceSettingsLostFocus(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                var settings = _configStore.Load().Settings;
+                settings.Voice.SttLanguage = SttLanguageBox.Text.Trim();
+                settings.Voice.SttEndpoint = SttEndpointBox.Text.Trim();
+                if ((WhisperModelCombo.SelectedItem as ComboBoxItem)?.Tag as string is { } tag)
+                    settings.Voice.Model = tag.Equals("Turbo", StringComparison.OrdinalIgnoreCase)
+                        ? WhisperModel.Turbo : WhisperModel.Small;
+                _configStore.Save(settings);
+            }
+            catch (Exception ex)
+            {
+                BootLog.Info($"[settings] failed to persist voice settings: {Scrub(ex.Message)}");
+            }
+        }
+
+        // === P2-10: safety toggles -> live shared SafetyConfig ===
+
+        private void OnSafetyToggleChanged(object sender, RoutedEventArgs e)
+        {
+            // All knobs can only make the gate more cautious; mirrors SafetyConfig defaults.
+            _safetyConfig.ConfirmBeforeSend = ConfirmSendCheck.IsChecked == true;
+            _safetyConfig.ConfirmBeforeDelete = ConfirmDeleteCheck.IsChecked == true;
+            _safetyConfig.ConfirmBeforePay = ConfirmPayCheck.IsChecked == true;
+            _safetyConfig.ConfirmBeforeCredentials = ConfirmCredsCheck.IsChecked == true;
+            _safetyConfig.TakeoverEnabled = TakeoverEnabledCheck.IsChecked == true;
+            _safetyConfig.KillSwitchEnabled = KillSwitchEnabledCheck.IsChecked == true;
+        }
+
+        // === P2-10: task panel ===
+
+        private void InitializeTaskPanel()
+        {
+            _taskTimer = new Microsoft.UI.Xaml.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _taskTimer.Tick += (_, _) =>
+            {
+                foreach (var t in _tasks.Where(t => t.Status == "active"))
+                    t.PhaseElapsed = $"{t.Phase}… {t.ElapsedSeconds}s";
+            };
+            _taskTimer.Start();
+        }
+
+        private void OnTaskDoneClicked(object sender, RoutedEventArgs e)
+        {
+            if (TaskListView.SelectedItem is TaskRow row)
+            {
+                row.Status = "done";
+                row.PhaseElapsed = "";
+                if (_activeTask == row) _activeTask = null;
+            }
+        }
+
+        private void OnTaskClearClicked(object sender, RoutedEventArgs e)
+        {
+            foreach (var row in _tasks.Where(t => t.Status == "done").ToList())
+                _tasks.Remove(row);
+        }
+
+        private TaskRow BeginTask(string title)
+        {
+            var row = new TaskRow { Title = title, Phase = "starting", Status = "active" };
+            _tasks.Add(row);
+            _activeTask = row;
+            return row;
+        }
+
+        private void UpdateActiveTaskPhase(string phase)
+        {
+            if (_activeTask is { } t)
+            {
+                t.Phase = phase;
+                t.PhaseElapsed = $"{phase}… {t.ElapsedSeconds}s";
+            }
+        }
+
+        private void FinishActiveTask(string status)
+        {
+            if (_activeTask is { } t)
+            {
+                t.Status = status;
+                t.PhaseElapsed = "";
+                _activeTask = null;
             }
         }
 
@@ -186,6 +468,9 @@ namespace CloudJump.App
             _running = true;
             SetPhase("starting", 0);
             _replayPath = null;
+
+            // P2-10: register the task in the task panel
+            BeginTask(taskText);
 
             // Build PlannerConfig from UI + settings
             var config = BuildPlannerConfig(taskText);
@@ -302,6 +587,8 @@ namespace CloudJump.App
             _replayPath = result.ReplayLogPath;
             CopyButton.IsEnabled = true;
 
+            FinishActiveTask(statusText == "Completed" ? "done" : "failed");
+
             // Log actions from result for completeness (some may not have been tailed yet)
             foreach (var action in result.Actions)
             {
@@ -320,6 +607,7 @@ namespace CloudJump.App
             PhaseLabel.Text = "stopped";
             StatusLine.Text = "Status: Stopped by user";
             CopyButton.IsEnabled = false;
+            FinishActiveTask("stopped");
         }
 
         private void ReportFailure(string context, string message)
@@ -332,6 +620,7 @@ namespace CloudJump.App
             StopButton.IsEnabled = false;
             _timer?.Stop();
             _timer = null;
+            FinishActiveTask("failed");
         }
 
         private void OnStopClicked(object sender, RoutedEventArgs e)
@@ -363,6 +652,7 @@ namespace CloudJump.App
                 _timer = null;
                 PhaseLabel.Text = "stopped";
                 StatusLine.Text = $"Stopped by safety ({e.Reason}) — press Run to restart";
+                FinishActiveTask("stopped");
             });
         }
 
@@ -507,10 +797,12 @@ namespace CloudJump.App
 
                 case TurnRequestEvent t:
                     SetPhase("planning", t.TurnNumber);
+                    UpdateActiveTaskPhase("planning");
                     break;
 
                 case ToolCallEvent tc:
                     SetPhase("executing", tc.TurnNumber);
+                    UpdateActiveTaskPhase("executing");
                     break;
 
                 case SessionEndEvent e:
@@ -526,6 +818,7 @@ namespace CloudJump.App
                     PhaseLabel.Text = status;
                     if (!string.IsNullOrEmpty(e.Error))
                         StatusLine.Text = $"Status: {status} | Error: {Scrub(e.Error)}";
+                    FinishActiveTask(status == "Completed" ? "done" : "failed");
                     break;
             }
         }
@@ -608,5 +901,48 @@ namespace CloudJump.App
         public string TurnPrefix { get; set; } = "";
         public string Detail { get; set; } = "";
         public string Status { get; set; } = "";
+    }
+
+    // === TaskRow for the P2-10 task panel (§6.6 / §6.10 item 7) ===
+    public sealed class TaskRow : INotifyPropertyChanged
+    {
+        private string _title = "";
+        private string _phase = "";
+        private string _phaseElapsed = "";
+        private string _status = "";
+        private readonly DateTime _startedUtc = DateTime.UtcNow;
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        public string Title
+        {
+            get => _title;
+            set { _title = value; Raise(nameof(Title)); }
+        }
+
+        /// <summary>Current phase, e.g. "planning" / "executing".</summary>
+        public string Phase
+        {
+            get => _phase;
+            set { _phase = value; Raise(nameof(Phase)); }
+        }
+
+        /// <summary>"planning… 8 s" style composite label (§6.10 item 7).</summary>
+        public string PhaseElapsed
+        {
+            get => _phaseElapsed;
+            set { _phaseElapsed = value; Raise(nameof(PhaseElapsed)); }
+        }
+
+        public string Status
+        {
+            get => _status;
+            set { _status = value; Raise(nameof(Status)); }
+        }
+
+        public int ElapsedSeconds => (int)(DateTime.UtcNow - _startedUtc).TotalSeconds;
+
+        private void Raise(string name)
+            => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     }
 }

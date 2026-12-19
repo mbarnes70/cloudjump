@@ -59,7 +59,7 @@ public sealed class SafetyComposition : IDisposable
         Capture = capture;
     }
 
-    public static SafetyComposition Create(SafetyConfig safetyConfig, SessionMode initialMode)
+    public static SafetyComposition Create(SafetyConfig safetyConfig, SessionMode initialMode, ICapturePolicy? capturePolicy = null)
     {
         ArgumentNullException.ThrowIfNull(safetyConfig);
 
@@ -85,9 +85,10 @@ public sealed class SafetyComposition : IDisposable
             sink: new RealInputSink(),
             gate: safety);
 
-        // User exclude list is empty until the settings UI (§6.10) lands; the
-        // hard-refusal floor applies regardless of the list.
-        var policy = new ExcludeListCapturePolicy(Array.Empty<string>());
+        // Policy: caller-supplied (live, e.g. MainWindow's MutableExcludeListCapturePolicy
+        // fed by CaptureExclusionStore) or an empty user list — the hard-refusal
+        // floor applies in both cases.
+        var policy = capturePolicy ?? new ExcludeListCapturePolicy(Array.Empty<string>());
         var capture = new CaptureService(policy);
 
         return new SafetyComposition(safety, input, capture);

@@ -9,6 +9,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
@@ -54,7 +55,7 @@
                     ToolTipService.ToolTip="Opens a sample confirmation pill (20 s countdown) through the real ConfirmationGate." />
             <CheckBox x:Name="AutoProceedCheck" Grid.Column="4" Content="Auto-proceed on timeout"
                       IsChecked="True" VerticalAlignment="Top" Margin="8,0,0,0"
-                      ToolTipService.ToolTip="When checked, the pill auto-Allows on expiry; unchecked → auto-Denies (SafetyConfig.CountdownAutoProceeds)." />
+                      ToolTipService.ToolTip="When checked, the pill auto-Allows on expiry; unchecked auto-Denies (SafetyConfig.CountdownAutoProceeds)." />
         </Grid>
 
         <!-- Row 2: confirmation pills (ItemsControl bound to Pills collection). -->
@@ -89,30 +90,158 @@
             </ItemsControl.ItemTemplate>
         </ItemsControl>
 
-        <!-- Row 3: live phase indicator + step timeline. -->
-        <StackPanel Grid.Row="3" Margin="0,8,0,8">
-            <TextBlock x:Name="PhaseLabel" Text="idle" Foreground="#FF6FD3FF" FontSize="16" FontWeight="SemiBold" />
-            <ListView x:Name="Timeline" Margin="0,8,0,0" SelectionMode="None"
-                      ItemsSource="{x:Bind Steps, Mode=OneWay}">
-                <ListView.ItemTemplate>
-                    <DataTemplate>
-                        <Grid Margin="0,2">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="70" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="120" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{Binding TurnPrefix}" Foreground="#FF8A8A8A" />
-                            <TextBlock Grid.Column="1" Text="{Binding Detail}" Foreground="#FFDDDDDD" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Grid.Column="2" Text="{Binding Status}" Foreground="#FF66CC66" TextAlignment="Right" />
-                        </Grid>
-                    </DataTemplate>
-                </ListView.ItemTemplate>
-            </ListView>
-        </StackPanel>
+        <!-- Row 3: Settings expander -->
+        <Expander x:Name="SettingsExpander" Grid.Row="3" Margin="0,8,0,8" Header="Settings" Foreground="#FFCCCCCC" IsExpanded="False">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="400">
+                <StackPanel Spacing="12" Margin="4">
+                    <!-- Session Mode Selector -->
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBlock Text="Session Mode:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="100" />
+                        <ComboBox x:Name="ModeCombo" Width="160" SelectionChanged="OnModeSelectionChanged"
+                                  ToolTipService.ToolTip="DryRun = plan only; Background = act via UIA (pointer stays put); Guide = explain only; Drive = real input (requires opt-in).">
+                            <ComboBoxItem Content="DryRun" Tag="DryRun" />
+                            <ComboBoxItem Content="Background" Tag="Background" />
+                            <ComboBoxItem Content="Guide" Tag="Guide" />
+                            <ComboBoxItem Content="Drive" Tag="Drive" />
+                        </ComboBox>
+                        <CheckBox x:Name="DriveOptInCheck" Content="Drive Opt-In" VerticalAlignment="Center"
+                                  ToolTipService.ToolTip="Enable Drive mode (real mouse/keyboard input). Required for Drive selection above."
+                                  Checked="OnDriveOptInChanged" Unchecked="OnDriveOptInChanged" />
+                    </StackPanel>
 
-        <!-- Row 4: status line (session status, scrubbed error, replay path, elapsed) + copy. -->
-        <Grid Grid.Row="4">
+                    <!-- Capture Exclusion List Editor -->
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="Capture Exclusions (process names):" Foreground="#FFCCCCCC" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="ExclusionInput" Grid.Column="0"
+                                     PlaceholderText="e.g. notepad, chrome, passwordmanager"
+                                     KeyDown="OnExclusionKeyDown"
+                                     ToolTipService.ToolTip="Enter a process name (without .exe) to exclude from capture. Press Enter to add." />
+                            <Button x:Name="AddExclusionButton" Grid.Column="1" Content="Add" MinWidth="60" Margin="8,0,0,0"
+                                    Click="OnAddExclusionClicked" VerticalAlignment="Bottom" />
+                            <Button x:Name="RemoveExclusionButton" Grid.Column="2" Content="Remove Selected" MinWidth="110" Margin="8,0,0,0"
+                                    Click="OnRemoveExclusionClicked" VerticalAlignment="Bottom" />
+                        </Grid>
+                        <ListView x:Name="ExclusionListView" Height="120" SelectionMode="Single"
+                                  ItemsSource="{x:Bind Exclusions, Mode=OneWay}"
+                                  ToolTipService.ToolTip="Processes excluded from screen capture. Hard refusals (terminals, Code) are always excluded.">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding}" Foreground="#FFDDDDDD" />
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </StackPanel>
+
+                    <!-- STT Language + Voice Settings (placeholders for CloudJump.Voice) -->
+                    <StackPanel Spacing="8" BorderBrush="#FF444444" BorderThickness="0,1,0,0" Padding="0,8,0,0">
+                        <TextBlock Text="Voice / STT (placeholders — CloudJump.Voice being built in parallel):" Foreground="#FF888888" FontSize="12" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="STT Language:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="100" />
+                            <TextBox x:Name="SttLanguageBox" Width="120" MaxLength="10"
+                                     LostFocus="OnVoiceSettingsLostFocus"
+                                     ToolTipService.ToolTip="STT language code (e.g. en, de). Empty = auto-detect. Saved to settings." />
+                            <TextBlock Text="Whisper Model:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Margin="12,0,4,0" />
+                            <ComboBox x:Name="WhisperModelCombo" Width="120" SelectionChanged="OnVoiceSettingsLostFocus"
+                                      ToolTipService.ToolTip="Whisper model size. Saved to settings.">
+                                <ComboBoxItem Content="Small (~250 MB)" Tag="Small" />
+                                <ComboBoxItem Content="Turbo (~1.1 GB)" Tag="Turbo" />
+                            </ComboBox>
+                            <TextBlock Text="STT Endpoint:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Margin="12,0,4,0" />
+                            <TextBox x:Name="SttEndpointBox" Width="220" MaxLength="300"
+                                     LostFocus="OnVoiceSettingsLostFocus"
+                                     ToolTipService.ToolTip="Local whisper.cpp server endpoint. Saved to settings." />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- Safety Toggles (read from shared SafetyConfig) -->
+                    <StackPanel Spacing="8" BorderBrush="#FF444444" BorderThickness="0,1,0,0" Padding="0,8,0,0">
+                        <TextBlock Text="Safety Rules (ConfirmBeforeX toggles):" Foreground="#FF888888" FontSize="12" />
+                        <StackPanel Orientation="Horizontal" Spacing="16">
+                            <CheckBox x:Name="ConfirmSendCheck" Content="Confirm before Send" IsChecked="True"
+                                      Checked="OnSafetyToggleChanged" Unchecked="OnSafetyToggleChanged" />
+                            <CheckBox x:Name="ConfirmDeleteCheck" Content="Confirm before Delete" IsChecked="True"
+                                      Checked="OnSafetyToggleChanged" Unchecked="OnSafetyToggleChanged" />
+                            <CheckBox x:Name="ConfirmPayCheck" Content="Confirm before Pay" IsChecked="True"
+                                      Checked="OnSafetyToggleChanged" Unchecked="OnSafetyToggleChanged" />
+                            <CheckBox x:Name="ConfirmCredsCheck" Content="Confirm before Credentials" IsChecked="True"
+                                      Checked="OnSafetyToggleChanged" Unchecked="OnSafetyToggleChanged" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="16">
+                            <CheckBox x:Name="TakeoverEnabledCheck" Content="Takeover Enabled" IsChecked="True"
+                                      Checked="OnSafetyToggleChanged" Unchecked="OnSafetyToggleChanged" />
+                            <CheckBox x:Name="KillSwitchEnabledCheck" Content="Kill Switch Enabled" IsChecked="True"
+                                      Checked="OnSafetyToggleChanged" Unchecked="OnSafetyToggleChanged" />
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+        </Expander>
+
+        <!-- Row 4: Phase indicator + step timeline + Task Panel side by side -->
+        <Grid Grid.Row="4" Margin="0,8,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="300" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Left: Phase + Timeline (existing) -->
+            <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                <TextBlock x:Name="PhaseLabel" Text="idle" Foreground="#FF6FD3FF" FontSize="16" FontWeight="SemiBold" />
+                <ListView x:Name="Timeline" Margin="0,8,0,0" SelectionMode="None"
+                          ItemsSource="{x:Bind Steps, Mode=OneWay}">
+                    <ListView.ItemTemplate>
+                        <DataTemplate>
+                            <Grid Margin="0,2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="70" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="120" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{Binding TurnPrefix}" Foreground="#FF8A8A8A" />
+                                <TextBlock Grid.Column="1" Text="{Binding Detail}" Foreground="#FFDDDDDD" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Column="2" Text="{Binding Status}" Foreground="#FF66CC66" TextAlignment="Right" />
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+            </StackPanel>
+
+            <!-- Right: Task Panel -->
+            <Border Grid.Column="1" Background="#FF252525" CornerRadius="8" Padding="8" BorderBrush="#FF444444" BorderThickness="1">
+                <StackPanel>
+                    <TextBlock Text="Task Panel" Foreground="#FF6FD3FF" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,8" />
+                    <ListView x:Name="TaskListView" Height="350" SelectionMode="Single"
+                              ItemsSource="{x:Bind Tasks, Mode=OneWay}">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Margin="0,4">
+                                    <TextBlock Text="{Binding Title}" Foreground="#FFDDDDDD" TextTrimming="CharacterEllipsis" FontWeight="Medium" />
+                                    <TextBlock Text="{Binding PhaseElapsed}" Foreground="#FF6FD3FF" FontSize="12" />
+                                    <TextBlock Text="{Binding Status}" Foreground="#FF88CC88" FontSize="12" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
+                        <Button x:Name="TaskDoneButton" Content="Mark Done" MinWidth="90"
+                                Click="OnTaskDoneClicked"
+                                ToolTipService.ToolTip="Mark the selected task as done." />
+                        <Button x:Name="TaskClearButton" Content="Clear Done" MinWidth="90"
+                                Click="OnTaskClearClicked"
+                                ToolTipService.ToolTip="Remove completed tasks from the list." />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- Row 5: status line (session status, scrubbed error, replay path, elapsed) + copy. -->
+        <Grid Grid.Row="5">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
