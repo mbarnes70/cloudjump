@@ -239,6 +239,82 @@
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
+
+                <!-- P2-33: six-clock timing log (DESIGN.md §4.2 item 4, §6.4).
+                     Additive: the legacy Steps ListView above is untouched. -->
+                <Grid Margin="0,12,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8">
+                        <TextBlock Text="Timing (6 clocks)" Foreground="#FF6FD3FF" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Button x:Name="RefreshTimelineButton" Content="Refresh" MinWidth="72"
+                                Click="OnRefreshTimelineClicked" VerticalAlignment="Center"
+                                ToolTipService.ToolTip="Reload the most recent timing log from %LOCALAPPDATA%\CloudJump\runs\." />
+                        <TextBlock x:Name="RunTimelineStatus" Text="" Foreground="#FF888888" FontSize="12"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <!-- Column headers (identical column widths as the row template below). -->
+                    <Grid Grid.Row="1" Margin="0,6,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="44" />
+                            <ColumnDefinition Width="80" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="76" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Step" Foreground="#FF888888" FontSize="11" />
+                        <TextBlock Grid.Column="1" Text="Status" Foreground="#FF888888" FontSize="11" />
+                        <TextBlock Grid.Column="2" Text="Obs" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="Observation" />
+                        <TextBlock Grid.Column="3" Text="Trans" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="Transport" />
+                        <TextBlock Grid.Column="4" Text="Infer" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="Inference" />
+                        <TextBlock Grid.Column="5" Text="Disp" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="Dispatch" />
+                        <TextBlock Grid.Column="6" Text="AppRsp" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="App response" />
+                        <TextBlock Grid.Column="7" Text="Fdbk" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="Feedback" />
+                        <TextBlock Grid.Column="8" Text="Bottleneck" Foreground="#FF888888" FontSize="11" TextTrimming="CharacterEllipsis" />
+                    </Grid>
+                    <!-- Items bound to RunTimelineRow (preformatted strings copied
+                         verbatim from TimelineEntryViewModel — see RunTimelineRow
+                         for why the row type exists instead of binding the record). -->
+                    <ListView x:Name="RunTimelineList" Grid.Row="2" Margin="0,4,0,0" SelectionMode="None"
+                              MaxHeight="180"
+                              ItemsSource="{x:Bind RunTimelineEntries, Mode=OneWay}">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="44" />
+                                        <ColumnDefinition Width="80" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="76" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="{Binding StepIndex}" Foreground="#FF8A8A8A" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Status}" Foreground="#FF66CC66" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Observation}" Foreground="#FFDDDDDD" />
+                                    <TextBlock Grid.Column="3" Text="{Binding Transport}" Foreground="#FFDDDDDD" />
+                                    <TextBlock Grid.Column="4" Text="{Binding Inference}" Foreground="#FFDDDDDD" />
+                                    <TextBlock Grid.Column="5" Text="{Binding Dispatch}" Foreground="#FFDDDDDD" />
+                                    <TextBlock Grid.Column="6" Text="{Binding AppResponse}" Foreground="#FFDDDDDD" />
+                                    <TextBlock Grid.Column="7" Text="{Binding Feedback}" Foreground="#FFDDDDDD" />
+                                    <TextBlock Grid.Column="8" Text="{Binding Bottleneck}" Foreground="#FFFFA500" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <TextBlock x:Name="RunTimelineEmptyText" Grid.Row="2" Text="no timing log yet"
+                               Foreground="#FF888888" Margin="0,4,0,0" Visibility="Visible" />
+                </Grid>
             </StackPanel>
 
             <!-- Right: Task Panel -->

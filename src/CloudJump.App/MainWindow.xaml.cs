@@ -15,6 +15,7 @@ using CloudJump.Brain;
 using CloudJump.Brain.Planner;
 using CloudJump.Core.Logging;
 using CloudJump.Core.Settings;
+using CloudJump.Core.Timeline;
 using CloudJump.InstantCmds;
 using CloudJump.Safety;
 using Microsoft.UI.Dispatching;
@@ -31,6 +32,10 @@ namespace CloudJump.App
         private readonly ConfigStore _configStore;
         private readonly ProviderSidecar _sidecar;
         private readonly ObservableCollection<StepRow> _steps = [];
+        // P2-33: six-clock timing log rows (loaded from the CloudJump runs folder; see RunTimelineStore).
+        // Row type (not the Core record) because the XAML source generator cannot
+        // emit reflection metadata for required/init members — see RunTimelineRow.
+        private readonly ObservableCollection<RunTimelineRow> _runTimelineEntries = [];
         private readonly ObservableCollection<ConfirmationPillViewModel> _pills = [];
         private readonly Microsoft.UI.Dispatching.DispatcherQueue _uiQueue;
         private Microsoft.UI.Xaml.DispatcherTimer? _timer;
@@ -135,6 +140,9 @@ namespace CloudJump.App
             InitializeSettingsUi();
             InitializeTaskPanel();
 
+            // === P2-33: load the most recent six-clock timing log (off UI thread). ===
+            RefreshRunTimeline();
+
             // === P2-12: deterministic overlay demo when CJ_DEV_TEST_OVERLAY=1 ===
             // (the orchestrator can verify the overlay without typing anything)
             if (Environment.GetEnvironmentVariable("CJ_DEV_TEST_OVERLAY") == "1")
@@ -236,6 +244,7 @@ namespace CloudJump.App
         private void HideOverlay() => _overlay?.Hide();
 
         public ObservableCollection<StepRow> Steps => _steps;
+        public ObservableCollection<RunTimelineRow> RunTimelineEntries => _runTimelineEntries;
         public ObservableCollection<ConfirmationPillViewModel> Pills => _pills;
         public ObservableCollection<TaskRow> Tasks => _tasks;
         public ObservableCollection<string> Exclusions { get; } = [];
@@ -921,6 +930,8 @@ namespace CloudJump.App
             {
                 AddStep(action);
             }
+
+            RefreshRunTimeline(); // P2-33: session finished — refresh the timing log
         }
 
         private void OnSessionStopped()
@@ -936,6 +947,7 @@ namespace CloudJump.App
             CopyButton.IsEnabled = false;
             FinishActiveTask("stopped");
             HideOverlay(); // P2-12: overlay hidden on stop/kill
+            RefreshRunTimeline(); // P2-33: session stopped — refresh the timing log
         }
 
         private void ReportFailure(string context, string message)
@@ -950,6 +962,7 @@ namespace CloudJump.App
             _timer = null;
             FinishActiveTask("failed");
             HideOverlay(); // P2-12: overlay hidden on failure
+            RefreshRunTimeline(); // P2-33: session failed — refresh the timing log
         }
 
         private void OnStopClicked(object sender, RoutedEventArgs e)
@@ -959,6 +972,47 @@ namespace CloudJump.App
             // Also cancel any pending confirmations so nothing is left in flight.
             _pillPresenter.CancelAllPending();
         }
+
+        // === P2-33: six-clock timing log (DESIGN.md §4.2 item 4, §6.4) ===
+
+        /// <summary>
+        /// Reloads the most recent run file from %LOCALAPPDATA%\CloudJump\runs\
+        /// on a background thread and applies the result on the UI thread.
+        /// Never throws: a missing/empty/malformed log shows the empty state.
+        /// </summary>
+        private void RefreshRunTimeline()
+        {
+            _ = Task.Run(() =>
+            {
+                var result = RunTimelineStore.LoadLatest();
+                _uiQueue.TryEnqueue(() => ApplyRunTimeline(result));
+            });
+        }
+
+        private void ApplyRunTimeline(RunTimelineStore.LoadResult result)
+        {
+            _runTimelineEntries.Clear();
+            foreach (var entry in result.ViewModel.Entries)
+                _runTimelineEntries.Add(RunTimelineRow.From(entry));
+
+            RunTimelineEmptyText.Visibility = result.ViewModel.Entries.Count == 0
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+
+            if (result.SourceFile is null)
+            {
+                RunTimelineStatus.Text = "no timing log yet";
+            }
+            else
+            {
+                var name = Path.GetFileName(result.SourceFile);
+                RunTimelineStatus.Text = result.ViewModel.SkippedCount > 0
+                    ? $"{name} ({result.ViewModel.SkippedCount} malformed line(s) skipped)"
+                    : name;
+            }
+        }
+
+        private void OnRefreshTimelineClicked(object sender, RoutedEventArgs e) => RefreshRunTimeline();
 
         /// <summary>
         /// SafetyService stopped everything (Esc×2 kill switch or takeover).
