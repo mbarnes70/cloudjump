@@ -18,4 +18,6 @@
   <Project Path="tests/CloudJump.Input.Tests/CloudJump.Input.Tests.csproj" />
   <Project Path="tests/CloudJump.Safety.Tests/CloudJump.Safety.Tests.csproj" />
   <Project Path="tools/CloudJump.Bench/CloudJump.Bench.csproj" />
+  <Project Path="tools/CloudJump.LiveCheck/CloudJump.LiveCheck.csproj" />
+  <Project Path="tools/CloudJump.VoiceE2E/CloudJump.VoiceE2E.csproj" />
 </Solution>
