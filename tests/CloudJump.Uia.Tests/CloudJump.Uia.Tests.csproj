@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -15,5 +15,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\CloudJump.Uia\CloudJump.Uia.csproj" />
+    <!-- UiaFaultInjectionTests exercise the fault path through InputPlanExecutor,
+         which is how the executor consumes the UIA driver (Brain + Input fakes). -->
+    <ProjectReference Include="..\..\src\CloudJump.Brain\CloudJump.Brain.csproj" />
+    <ProjectReference Include="..\..\src\CloudJump.Input\CloudJump.Input.csproj" />
   </ItemGroup>
 </Project>
