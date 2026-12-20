@@ -74,6 +74,38 @@ if (-not $SkipPublish) {
     if (Test-Path $publishDir) { Remove-Item -Recurse -Force $publishDir }
     & dotnet publish $appCsproj -c $Configuration -r win-x64 --self-contained true -o $publishDir
     if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed' }
+
+    # dotnet publish does NOT copy the WinUI compiled-XAML artifacts into the -o
+    # output: the .xbf files (App.xaml / MainWindow.xaml compiled to binary) and
+    # the app's resource index (.pri). A normal build produces them in the build
+    # output dir, but publish leaves them behind. Without them, at runtime
+    # Application.LoadComponent("ms-appx:///MainWindow.xaml") cannot resolve the
+    # compiled XAML and the app crashes on launch with XamlParseException. Copy
+    # them from the build output so the harvested MSI ships a working app.
+    $appName     = [System.IO.Path]::GetFileNameWithoutExtension($appCsproj)
+    $appPriName  = "$appName.pri"
+    $msbArgs     = @($appCsproj, '-nologo', '-getProperty:TargetDir',
+                     "-p:Configuration=$Configuration", '-p:RuntimeIdentifier=win-x64',
+                     '-p:SelfContained=true')
+    $buildOutDir = (& dotnet msbuild @msbArgs 2>$null | Select-Object -Last 1)
+    if ($null -eq $buildOutDir) { $buildOutDir = '' }
+    $buildOutDir = $buildOutDir.Trim()
+    if (-not $buildOutDir -or -not (Test-Path $buildOutDir)) {
+        throw "Could not locate build output dir (TargetDir) containing $appPriName"
+    }
+    $xbfFiles   = @(Get-ChildItem -Path $buildOutDir -Filter '*.xbf' -File)
+    if ($xbfFiles.Count -eq 0) { throw "No .xbf compiled-XAML files found in $buildOutDir" }
+    $appPriPath = [System.IO.Path]::Combine($buildOutDir, $appPriName)
+    if (-not (Test-Path $appPriPath)) { throw "App resource index not found: $appPriPath" }
+    foreach ($f in $xbfFiles) { Copy-Item $f.FullName -Destination $publishDir -Force }
+    Copy-Item $appPriPath -Destination $publishDir -Force
+    $copiedNames = @($xbfFiles.Name) + $appPriName
+    foreach ($name in $copiedNames) {
+        if (-not (Test-Path (Join-Path $publishDir $name))) {
+            throw "XAML artifact missing from publish after copy: $name"
+        }
+    }
+    Write-Host ('      copied WinUI XAML artifacts to publish: ' + ($copiedNames -join ', '))
 } else {
     Write-Host '[3/6] Skipping publish (-SkipPublish).'
     if (-not (Test-Path $publishDir)) { throw "publish output not found: $publishDir (run without -SkipPublish)" }
