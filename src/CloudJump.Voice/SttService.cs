@@ -44,6 +44,18 @@ public interface ISttProvider : IAsyncDisposable
 }
 
 /// <summary>
+/// The OpenAI-compatible transcription path: the local whisper.cpp server
+/// serves it (it is spawned with <c>--inference-path /v1/audio/transcriptions</c>)
+/// and <see cref="WhisperSttClient"/> posts to it. Single source of truth so
+/// the server launch arguments and the client request can never diverge.
+/// </summary>
+public static class WhisperEndpoints
+{
+    /// <summary>The transcription endpoint of the local server.</summary>
+    public const string Transcriptions = "/v1/audio/transcriptions";
+}
+
+/// <summary>
 /// The production <see cref="ISttProvider"/>: posts audio to the local
 /// whisper.cpp server's OpenAI-compatible
 /// <c>POST /v1/audio/transcriptions</c> endpoint. Loopback is asserted on
@@ -51,24 +63,34 @@ public interface ISttProvider : IAsyncDisposable
 /// </summary>
 public sealed class WhisperSttClient : ISttProvider
 {
-    private static readonly Uri TranscriptionsPath = new("/v1/audio/transcriptions", UriKind.Relative);
+    private static readonly Uri TranscriptionsPath = new(WhisperEndpoints.Transcriptions, UriKind.Relative);
 
     private readonly HttpClient _client;
     private readonly string _modelPath;
+    private readonly WhisperServerManager? _manager;
 
-    /// <summary>Creates a client for the server managed by <paramref name="manager"/>.</summary>
+    /// <summary>
+    /// Creates a client for the server managed by <paramref name="manager"/>.
+    /// The client lazily starts that server (idempotently) before its first
+    /// transcription, so PTT works even if nothing started it explicitly.
+    /// </summary>
     public WhisperSttClient(WhisperServerManager manager, HttpClient client, string modelPath)
     {
         ArgumentNullException.ThrowIfNull(manager);
+        _manager = manager;
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _modelPath = modelPath ?? throw new ArgumentNullException(nameof(modelPath));
         BaseUrl = manager.BaseUrl;
     }
 
-    /// <summary>Creates a standalone client bound to <paramref name="baseUrl"/> (must be loopback).</summary>
+    /// <summary>
+    /// Creates a standalone client bound to <paramref name="baseUrl"/> (must be
+    /// loopback). The caller owns that server; this client never starts it.
+    /// </summary>
     public WhisperSttClient(Uri baseUrl, HttpClient client, string modelPath)
     {
         LoopbackGuard.EnsureLoopback(baseUrl, "STT client creation");
+        _manager = null;
         BaseUrl = baseUrl;
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _modelPath = modelPath ?? throw new ArgumentNullException(nameof(modelPath));
@@ -88,6 +110,19 @@ public sealed class WhisperSttClient : ISttProvider
         ReadOnlyMemory<byte> wavAudio, SttOptions options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
+
+        // P2-38: if this client owns the server (manager ctor), make sure it is
+        // running before relying on the transcription endpoint. StartAsync is
+        // idempotent (no-op when ready) and bounded by the startup timeout —
+        // a failure surfaces as an error here, never as a hang.
+        if (_manager is not null && !_manager.IsReady)
+        {
+            if (!await _manager.StartAsync(cancellationToken).ConfigureAwait(false))
+            {
+                throw new InvalidOperationException(
+                    "Local Whisper server did not become ready; transcription unavailable.");
+            }
+        }
 
         // Assert before anything leaves the process.
         var target = new Uri(BaseUrl, TranscriptionsPath);

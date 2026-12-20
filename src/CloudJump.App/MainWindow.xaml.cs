@@ -322,7 +322,9 @@ namespace CloudJump.App
                 var settings = _configStore.Load().Settings;
                 SttLanguageBox.Text = settings.Voice.SttLanguage;
                 SttEndpointBox.Text = settings.Voice.SttEndpoint;
-                WhisperServerExeBox.Text = settings.Voice.ServerExecutablePath;
+                // P2-40: prefill an empty server path with the canonical
+                // install location when it exists (stays empty otherwise).
+                WhisperServerExeBox.Text = WhisperServerPathResolver.Resolve(settings.Voice.ServerExecutablePath);
                 SelectComboByTag(WhisperModelCombo, settings.Voice.Model.ToString());
 
                 // Capture exclusion list: sidecar -> policy + UI.
@@ -496,7 +498,7 @@ namespace CloudJump.App
 
         private VoiceComposition? _voice;
 
-        private void OnEnableVoiceClicked(object sender, RoutedEventArgs e)
+        private async void OnEnableVoiceClicked(object sender, RoutedEventArgs e)
         {
             // Tear down any previous composition first (idempotent re-enable).
             if (_voice is not null)
@@ -508,10 +510,15 @@ namespace CloudJump.App
             try
             {
                 // Persist whatever is in the boxes before composing.
+                // P2-40: an empty server path resolves to the canonical
+                // install location when whisper is present there, so a fresh
+                // machine enables voice with zero hand-typed paths.
                 var settings = _configStore.Load().Settings;
                 settings.Voice.SttLanguage = SttLanguageBox.Text.Trim();
                 settings.Voice.SttEndpoint = SttEndpointBox.Text.Trim();
-                settings.Voice.ServerExecutablePath = WhisperServerExeBox.Text.Trim();
+                var serverPath = WhisperServerPathResolver.Resolve(WhisperServerExeBox.Text.Trim());
+                settings.Voice.ServerExecutablePath = serverPath;
+                WhisperServerExeBox.Text = serverPath;
                 _configStore.Save(settings);
 
                 var composition = VoiceComposition.TryCreate(settings);
@@ -519,8 +526,29 @@ namespace CloudJump.App
                 {
                     VoiceStatusLabel.Text = "voice: unavailable";
                     VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.OrangeRed);
-                    SetStatus(composition.Error ?? "Voice unavailable.");
+                    // Missing-whisper case (empty resolved path) deserves a
+                    // hint about the canonical location; a configured-but-absent
+                    // path already carries the exact path in composition.Error.
+                    if (serverPath.Length == 0)
+                        SetStatus($"voice: unavailable — no whisper server found (expected {WhisperServerPathResolver.CanonicalServerPath()}); install whisper.cpp or set the server path in settings.");
+                    else
+                        SetStatus(composition.Error ?? "Voice unavailable.");
                     BootLog.Info($"[voice] enable failed: {Scrub(composition.Error ?? "unknown")}");
+                    return;
+                }
+
+                // P2-38: start the local whisper server BEFORE relying on
+                // transcription. Idempotent (no-op when ready) and bounded by
+                // the startup timeout; on failure stay on the
+                // "voice: unavailable" path rather than letting PTT fail.
+                VoiceStatusLabel.Text = "voice: starting server…";
+                if (!await composition.StartServerAsync())
+                {
+                    VoiceStatusLabel.Text = "voice: unavailable";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.OrangeRed);
+                    SetStatus(composition.Error ?? "Whisper server failed to start.");
+                    BootLog.Info($"[voice] server start failed: {Scrub(composition.Error ?? "unknown")}");
+                    await composition.DisposeAsync();
                     return;
                 }
 

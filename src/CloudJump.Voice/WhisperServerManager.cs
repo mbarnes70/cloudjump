@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Text;
 
 namespace CloudJump.Voice;
@@ -184,6 +185,25 @@ public sealed class WhisperServerManager : IAsyncDisposable
 
     /// <summary>Raised when the server process exits while not shutting down.</summary>
     public event EventHandler<WhisperServerCrashedEventArgs>? Crashed;
+
+    /// <summary>
+    /// P2-38: composes the <c>whisper-server.exe</c> command line. Long-form
+    /// flags only — the server rejects the short <c>-ip</c>/<c>-p</c> forms.
+    /// Host is always loopback (never off-box); the inference path defaults to
+    /// <see cref="WhisperEndpoints.Transcriptions"/>, the exact path
+    /// <see cref="WhisperSttClient"/> posts to.
+    /// </summary>
+    public static string BuildServerArguments(string modelPath, int port, string inferencePath = WhisperEndpoints.Transcriptions)
+    {
+        ArgumentNullException.ThrowIfNullOrWhiteSpace(modelPath);
+        if (port is < 1 or > 65535)
+        {
+            throw new ArgumentOutOfRangeException(nameof(port), port, "Port must be 1..65535.");
+        }
+
+        // Loopback only: IPAddress.Loopback is always 127.0.0.1, never off-box.
+        return $"-m \"{modelPath}\" --host {IPAddress.Loopback} --port {port} --inference-path {inferencePath}";
+    }
 
     /// <summary>Starts the server and blocks (async) until the health endpoint answers or the startup timeout elapses. Returns true when ready.</summary>
     public async Task<bool> StartAsync(CancellationToken cancellationToken = default)

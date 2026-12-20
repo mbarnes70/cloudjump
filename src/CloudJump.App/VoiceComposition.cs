@@ -31,8 +31,11 @@ public sealed class VoiceComposition : IAsyncDisposable
     /// <summary>The push-to-talk controller (also usable standalone for hotkey UI).</summary>
     public PushToTalkController Ptt => _ptt;
 
-    /// <summary>Why voice could not be composed (null on success).</summary>
-    public string? Error { get; private init; }
+    /// <summary>
+    /// Why voice could not be composed (null on success). May also be set by
+    /// <see cref="StartServerAsync"/> when the local server fails to start.
+    /// </summary>
+    public string? Error { get; private set; }
 
     private VoiceComposition(
         VoiceSession? session,
@@ -78,10 +81,10 @@ public sealed class VoiceComposition : IAsyncDisposable
             return new VoiceComposition(null, null, null, new PushToTalkController(), endpointError);
         }
 
-        // 2. The whisper server executable must be configured. We do NOT
-        //    auto-download or auto-launch here: starting a process is a
-        //    deliberate user action (see the Voice settings UI / future
-        //    "Start server" button).
+        // 2. The whisper server executable must be configured. TryCreate
+        //    itself never spawns a process: P2-38 starts the server via
+        //    <see cref="StartServerAsync"/>, which the App calls before any
+        //    transcription is relied on (fail-closed on failure).
         var serverExe = voice.ServerExecutablePath?.Trim() ?? string.Empty;
         if (serverExe.Length == 0)
         {
@@ -96,18 +99,27 @@ public sealed class VoiceComposition : IAsyncDisposable
                 $"Whisper server executable not found: {serverExe}");
         }
 
-        // 3. Model file: resolved from the catalog cache when present; the
-        //    session still composes without it (the server owns model loading
-        //    via ServerArguments), but we warn when the selected model's file
-        //    is missing from the expected cache location.
+        // 3. Model file: resolved from the catalog cache (the exact location
+        //    ModelDownloader installs into). PTT can only transcribe when the
+        //    server loads this model, so fail closed with a clear reason when
+        //    the selected model's file is missing from the expected location.
         var modelPath = ResolveModelPath(settings);
+        if (modelPath is null)
+        {
+            return Fail(
+                keyboardSource,
+                $"Whisper model not found: {ExpectedModelPath(settings)}. Download the selected model before enabling voice.");
+        }
 
         var config = new VoiceConfig
         {
             ServerExecutablePath = serverExe,
-            ServerArguments = string.Empty,
+            // P2-38: real launch arguments (was string.Empty) — the server is
+            // bound to the loopback port parsed from the endpoint above and
+            // serves the exact inference path WhisperSttClient posts to.
+            ServerArguments = WhisperServerManager.BuildServerArguments(modelPath, port),
             Port = port,
-            ModelPath = modelPath ?? string.Empty,
+            ModelPath = modelPath,
             Language = string.IsNullOrWhiteSpace(voice.SttLanguage)
                 ? SttLanguages.Auto
                 : voice.SttLanguage.Trim(),
@@ -125,7 +137,7 @@ public sealed class VoiceComposition : IAsyncDisposable
         {
             ptt = new PushToTalkController(keyboardSource ?? new Win32KeyboardEventSource());
             manager = new WhisperServerManager(config);
-            var stt = new WhisperSttClient(manager, LoopbackHttpClientFactory.Create(config.BaseUrl), modelPath ?? string.Empty);
+            var stt = new WhisperSttClient(manager, LoopbackHttpClientFactory.Create(config.BaseUrl), modelPath);
             mic = new WinrtMicCapture();
             var session = new VoiceSession(
                 mic,
@@ -183,23 +195,60 @@ public sealed class VoiceComposition : IAsyncDisposable
     }
 
     /// <summary>
-    /// Resolves the selected whisper model's GGML file from the per-user model
-    /// cache. Returns null when the model has not been downloaded yet (the
-    /// session still composes; the server reports the missing model at start).
+    /// The per-user model cache path for the selected whisper model — the exact
+    /// location <see cref="ModelDownloader"/> installs into
+    /// (%LOCALAPPDATA%\CloudJump\models\&lt;catalog file name&gt;).
     /// </summary>
-    internal static string? ResolveModelPath(AppSettings settings)
+    internal static string ExpectedModelPath(AppSettings settings)
     {
         var key = settings.Voice.Model == WhisperModel.Turbo ? "turbo" : "small";
         foreach (var info in WhisperModelCatalog.All)
         {
             if (!string.Equals(info.Key, key, StringComparison.OrdinalIgnoreCase))
                 continue;
-            var candidate = Path.Combine(
+            // P2-38 fix: the downloader installs under the catalog's FileName
+            // (ggml-*.bin), NOT under "key + extension" (small.bin) — the old
+            // lookup missed an installed model and PTT could never start.
+            return Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "CloudJump", "models", info.Key + Path.GetExtension(new Uri(info.DownloadUrl).LocalPath));
-            return File.Exists(candidate) ? candidate : null;
+                "CloudJump", "models", info.FileName);
         }
-        return null;
+        return string.Empty;
+    }
+
+    /// <summary>
+    /// Resolves the selected whisper model's GGML file from the per-user model
+    /// cache. Returns null when the model has not been downloaded yet;
+    /// <see cref="ExpectedModelPath"/> names where to put it.
+    /// </summary>
+    internal static string? ResolveModelPath(AppSettings settings)
+    {
+        var candidate = ExpectedModelPath(settings);
+        return candidate.Length > 0 && File.Exists(candidate) ? candidate : null;
+    }
+
+    /// <summary>
+    /// P2-38: starts the local whisper server (idempotent — a no-op when it is
+    /// already ready) and waits for the health endpoint to answer or the
+    /// startup timeout to elapse. Fail-closed: on failure <see cref="Error"/>
+    /// carries the reason and false is returned; this call never hangs.
+    /// Returns false without erroring when voice could not be composed.
+    /// </summary>
+    public async Task<bool> StartServerAsync(CancellationToken cancellationToken = default)
+    {
+        if (_serverManager is null)
+        {
+            return false;
+        }
+
+        if (await _serverManager.StartAsync(cancellationToken).ConfigureAwait(false))
+        {
+            Error = null;
+            return true;
+        }
+
+        Error = "Whisper server did not become ready within the startup timeout.";
+        return false;
     }
 
     public async ValueTask DisposeAsync()
