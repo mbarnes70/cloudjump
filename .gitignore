@@ -26,4 +26,4 @@ Desktop.ini
 logs/
 *.log
 .env
-appsettings.Local.json
+appsettings.Local.jsonbuild/
