@@ -9,6 +9,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using CloudJump.App.Confirmations;
+using CloudJump.App.Onboarding;
 using CloudJump.App.Overlay;
 using CloudJump.App.Tray;
 using CloudJump.Brain;
@@ -83,6 +84,15 @@ namespace CloudJump.App
         private readonly UpdateChecker _updateChecker = new();
         private bool _updateCheckEnabled;
 
+        // === P2-35: App frame provider for the live session ===
+        private AppFrameProvider? _appFrameProvider;
+
+        private void StopFrameProvider()
+        {
+            _appFrameProvider?.Dispose();
+            _appFrameProvider = null;
+        }
+
         public MainWindow()
         {
             this.InitializeComponent();
@@ -92,10 +102,19 @@ namespace CloudJump.App
             var loadResult = _configStore.Load();
             ApplyLoadedSettings(loadResult.Settings);
 
-            // Load provider type from app-owned sidecar (not in Core ConfigStore)
+            // Load provider type from app-owned sidecar (not in Core ConfigStore).
+            // On first run (sidecar file missing), default to "fake" for an offline-safe demo.
             _sidecar = ProviderSidecar.Load();
-            if (!string.IsNullOrWhiteSpace(_sidecar.ProviderType))
+            if (!File.Exists(ProviderSidecar.FilePath))
+            {
+                // Fresh install: use "fake" provider with built-in demo script.
+                _providerType = "fake";
+                BootLog.Info("[onboarding] fresh install: defaulting provider to 'fake' for offline demo");
+            }
+            else if (!string.IsNullOrWhiteSpace(_sidecar.ProviderType))
+            {
                 _providerType = _sidecar.ProviderType;
+            }
 
             // Load scripted fake responses if dev env var is set
             LoadFakeScriptIfConfigured();
@@ -732,6 +751,18 @@ namespace CloudJump.App
                 // Surface the capture-exclusion primer's landing place.
                 SettingsExpander.IsExpanded = true;
                 BootLog.Info("[onboarding] finished; provider settings persisted");
+
+                // First-run auto-start: when ready for dry-run, start immediately
+                // (achieving "onboarding reaches dry-run without hand-holding")
+                if (firstRun && DryRunReadiness.Ready(_providerType, _endpoint, _model, TaskInput.Text, _defaultMode))
+                {
+                    BootLog.Info("[onboarding] auto-starting dry-run for first-run");
+                    // Small delay to let the status line update, then run
+                    _ = Task.Delay(100).ContinueWith(_ =>
+                    {
+                        _uiQueue.TryEnqueue(() => OnRunClicked(EndpointBox, new RoutedEventArgs()));
+                    });
+                }
             });
 
             try
@@ -751,27 +782,34 @@ namespace CloudJump.App
         /// behavior is unchanged.
         /// </summary>
         private void UpdateGuideNarration(DryRunAction action, StepRow row)
-                {
-                    if (_defaultMode != SessionMode.Guide)
-                        return;
-
-                    row.Status = "[guide]";
-                    GuideNarration.Text = $"#{action.TurnNumber} — {Onboarding.GuideNarrations.For(action.ActionType)}";
-                }
-
-                private void OnSettingsLostFocus(object sender, RoutedEventArgs e)
         {
-            // Persist endpoint, model, provider type to Core ConfigStore + sidecar
+            if (_defaultMode != SessionMode.Guide)
+                return;
+
+            row.Status = "[guide]";
+            GuideNarration.Text = $"#{action.TurnNumber} — {Onboarding.GuideNarrations.For(action.ActionType)}";
+        }
+
+        private void OnSettingsLostFocus(object sender, RoutedEventArgs e)
+        {
+            // Persist endpoint, model, provider type to Core ConfigStore + sidecar.
+            // For "fake" provider, don't overwrite Core settings (keep defaults that pass validation
+            // but aren't functionally needed for the offline demo).
             _endpoint = EndpointBox.Text.Trim();
             _model = ModelBox.Text.Trim();
             _providerType = ProviderBox.Text.Trim().ToLowerInvariant();
 
-            var settings = _configStore.Load().Settings;
-            settings.Provider.BaseUrl = _endpoint;
-            settings.Provider.Model = _model;
-            settings.Provider.ReasoningEffort = _reasoningEffort;
-            _configStore.Save(settings);
+            // Only persist Core settings when NOT using fake (fake provider doesn't need endpoint/model)
+            if (_providerType != "fake")
+            {
+                var settings = _configStore.Load().Settings;
+                settings.Provider.BaseUrl = _endpoint;
+                settings.Provider.Model = _model;
+                settings.Provider.ReasoningEffort = _reasoningEffort;
+                _configStore.Save(settings);
+            }
 
+            // Always save sidecar (provider type)
             _sidecar.ProviderType = _providerType;
             _sidecar.Save();
         }
@@ -792,9 +830,9 @@ namespace CloudJump.App
             if (string.IsNullOrWhiteSpace(taskText)) return;
 
             // Build UI initial state
-                        _steps.Clear();
-                        _addedCallIds.Clear(); // Reset duplicate tracking
-                        PhaseLabel.Text = "starting…";
+            _steps.Clear();
+            _addedCallIds.Clear(); // Reset duplicate tracking
+            PhaseLabel.Text = "starting…";
             StatusLine.Text = "running…";
             CopyButton.IsEnabled = false;
             RunButton.IsEnabled = false;
@@ -820,6 +858,12 @@ namespace CloudJump.App
                     foreach (var resp in _scriptedResponses)
                         ((FakeProvider)provider).PushResponse(resp);
                 }
+                else
+                {
+                    // No custom script: use built-in demo for first-run offline experience
+                    foreach (var resp in FakeScriptLoader.BuiltInDemoScript())
+                        ((FakeProvider)provider).PushResponse(resp);
+                }
             }
             else
             {
@@ -838,12 +882,28 @@ namespace CloudJump.App
                 "CloudJump", "replay");
             Directory.CreateDirectory(replayDir);
             var replayFile = Path.Combine(replayDir, $"session_{DateTime.UtcNow:yyyyMMdd_HHmmss}.jsonl");
+            _replayPath = replayFile; // P2-34: available to stop/fail projection paths
+
+            // P2-35: Create AppFrameProvider for real frames from the CaptureService
+            // When private mode is off, frames flow directly from CaptureService
+            if (_composition is null)
+            {
+                // Safety: composition should always be available; fall back to empty provider
+                _appFrameProvider = null;
+            }
+            else
+            {
+                _appFrameProvider = new AppFrameProvider(
+                    _composition.Capture,
+                    privateModeEnabled: false, // P2-35: private mode toggle is a follow-up
+                    rectProvider: null);
+            }
 
             var session = new PlannerSession(
                 config,
                 provider,
                 new EmptyElementProvider(),
-                new EmptyFrameProvider(),
+                _appFrameProvider is not null ? _appFrameProvider : (IFrameProvider)new EmptyFrameProvider(),
                 new InstantCommandMatcherAdapter(new InstantCommandMatcher()),
                 new RecordingDryRunExecutor(),
                 replayFile);
@@ -906,6 +966,9 @@ namespace CloudJump.App
             StopButton.IsEnabled = false;
             _timer?.Stop();
             _timer = null;
+            
+            // P2-35: Stop frame capture on session end
+            StopFrameProvider();
 
             // Update UI with final status
             var statusText = result.Status switch
@@ -931,7 +994,7 @@ namespace CloudJump.App
                 AddStep(action);
             }
 
-            RefreshRunTimeline(); // P2-33: session finished — refresh the timing log
+            ProjectRunsAndRefresh(result.ReplayLogPath); // P2-34: project this session's replay -> runs\ first, then reload the timing view
         }
 
         private void OnSessionStopped()
@@ -941,13 +1004,16 @@ namespace CloudJump.App
             StopButton.IsEnabled = false;
             _timer?.Stop();
             _timer = null;
+            
+            // P2-35: Stop frame capture on session stop
+            StopFrameProvider();
 
             PhaseLabel.Text = "stopped";
             StatusLine.Text = "Status: Stopped by user";
             CopyButton.IsEnabled = false;
             FinishActiveTask("stopped");
             HideOverlay(); // P2-12: overlay hidden on stop/kill
-            RefreshRunTimeline(); // P2-33: session stopped — refresh the timing log
+            ProjectRunsAndRefresh(_replayPath); // P2-34: project partial replay -> runs\, then reload the timing view
         }
 
         private void ReportFailure(string context, string message)
@@ -960,9 +1026,13 @@ namespace CloudJump.App
             StopButton.IsEnabled = false;
             _timer?.Stop();
             _timer = null;
+            
+            // P2-35: Stop frame capture on failure
+            StopFrameProvider();
             FinishActiveTask("failed");
             HideOverlay(); // P2-12: overlay hidden on failure
-            RefreshRunTimeline(); // P2-33: session failed — refresh the timing log
+            if (context == "session")
+                ProjectRunsAndRefresh(_replayPath); // P2-34: project partial replay -> runs\, then reload the timing view
         }
 
         private void OnStopClicked(object sender, RoutedEventArgs e)
@@ -974,6 +1044,26 @@ namespace CloudJump.App
         }
 
         // === P2-33: six-clock timing log (DESIGN.md §4.2 item 4, §6.4) ===
+
+        /// <summary>
+        /// P2-34: projects this session's replay log (%LOCALAPPDATA%\CloudJump\
+        /// replay\session_&lt;ts&gt;.jsonl) into %LOCALAPPDATA%\CloudJump\runs\
+        /// run_&lt;ts&gt;.jsonl on a background thread, THEN reloads the
+        /// six-clock view so the session that just ended/stopped/failed is
+        /// displayed. Never throws: projection failure degrades to a plain
+        /// refresh (previous run file or empty state still shown).
+        /// </summary>
+        private void ProjectRunsAndRefresh(string? replayPath)
+        {
+            _ = Task.Run(async () =>
+            {
+                var projected = await RunTimelineProjector.ProjectAsync(
+                    replayPath ?? string.Empty, RunTimelineStore.RunsDirectory);
+                BootLog.Info($"[timeline] replay->runs: {projected.RecordsWritten} record(s), " +
+                             $"{projected.SkippedReplayLines} malformed line(s) skipped -> {projected.RunFile ?? "(no run file)"}");
+                RefreshRunTimeline();
+            });
+        }
 
         /// <summary>
         /// Reloads the most recent run file from %LOCALAPPDATA%\CloudJump\runs\
@@ -1033,6 +1123,10 @@ namespace CloudJump.App
                 StopButton.IsEnabled = false;
                 _timer?.Stop();
                 _timer = null;
+                
+                // P2-35: Stop frame capture on safety stop
+                StopFrameProvider();
+                
                 PhaseLabel.Text = "stopped";
                 StatusLine.Text = $"Stopped by safety ({e.Reason}) — press Run to restart";
                 FinishActiveTask("stopped");
@@ -1042,6 +1136,9 @@ namespace CloudJump.App
 
         private void OnWindowClosed(object sender, WindowEventArgs e)
         {
+            // P2-35: Stop frame capture before composition disposal
+            StopFrameProvider();
+            
             // Stop kill-switch hooks and release anything held before the process exits.
             _composition?.Dispose();
             _composition = null;
@@ -1255,9 +1352,12 @@ namespace CloudJump.App
         {
             public string ProviderType { get; set; } = "openai-compatible";
 
-            private static string Path => System.IO.Path.Combine(
+            /// <summary>Full path to the sidecar file (for first-run detection).</summary>
+            public static string FilePath => System.IO.Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "CloudJump", "provider_sidecar.json");
+
+            private static string Path => FilePath;
 
             public static ProviderSidecar Load()
             {

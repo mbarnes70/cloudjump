@@ -36,6 +36,13 @@ internal static class FakeScriptLoader
     /// variable is not set. On read/parse failure returns an empty list and the
     /// caller logs a warning — the FakeProvider then answers with its default.
     /// </summary>
+    /// <param name="envVarName">Optional override for the environment variable name.</param>
+    /// <param name="onWarning">Optional warning handler for logging.</param>
+    /// <returns>
+    /// A list of <see cref=\"FakeProviderResponse\"/> objects when the env var is set
+    /// and the file is valid; <c>null</c> if the variable is not set; an empty list
+    /// on parse errors.
+    /// </returns>
     public static List<FakeProviderResponse>? LoadFromEnv(string? envVarName = null, Action<string>? onWarning = null)
     {
         const string EnvVar = "CJ_DEV_FAKE_SCRIPT";
@@ -95,4 +102,46 @@ internal static class FakeScriptLoader
             return [];
         }
     }
+
+    /// <summary>
+    /// Returns a built-in demo script for a "Open Notepad and type Hello" task.
+    /// Used on first-run when no environment variable script is configured.
+    /// This ensures the sample dry-run completes successfully on a fresh VM.
+    /// </summary>
+    /// <returns>A three-step script that opens Notepad, types "Hello", and marks done.</returns>
+    public static List<FakeProviderResponse> BuiltInDemoScript() => new()
+    {
+        // Step 1: open Notepad by app name (the "open" tool's single "target" arg)
+        new FakeProviderResponse(
+            content: "I'll open Notepad for you.",
+            toolCalls: new List<ToolCall>
+            {
+                new ToolCall("s1", "open",
+                    "{\"target\": \"notepad\"}")
+            },
+            finishReason: "tool_calls",
+            usage: new Usage(0, 0)),
+
+        // Step 2: type "Hello" in the active Notepad window
+        new FakeProviderResponse(
+            content: "Now typing Hello in the text field.",
+            toolCalls: new List<ToolCall>
+            {
+                new ToolCall("s2", "type",
+                    "{\"element\": \"#0\", \"text\": \"Hello\"}")
+            },
+            finishReason: "tool_calls",
+            usage: new Usage(0, 0)),
+
+        // Step 3: mark the task done with success
+        new FakeProviderResponse(
+            content: "Task completed successfully.",
+            toolCalls: new List<ToolCall>
+            {
+                new ToolCall("s3", "done",
+                    "{\"summary\": \"Opened Notepad and typed Hello\", \"success\": true}")
+            },
+            finishReason: "stop",
+            usage: new Usage(0, 0))
+    };
 }
