@@ -154,7 +154,7 @@ public sealed class UiaFaultInjectionTests
     }
 
     [Fact]
-    public async Task Export_PropertyGetterThrows_NoHangExceptionEscapesRaw()
+    public async Task Export_PropertyGetterThrows_WrappedUiaExceptionNoHang()
     {
         var adapter = new FaultInjectingAdapter();
         var button = adapter.Create("OK");
@@ -169,12 +169,17 @@ public sealed class UiaFaultInjectionTests
         var ex = await Record.ExceptionAsync(() => Task.Run(() => exporter.Export(adapter.Root)));
         sw.Stop();
 
-        Assert.IsType<COMException>(ex); // ESCAPE FINDING: no wrapper type exists (see review note)
+        // P2-36R: the COMException no longer escapes raw — the exporter wraps
+        // it in UiaException and preserves the original as InnerException.
+        Assert.NotNull(ex);
+        Assert.IsType<UiaException>(ex!);
+        Assert.IsType<COMException>(ex!.InnerException);
+        Assert.Contains("ELEMENTNOTAVAILABLE", ex!.InnerException!.Message, StringComparison.Ordinal);
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"export hung for {sw.Elapsed}");
     }
 
     [Fact]
-    public void Export_PasswordCheckThrows_EscapesRawNotSwallowed()
+    public void Export_PasswordCheckThrows_WrappedUiaException()
     {
         var adapter = new FaultInjectingAdapter();
         adapter.Root.SetChildren(adapter.Create("OK"));
@@ -183,8 +188,9 @@ public sealed class UiaFaultInjectionTests
 
         var exporter = new UiaTreeExporter(adapter);
         // IsPasswordElement is the FIRST faulted call in the walk — throws before anything else
-        var ex = Assert.Throws<COMException>(() => exporter.Export(adapter.Root));
-        Assert.Contains("ELEMENTNOTAVAILABLE", ex.Message);
+        var ex = Assert.Throws<UiaException>(() => exporter.Export(adapter.Root));
+        Assert.IsType<COMException>(ex.InnerException);
+        Assert.Contains("ELEMENTNOTAVAILABLE", ex.InnerException!.Message, StringComparison.Ordinal);
     }
 
     // ===== Fault B: locate fails (window not found / element absent) =====
@@ -246,7 +252,7 @@ public sealed class UiaFaultInjectionTests
     // ===== Fault D: disposed / failing pattern driver =====
 
     [Fact]
-    public async Task Executor_PatternDriverDisposed_RawObjectDisposedExceptionEscapes()
+    public async Task Executor_PatternDriverDisposed_WrappedPlanExecutionException()
     {
         var adapter = new FaultInjectingAdapter();
         var button = adapter.Create("OK", isInteractive: true);
@@ -259,12 +265,14 @@ public sealed class UiaFaultInjectionTests
         var executor = new InputPlanExecutor(adapter, service,
             () => new IntPtr(0x42), () => snapshot);
 
-        // ESCAPE FINDING: the disposed-driver exception is NOT wrapped in a
-        // PlanExecutionException — it propagates raw through InputService and
-        // the executor (documented in the review note; no production fix here).
-        var ex = await Assert.ThrowsAsync<ObjectDisposedException>(() =>
+        // P2-36R: a disposed-driver exception no longer escapes raw — the
+        // executor wraps it in PlanExecutionException, preserving the original
+        // ObjectDisposedException as InnerException.
+        var ex = await Assert.ThrowsAsync<PlanExecutionException>(() =>
             executor.ExecuteAsync(1, "c5", "click", new JsonObject(), "#1", CancellationToken.None));
-        Assert.Contains("disposed", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.IsType<ObjectDisposedException>(ex.InnerException);
+        Assert.Contains("disposed", ex.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Single(executor.GetRecordedActions()); // failed attempt still recorded
     }
 
     [Fact]

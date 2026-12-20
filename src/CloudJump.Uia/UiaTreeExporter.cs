@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace CloudJump.Uia;
@@ -17,6 +18,9 @@ public sealed class UiaTreeExporter
 
     /// <summary>
     /// Walks the control-view subtree of the given root element and exports nodes.
+    /// A stale or vanished UIA handle (COM fault during the walk) surfaces as
+    /// <see cref="UiaException"/> with the original <see cref="COMException"/>
+    /// preserved as <see cref="Exception.InnerException"/> — never raw.
     /// </summary>
     /// <param name="root">The root UIA element to start from.</param>
     /// <param name="options">Walk configuration (caps, offscreen inclusion).</param>
@@ -29,7 +33,18 @@ public sealed class UiaTreeExporter
         var visited = new HashSet<object>(); // prevent cycles via native handle
         int truncatedCount = 0;
 
-        Walk(root, 0, nodes, visited, options, ref truncatedCount);
+        try
+        {
+            Walk(root, 0, nodes, visited, options, ref truncatedCount);
+        }
+        catch (COMException com)
+        {
+            // P2-36R (closes the P2-30 escape finding): a stale/vanished element
+            // handle raises COMException mid-walk. Wrap it so every caller sees
+            // the one consistent UIA failure type with the cause preserved.
+            throw new UiaException(
+                $"UIA tree export failed: {com.Message} (HResult 0x{com.HResult:X8})", com);
+        }
 
         var exportText = FormatExport(nodes, truncatedCount);
         return new UiaExportResult

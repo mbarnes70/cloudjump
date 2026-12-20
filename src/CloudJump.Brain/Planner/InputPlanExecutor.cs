@@ -16,6 +16,10 @@ public sealed class PlanExecutionException : Exception
     public string Reason { get; }
 
     public PlanExecutionException(string reason) : base(reason) => Reason = reason;
+
+    /// <summary>Wraps a low-level failure (e.g. a disposed input driver) preserving it as the cause.</summary>
+    public PlanExecutionException(string reason, Exception innerException)
+        : base(reason, innerException) => Reason = reason;
 }
 
 /// <summary>
@@ -166,7 +170,20 @@ public sealed class InputPlanExecutor : IDryRunExecutor
 
     private void Dispatch(InputRequest request)
     {
-        InputResult result = _input.ExecuteAsync(request, CancellationToken.None).GetAwaiter().GetResult();
+        InputResult result;
+        try
+        {
+            result = _input.ExecuteAsync(request, CancellationToken.None).GetAwaiter().GetResult();
+        }
+        catch (ObjectDisposedException disposed)
+        {
+            // P2-36R (closes the P2-30 escape finding): the pattern driver's COM
+            // object was disposed mid-dispatch; wrap it so the session fails with
+            // the consistent PlanExecutionException, preserving the cause.
+            throw new PlanExecutionException(
+                $"{request.Kind} failed: input driver disposed mid-dispatch ({disposed.Message})", disposed);
+        }
+
         if (result.Succeeded)
             return;
 
