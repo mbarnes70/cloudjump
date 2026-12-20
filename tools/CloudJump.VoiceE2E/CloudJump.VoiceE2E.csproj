@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>voice-e2e</AssemblyName>
+    <RootNamespace>CloudJump.VoiceE2E</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\CloudJump.Core\CloudJump.Core.csproj" />
+    <ProjectReference Include="..\..\src\CloudJump.Brain\CloudJump.Brain.csproj" />
+    <ProjectReference Include="..\..\src\CloudJump.Voice\CloudJump.Voice.csproj" />
+  </ItemGroup>
+
+</Project>

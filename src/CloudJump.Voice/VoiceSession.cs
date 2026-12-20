@@ -104,13 +104,14 @@ public class VoiceSession : IDisposable
         {
             if (_disposed) return;
 
-            // Stop mic capture
+            // Stop mic capture. P2-38: leave the turn token live for transcription + decider;
+            // it is cancelled in the finally block when the turn completes.
             _micCapture.Stop();
-            _captureCts?.Cancel();
 
             if (_capturedChunks.Count == 0)
             {
-                // No audio captured, discard silently (PTT-while-silent no-op per v0.50 constraint)
+                // No audio captured, discard silently (PTT-while-silent no-op per v0.50 constraint).
+                _captureCts?.Cancel(); _captureCts?.Dispose(); _captureCts = null;
                 return;
             }
 
@@ -199,12 +200,8 @@ public class VoiceSession : IDisposable
         }
         finally
         {
-            // Clear the cancellation source
-            lock (_gate)
-            {
-                _captureCts?.Dispose();
-                _captureCts = null;
-            }
+            // P2-38: cancel and clear the token that scoped the turn.
+            lock (_gate) { _captureCts?.Cancel(); _captureCts?.Dispose(); _captureCts = null; }
         }
     }
 
@@ -224,6 +221,7 @@ public class VoiceSession : IDisposable
             _micCapture.Dispose();
             _captureCts?.Cancel();
             _captureCts?.Dispose();
+            _captureCts = null;
         }
 
         GC.SuppressFinalize(this);
