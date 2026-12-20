@@ -1,0 +1,18 @@
+Resume CloudJump orchestration — continuation of a prior session killed by the chat UI bug (#162374).
+
+READ FIRST: C:/Users/mbarn/cloudjump/docs/HANDOFF-2026-12-19.md (full resume procedure inside), then docs/DESIGN.md (spec) and docs/ESTIMATES.md (time calibration).
+
+State at handoff (commit 3f9b430):
+- Repo: C:/Users/mbarn/cloudjump. You are the orchestrator on profile local-model---boss.
+- Kanban board "cloudjump" — 4 tasks RUNNING, all workers busy:
+  P2-29 t_4f17e64e/freellmapi-1 (TimelineLog append-race fix + unskip),
+  P2-30 t_7e402427/freellmapi-3 (UIA fault-injection tests),
+  P2-31 t_5b78a0c8/freellmapi-4 (timeline display edge tests),
+  P2-32 t_f9af3fc8/freellmapi-2 (boot + memory smoke-check script).
+- Orchestrator contract: workers NEVER run git. As each task delivers: read the full diff, run that project's tests MYSELF, then commit ONLY the delivered files via `git commit -F <scratch msg file>` (never `&` in heredoc messages). Working tree currently holds in-flight worker files (TimelineLog.cs, tools/CloudJump.SmokeCheck/) — do NOT commit those until delivered+verified. After committing, close the board task (reclaim then complete if needed) and update the handoff doc.
+- When the board empties, REFILL it — queue exhaustion caused repeated multi-hour idle blocks; keep all 4 workers busy. Already-scoped candidates: timeline UserControl wiring + capture app-lane wiring (orchestrator-owned XAML/glue), Phase-2 live exit run.
+- TWO pending user decisions — do NOT act without them: (a) install whisper-server to unblock Phase-3 voice e2e; (b) clean Win11 VM for Phase-4 MSI verification.
+- Caps live in ROOT C:/Users/mbarn/AppData/Local/hermes/config.yaml: max_in_progress 6, max_in_progress_per_profile 1 (hot-reloads).
+- Prior-session recovery: session_search session_id local-eee1e4a505e00a69661af879a45680e373b0fd8bb1266068f5274f6f8e84e8ef
+
+First actions: read the handoff doc, check `hermes kanban --board cloudjump list` + `git log --oneline -12`, then verify/commit any deliveries that arrived since the handoff, and continue orchestrating. Keep all durable progress in docs/ files, never in chat.
