@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -10,6 +11,8 @@ namespace CloudJump.Core.Timeline;
 /// </summary>
 public static class TimelineLog
 {
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> _appendLocks = new(StringComparer.Ordinal);
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = false,
@@ -53,8 +56,19 @@ public static class TimelineLog
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
 
-        var json = JsonSerializer.Serialize(record, JsonOptions);
-        await File.AppendAllTextAsync(path, json + "\n", Encoding.UTF8, ct);
+        // Serialize appends per path: concurrent writes to the same file would race
+        // (IOException under parallel appends).
+        var gate = _appendLocks.GetOrAdd(path, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            var json = JsonSerializer.Serialize(record, JsonOptions);
+            await File.AppendAllTextAsync(path, json + "\n", Encoding.UTF8, ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     /// <summary>

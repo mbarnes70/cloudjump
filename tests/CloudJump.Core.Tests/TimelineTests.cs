@@ -179,7 +179,7 @@ public class TimelineTests
         Assert.Equal("Third", records[2].Note);
     }
 
-    [Fact(Skip = "P2-27: TimelineLog.AppendAsync has a real append race (IOException under 8x25 parallel appends, TimelineLog.cs:57); unskip when the fix lands")]
+    [Fact]
     public async Task Append_ConcurrentTasks_ReadsBackCompleteWithNoSkips()
     {
         using TempDir dir = TempDir.Create();
