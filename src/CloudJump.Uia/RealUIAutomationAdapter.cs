@@ -1,101 +1,72 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Linq;
-using System.Reflection;
+using Interop.UIAutomationClient;
 
 namespace CloudJump.Uia;
 
 /// <summary>
 /// Real UIA COM adapter — wraps UIAutomationClient COM for .NET 10 on Windows.
-/// Uses late-bound COM interop to avoid compile-time Windows references.
+///
+/// Uses the <c>Interop.UIAutomationClient</c> NuGet package (typed COM interop),
+/// which bakes in the correct CUIAutomation CLSID. The earlier approach —
+/// <c>Type.GetTypeFromCLSID</c> with a hand-written GUID plus <c>dynamic</c>
+/// late-binding — failed at runtime with REGDB_E_CLASSNOTREG because the GUID was
+/// not a registered CLSID, and several late-bound member names did not exist.
+///
+/// The public <see cref="IUIAutomationAdapter"/> surface is unchanged. COM
+/// construction failure degrades gracefully (methods return null/empty) rather
+/// than throwing, so the type initializer can never poison the app domain.
 /// </summary>
 internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
 {
-    private readonly dynamic _automation;
-    private readonly dynamic _controlViewWalker;
+    // UIA pattern IDs (UIAutomationClient.h / UIA_PatternIds).
+    private const int InvokePatternId = 10000;
+    private const int ExpandCollapsePatternId = 10005;
+    private const int TogglePatternId = 10015;
+    private const int ValuePatternId = 10002;
+    private const int SelectionItemPatternId = 10010;
 
-    // Control type name mapping
+    // Upper bound on nodes visited when re-resolving an element by runtime ID
+    // (UIA has no direct element-from-runtime-ID lookup, so we walk the tree).
+    private const int MaxRuntimeIdWalkNodes = 20000;
+
+    // Control type name mapping (UIA control type IDs).
     private static readonly Dictionary<int, string> ControlTypeNames = new()
     {
-        { 50000, "Button" },
-        { 50001, "Calendar" },
-        { 50002, "CheckBox" },
-        { 50003, "ComboBox" },
-        { 50004, "Edit" },
-        { 50005, "Hyperlink" },
-        { 50006, "Image" },
-        { 50007, "Item" },
-        { 50008, "Menu" },
-        { 50009, "MenuBar" },
-        { 50010, "Pane" },
-        { 50011, "ProgressBar" },
-        { 50012, "RadioButton" },
-        { 50013, "ScrollBar" },
-        { 50014, "ScrollView" },
-        { 50015, "Separator" },
-        { 50016, "Slider" },
-        { 50017, "SpinButton" },
-        { 50018, "Tab" },
-        { 50019, "TabItem" },
-        { 50020, "Thumb" },
-        { 50021, "TitleBar" },
-        { 50022, "ToolBar" },
-        { 50023, "ToolTip" },
-        { 50024, "Tree" },
-        { 50025, "TreeItem" },
-        { 50026, "Window" }
+        { 50000, "Button" }, { 50001, "Calendar" }, { 50002, "CheckBox" }, { 50003, "ComboBox" },
+        { 50004, "Edit" }, { 50005, "Hyperlink" }, { 50006, "Image" }, { 50007, "Item" },
+        { 50008, "Menu" }, { 50009, "MenuBar" }, { 50010, "Pane" }, { 50011, "ProgressBar" },
+        { 50012, "RadioButton" }, { 50013, "ScrollBar" }, { 50014, "ScrollView" }, { 50015, "Separator" },
+        { 50016, "Slider" }, { 50017, "SpinButton" }, { 50018, "Tab" }, { 50019, "TabItem" },
+        { 50020, "Thumb" }, { 50021, "TitleBar" }, { 50022, "ToolBar" }, { 50023, "ToolTip" },
+        { 50024, "Tree" }, { 50025, "TreeItem" }, { 50026, "Window" }, { 50032, "Window" }
     };
 
-    // Pattern property IDs (as arrays for COM)
-    private static readonly object InvokePattern = new[] { 1 };
-    private static readonly object ExpandCollapsePattern = new[] { 2 };
-    private static readonly object TogglePattern = new[] { 3 };
-    private static readonly object ValuePattern = new[] { 4 };
-    private static readonly object SelectionItemPattern = new[] { 5 };
-
-    // Automation property IDs
-    private static readonly object AutomationIdProperty = new[] { 30012 };
-    private static readonly object NameProperty = new[] { 30090 };
-    private static readonly object ControlTypeProperty = new[] { 30010 };
-    private static readonly object BoundingRectangleProperty = new[] { 30011 };
-    private static readonly object OffscreenProperty = new[] { 30016 };
-    private static readonly object RuntimeIdProperty = new[] { 30023 };
-    private static readonly object IsPasswordProperty = new[] { 30099 };
+    private readonly IUIAutomation? _automation;
 
     public RealUIAutomationAdapter()
     {
-        // Load UIAutomationClient via reflection
-        var uiAutomationClient = Assembly.Load("UIAutomationClient");
-        var cuiAutomationType = uiAutomationClient.GetType("UIAutomationClient.CUIAutomation") 
-            ?? throw new TypeLoadException("UIAutomationClient.CUIAutomation type not found");
-
-        _automation = Activator.CreateInstance(cuiAutomationType) 
-            ?? throw new InvalidOperationException("Failed to create CUIAutomation instance");
-        _controlViewWalker = _automation.CreateControlViewWalker();
+        try
+        {
+            _automation = new CUIAutomationClass();
+        }
+        catch
+        {
+            // COM unavailable (e.g. non-Windows or missing UIAutomationCore).
+            // Degrade gracefully instead of throwing from the constructor.
+            _automation = null;
+        }
     }
 
+    /// <summary>Get the root element for a window handle.</summary>
     public IUIElement? GetRootElement(IntPtr windowHandle)
     {
+        if (_automation is null) return null;
         try
         {
-            var hwnd = windowHandle;
-            var element = _automation.ElementFromHandle(hwnd);
-            return element == null ? null : new UIElementWrapper(element);
-        }
-        catch (InvalidOperationException)
-        {
-            return null;
-        }
-    }
-
-    public IUIElement? GetElementByRuntimeId(int[] runtimeId)
-    {
-        try
-        {
-            var desktop = _automation.get_DesktopElement();
-            var element = desktop.FindFirstByRuntimeId(0, runtimeId);
-            return element == null ? null : new UIElementWrapper(element);
+            var element = _automation.ElementFromHandle(windowHandle);
+            return element is null ? null : new UIElementWrapper(element);
         }
         catch
         {
@@ -103,15 +74,55 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
         }
     }
 
+    /// <summary>
+    /// Get an element by its runtime ID. UIA offers no direct lookup, so this
+    /// walks the control view from the desktop root and matches runtime-ID
+    /// sequences (bounded by <see cref="MaxRuntimeIdWalkNodes"/>).
+    /// </summary>
+    public IUIElement? GetElementByRuntimeId(int[] runtimeId)
+    {
+        if (_automation is null || runtimeId is null || runtimeId.Length == 0) return null;
+        try
+        {
+            var root = _automation.GetRootElement(); // desktop root element
+            if (root is null) return null;
+
+            var walker = _automation.ControlViewWalker;
+            var stack = new Stack<IUIAutomationElement>();
+            stack.Push(root);
+            int visited = 0;
+
+            while (stack.Count > 0 && visited < MaxRuntimeIdWalkNodes)
+            {
+                var element = stack.Pop();
+                visited++;
+
+                if (RuntimeIdMatches(element.GetRuntimeId(), runtimeId))
+                    return new UIElementWrapper(element);
+
+                var child = walker.GetFirstChildElement(element);
+                while (child is not null)
+                {
+                    stack.Push(child);
+                    child = walker.GetNextSiblingElement(child);
+                }
+            }
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Check if an element is a password element.</summary>
     public bool IsPasswordElement(IUIElement element)
     {
         if (element is not UIElementWrapper wrapper)
             throw new ArgumentException("Invalid element type", nameof(element));
-
         try
         {
-            var isPassword = wrapper.NativeElement.GetPropertyValue(IsPasswordProperty);
-            return isPassword == true;
+            return wrapper.NativeElement.CurrentIsPassword != 0;
         }
         catch
         {
@@ -119,184 +130,231 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
         }
     }
 
+    /// <summary>Get the bounding rectangle of an element.</summary>
     public Rectangle GetBoundingRectangle(IUIElement element)
     {
         if (element is not UIElementWrapper wrapper)
             throw new ArgumentException("Invalid element type", nameof(element));
-
-        var rect = wrapper.NativeElement.GetPropertyValue(BoundingRectangleProperty);
-        if (rect == null)
+        try
+        {
+            var rect = wrapper.NativeElement.CurrentBoundingRectangle;
+            // tagRECT { left, top, right, bottom } — convert to width/height.
+            int width = rect.right - rect.left;
+            int height = rect.bottom - rect.top;
+            return new Rectangle(rect.left, rect.top, width, height);
+        }
+        catch
+        {
             return Rectangle.Empty;
-
-        double[] bounds = rect;
-        return new Rectangle(
-            (int)bounds[0], (int)bounds[1],
-            (int)bounds[2], (int)bounds[3]
-        );
+        }
     }
 
+    /// <summary>Get the control type name of an element.</summary>
     public string GetControlTypeName(IUIElement element)
     {
         if (element is not UIElementWrapper wrapper)
             throw new ArgumentException("Invalid element type", nameof(element));
-
-        var ctrlType = wrapper.NativeElement.GetPropertyValue(ControlTypeProperty);
-        var typeInt = ctrlType switch
+        try
         {
-            int i => i,
-            long l => (int)l,
-            _ => 0
-        };
-
-        return ControlTypeNames.TryGetValue(typeInt, out var name) 
-            ? name 
-            : $"Control{typeInt}";
+            int controlType = wrapper.NativeElement.CurrentControlType;
+            return ControlTypeNames.TryGetValue(controlType, out var name)
+                ? name
+                : $"Control{controlType}";
+        }
+        catch
+        {
+            return "Unknown";
+        }
     }
 
+    /// <summary>Get the name of an element.</summary>
     public string GetName(IUIElement element)
     {
         if (element is not UIElementWrapper wrapper)
             throw new ArgumentException("Invalid element type", nameof(element));
-
-        var name = wrapper.NativeElement.GetPropertyValue(NameProperty);
-        return name ?? string.Empty;
+        try
+        {
+            return wrapper.NativeElement.CurrentName ?? string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
     }
 
+    /// <summary>Get the automation ID of an element.</summary>
     public string GetAutomationId(IUIElement element)
     {
         if (element is not UIElementWrapper wrapper)
             throw new ArgumentException("Invalid element type", nameof(element));
-
-        var id = wrapper.NativeElement.GetPropertyValue(AutomationIdProperty);
-        return id ?? string.Empty;
+        try
+        {
+            return wrapper.NativeElement.CurrentAutomationId ?? string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
     }
 
+    /// <summary>Get the runtime ID of an element as a long.</summary>
     public long GetRuntimeIdAsLong(IUIElement element)
     {
         if (element is not UIElementWrapper wrapper)
             throw new ArgumentException("Invalid element type", nameof(element));
-
-        var idArray = wrapper.NativeElement.GetPropertyValue(RuntimeIdProperty);
-        if (idArray is not object[] arr || arr.Length < 2) return 0;
-
-        // Handle both int[] and object[] arrays
-        if (arr[0] is int i0 && arr[1] is int i1)
+        try
         {
-            return ((long)(uint)i0 << 32) | ((uint)i1);
+            return wrapper.RuntimeIdAsLong;
         }
-        if (arr[0] is long l0 && arr[1] is long l1)
+        catch
         {
-            return (l0 << 32) | (l1 & 0xFFFFFFFF);
+            return 0;
         }
-        
-        return 0;
     }
 
+    /// <summary>Check if an element is offscreen.</summary>
     public bool IsOffscreen(IUIElement element)
     {
         if (element is not UIElementWrapper wrapper)
             throw new ArgumentException("Invalid element type", nameof(element));
-
-        var offScreen = wrapper.NativeElement.GetPropertyValue(OffscreenProperty);
-        return offScreen == true;
+        try
+        {
+            return wrapper.NativeElement.CurrentIsOffscreen != 0;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
+    /// <summary>
+    /// Check if an element supports any interactive pattern
+    /// (Invoke, ExpandCollapse, Toggle, Value, SelectionItem).
+    /// </summary>
     public bool HasInteractivePatterns(IUIElement element)
     {
         if (element is not UIElementWrapper wrapper)
             throw new ArgumentException("Invalid element type", nameof(element));
-
-        var native = wrapper.NativeElement;
-
-        // Check for InvokePattern
-        if (native.GetCurrentPattern(InvokePattern) != null) return true;
-        
-        // Check for ExpandCollapsePattern
-        if (native.GetCurrentPattern(ExpandCollapsePattern) != null) return true;
-        
-        // Check for TogglePattern
-        if (native.GetCurrentPattern(TogglePattern) != null) return true;
-        
-        // Check for ValuePattern
-        if (native.GetCurrentPattern(ValuePattern) != null) return true;
-        
-        // Check for SelectionItemPattern
-        if (native.GetCurrentPattern(SelectionItemPattern) != null) return true;
-
-        return false;
+        try
+        {
+            int[] patternIds = { InvokePatternId, ExpandCollapsePatternId, TogglePatternId, ValuePatternId, SelectionItemPatternId };
+            foreach (int patternId in patternIds)
+            {
+                if (SupportsPattern(wrapper.NativeElement, patternId))
+                    return true;
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
+    /// <summary>Get the control-view children of an element.</summary>
     public IReadOnlyList<IUIElement> GetChildren(IUIElement element)
     {
         if (element is not UIElementWrapper wrapper)
             throw new ArgumentException("Invalid element type", nameof(element));
-
-        var children = _controlViewWalker.GetChildren(wrapper.NativeElement);
-        return ((IEnumerable<object>)children).Select(c => new UIElementWrapper((dynamic)c)).ToArray();
+        if (_automation is null) return Array.Empty<IUIElement>();
+        try
+        {
+            var children = new List<IUIElement>();
+            var walker = _automation.ControlViewWalker;
+            var child = walker.GetFirstChildElement(wrapper.NativeElement);
+            int guard = 0;
+            while (child is not null && guard < MaxRuntimeIdWalkNodes)
+            {
+                children.Add(new UIElementWrapper(child));
+                child = walker.GetNextSiblingElement(child);
+                guard++;
+            }
+            return children;
+        }
+        catch
+        {
+            return Array.Empty<IUIElement>();
+        }
     }
 
+    /// <summary>Try to get the value of an element (via the Value pattern).</summary>
     public string? TryGetValue(IUIElement element)
     {
         if (element is not UIElementWrapper wrapper)
             throw new ArgumentException("Invalid element type", nameof(element));
-
-        // If password element, throw (we should never get here if password exclusion works)
         if (IsPasswordElement(element))
-        {
             throw new InvalidOperationException("Cannot read value from password element");
+        try
+        {
+            var pattern = wrapper.NativeElement.GetCurrentPattern(ValuePatternId) as IUIAutomationValuePattern;
+            return pattern?.CurrentValue;
         }
+        catch
+        {
+            return null;
+        }
+    }
 
-        var valuePattern = wrapper.NativeElement.GetCurrentPattern(ValuePattern);
-        if (valuePattern == null) return null;
+    // ===== helpers =====
 
-        return valuePattern.Current.Value;
+    private static bool SupportsPattern(IUIAutomationElement element, int patternId)
+    {
+        try
+        {
+            return element.GetCurrentPattern(patternId) is not null;
+        }
+        catch
+        {
+            // UIA throws ElementNotAvailableException when the pattern is unsupported.
+            return false;
+        }
+    }
+
+    private static bool RuntimeIdMatches(int[]? actual, int[] expected)
+    {
+        if (actual is null || actual.Length != expected.Length) return false;
+        for (int i = 0; i < expected.Length; i++)
+            if (actual[i] != expected[i]) return false;
+        return true;
     }
 
     #region Nested types
 
+    /// <summary>Wraps a native UIA element as an <see cref="IUIElement"/>.</summary>
     private sealed class UIElementWrapper : IUIElement
     {
-        public dynamic NativeElement { get; }
-        public object NativeHandle { get; }
+        private long? _runtimeIdCache;
 
-        public UIElementWrapper(dynamic element)
+        public IUIAutomationElement NativeElement { get; }
+
+        /// <summary>Stable identity for this element (its runtime ID), used for
+        /// de-duplication during tree walks.</summary>
+        public object NativeHandle => RuntimeIdAsLong;
+
+        public long RuntimeIdAsLong
+        {
+            get
+            {
+                if (_runtimeIdCache.HasValue) return _runtimeIdCache.Value;
+                long combined = 0;
+                try
+                {
+                    int[] id = NativeElement.GetRuntimeId();
+                    if (id is { Length: >= 2 })
+                        combined = ((long)(uint)id[0] << 32) | (uint)id[1];
+                }
+                catch
+                {
+                    combined = 0;
+                }
+                _runtimeIdCache = combined;
+                return combined;
+            }
+        }
+
+        public UIElementWrapper(IUIAutomationElement element)
         {
             NativeElement = element;
-            NativeHandle = new ElementHandle(element);
-        }
-    }
-
-    private sealed class ElementHandle
-    {
-        private readonly dynamic _element;
-
-        public ElementHandle(dynamic element)
-        {
-            _element = element;
-        }
-
-        public override bool Equals(object? obj)
-        {
-            try
-            {
-                return obj is ElementHandle handle && _element == handle._element;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        public override int GetHashCode()
-        {
-            try
-            {
-                return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_element);
-            }
-            catch
-            {
-                return 0;
-            }
         }
     }
 
