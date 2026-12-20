@@ -161,4 +161,93 @@ public class TimelineViewModelTests
         Assert.Equal([1, 2], vm.Entries.Select(e => e.StepIndex).ToArray());
         Assert.Equal(1, vm.SkippedCount);
     }
+
+    // --- P2-31: edge-shape regression tests ---
+
+    [Theory]
+    [InlineData(StepStatus.InProgress)]
+    [InlineData(StepStatus.Completed)]
+    [InlineData(StepStatus.Failed)]
+    [InlineData(StepStatus.Skipped)]
+    public void FromRecord_EveryStepStatus_Renders(StepStatus status)
+    {
+        var entry = TimelineEntryViewModel.From(Rec(1, 10, status: status));
+
+        Assert.Equal(status, entry.Status);
+        Assert.Equal("10ms", entry.Observation);
+    }
+
+    [Fact]
+    public void FromRecord_OutOfRangeStatus_PassesThroughWithoutThrowing()
+    {
+        Assert.Equal((StepStatus)99, TimelineEntryViewModel.From(Rec(1, 5, status: (StepStatus)99)).Status);
+        Assert.Equal((StepStatus)(-1), TimelineEntryViewModel.From(Rec(2, 5, status: (StepStatus)(-1))).Status);
+    }
+
+    [Fact]
+    public void ClockFormat_Ms_ExactUnitBoundaries()
+    {
+        Assert.Equal("999ms", ClockFormat.Ms(999));
+        Assert.Equal("1s", ClockFormat.Ms(1_000));
+        Assert.Equal("60s", ClockFormat.Ms(59_999)); // rounds up just below the minute boundary
+        Assert.Equal("1m00s", ClockFormat.Ms(60_000));
+    }
+
+    [Fact]
+    public void ClockFormat_Ms_LongMinNegative_ClampsToZero()
+    {
+        Assert.Equal("0ms", ClockFormat.Ms(long.MinValue));
+    }
+
+    [Fact]
+    public void FromRecord_Note_NullEmptyWhitespaceOrHuge_PassesThroughVerbatim()
+    {
+        string huge = new string('x', 50_000);
+        foreach (string? note in new string?[] { null, "", "   ", "\t\n", huge })
+        {
+            var entry = TimelineEntryViewModel.From(Rec(1, 5, note: note));
+            Assert.True(string.Equals(note, entry.Note, StringComparison.Ordinal),
+                $"Note not passed through verbatim (len {(note?.Length.ToString() ?? "null")}).");
+        }
+    }
+
+    [Fact]
+    public void FromRecords_DuplicateStepIndex_StableInputOrder_AndDeterministic()
+    {
+        List<TimelineRecord?> input =
+        [
+            Rec(2, 20, note: "b"),
+            Rec(1, 10, note: "a"),
+            Rec(2, 30, note: "c"),
+            Rec(1, 40, note: "d"),
+        ];
+
+        var first = TimelineViewModel.FromRecords(input);
+        var second = TimelineViewModel.FromRecords(input);
+
+        // Stable sort: duplicate indices keep their input relative order.
+        Assert.Equal([1, 1, 2, 2], first.Entries.Select(e => e.StepIndex).ToArray());
+        Assert.Equal(["a", "d", "b", "c"], first.Entries.Select(e => e.Note!).ToArray());
+        // Same input -> same output, twice (record value equality covers all fields).
+        Assert.Equal(first.Entries, second.Entries);
+    }
+
+    [Fact]
+    public void FromRecords_MinimalRecord_OnlyStepIndexAndStatus_RendersDefaults()
+    {
+        var vm = TimelineViewModel.FromRecords([new TimelineRecord { StepIndex = 7, Status = StepStatus.Failed }]);
+
+        var entry = Assert.Single(vm.Entries);
+        Assert.Equal(7, entry.StepIndex);
+        Assert.Equal(StepStatus.Failed, entry.Status);
+        Assert.Null(entry.Note);
+        Assert.Equal("—", entry.Observation);
+        Assert.Equal("—", entry.Transport);
+        Assert.Equal("—", entry.Inference);
+        Assert.Equal("—", entry.Dispatch);
+        Assert.Equal("—", entry.AppResponse);
+        Assert.Equal("—", entry.Feedback);
+        Assert.Null(entry.BottleneckMs);
+        Assert.Equal("n/a", entry.Bottleneck);
+    }
 }
