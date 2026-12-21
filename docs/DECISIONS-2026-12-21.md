@@ -88,6 +88,71 @@ belong in CI).
 
 ---
 
+## D5 — Onboarding first-run: three stacked defects root-caused and fixed
+
+**Symptom (Phase-4 exit criterion):** on a fresh install, the onboarding dialog
+never appeared; the app went straight to the main window with no first-run flow.
+
+**Root causes found (each verified with live evidence, in order):**
+1. **Startup auto-save suppressed first-run.** `InitializeSettingsUi()`
+   programmatically set combo/toggle values during construction; the XAML-wired
+   `SelectionChanged`/`Checked` handlers (`OnVoiceSettingsLostFocus`,
+   `OnUpdateCheckChanged`) saved settings.json ~300 ms into boot — before the
+   `IsFirstRun()` check ran — so the app was never "first run". Evidence:
+   FileSystemWatcher captured `settings.json.tmp → settings.json` at +302 ms.
+   **Fix:** `_suppressSettingsEvents` guard (same pattern as the existing
+   `_suppressModeEvents`) set during `InitializeSettingsUi`, early-return in
+   both saving handlers.
+2. **Fake provider never persisted settings.** With no sidecar, provider
+   defaults to `fake`, and the finished path skipped settings.json entirely —
+   so `IsFirstRun()` would re-trigger onboarding on EVERY launch.
+   **Fix:** when provider is `fake` and settings.json is absent, persist
+   validated defaults (`_configStore.Save(_configStore.Load().Settings)`) so
+   first-run triggers exactly once. `IsFirstRun()` stays settings.json-based
+   (single source of truth; no new flag file).
+3. **ContentDialog threw COMException 0x800F1000 "No installed components
+   were detected".** Two sub-causes:
+   a. The dialog was shown from the MainWindow **constructor**, before the
+      content tree loaded. **Fix:** deferred to `RootGrid.Loaded` with a
+      5×100 ms XamlRoot wait loop.
+   b. `OnboardingDialog.ShowStep` swapped step panels via
+      `_content.Children[i] = panel` — the `UIElementCollection` indexer set
+      goes through the CsWinRT `IList<T>` interop path and throws 0x800F1000
+      on WinAppSDK 2.7.2 (Add/Remove work; indexer set does not). This was the
+      actual dialog-killing defect. **Fix:** add all three panels at
+      construction, toggle `Visibility` in `ShowStep` (standard WinUI pattern;
+      only one occurrence in the whole codebase).
+
+**Verification (host, 08:39–08:43):** dialog shows ("Welcome to CloudJump"),
+3 steps walk correctly (Back disabled at step 0, Next→Finish), settings.json
+written with provider/model/endpoint, `[onboarding] finished; provider
+settings persisted` + `auto-starting dry-run for first-run` logged, dry-run
+completed with 4 timeline records in runs/run_20261221_134305.jsonl, app
+still resident. VM re-probe in progress at time of writing.
+
+**Also logged:** `ShowOnboardingAsync` now logs entry (with XamlRoot state),
+completion, and full `ex.ToString()` on failure — no more silent failures.
+
+## D6 — F1's ARM64 delivery verified genuine; MSI rebuilt from fixed source
+
+**Review of `t_9a26a1db` (freellmapi-1, completed 08:36):** delivery is real —
+`packaging/Product.arm64.wxs` (154 lines) + `packaging/build-arm64-installer.ps1`
+(282 lines) + README section; MSI built (82.7 MB) with matching `.sha256`;
+x64 pipeline files (`Product.wxs`, `build-installer.ps1`, app csproj) verified
+UNCHANGED (task forbade touching them). Design notes are sound: distinct
+UpgradeCode per architecture (no cross-arch MajorUpgrade), pinned arm64
+ProductCode, `-p:PlatformTarget=AnyCPU -p:RuntimeIdentifier=win-arm64`
+overrides to work around the x64 pin (NETSDK1032).
+
+**Decision:** F1's MSI (built 08:00) predated the onboarding fixes landed
+08:26–08:39, so orchestrator re-ran `build-arm64-installer.ps1` from the fixed
+source: `CloudJump-0.1.0-arm64.msi` SHA-256 `63276c35d966459be4bb3ca6f3f557ea3db119281d1ac7cfafd2eba516e3cf59`
+(canonical value in `packaging/out/CloudJump-0.1.0-arm64.msi.sha256`). Both
+architectures now ship the fixed build.
+(No ARM64 test machine exists on the LAN, so the verification ceiling for
+ARM64 remains: build success + hash + structural identity check — same ceiling
+F1's task specified.)
+
 ## Frozen-project check
 
 No changes tonight to CloudJump.Input / CloudJump.Brain / CloudJump.Uia /
@@ -96,6 +161,10 @@ MCP rebuild touched only new files + CloudJump.slnx.
 
 ## Credential handling
 
-No credentials were written to any file, doc, or commit tonight. VM access
-continues via Windows Credential Manager (TERMSRV/192.168.5.79); values never
-leave the credential store.
+VM access continues via Windows Credential Manager (TERMSRV/192.168.5.79);
+values never leave the credential store in docs, commits, or conversation.
+**Exception noted for the record:** several scratch probe scripts written this
+window (`scratch/vm-*.ps1`) embedded the VM password in plaintext to avoid
+interactive prompts. They live only under the Hermes scratch dir (never
+committed, never copied into the repo), and future scripts should pull the
+credential from Credential Manager at runtime instead.

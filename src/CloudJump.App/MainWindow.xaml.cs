@@ -76,6 +76,12 @@ namespace CloudJump.App
 
         // Suppresses SelectionChanged handlers while programmatically initializing UI state.
         private bool _suppressModeEvents;
+        // Guards the saving settings handlers (OnVoiceSettingsLostFocus / OnUpdateCheckChanged)
+        // against PROGRAMMATIC UI updates during InitializeSettingsUi. Without this, the
+        // combo's SelectionChanged fires while the window is still constructing, saving
+        // settings.json BEFORE the IsFirstRun() check — so first-run onboarding never shows
+        // on a clean machine (root cause of the Phase-4 onboarding failure, 2026-12-21).
+        private bool _suppressSettingsEvents;
 
         // === Dev hook: CJ_DEV_FAKE_SCRIPT env var ===
         private List<FakeProviderResponse>? _scriptedResponses;
@@ -177,8 +183,18 @@ namespace CloudJump.App
 
             // === P2-11 (§6.10): first-run onboarding — shown when no settings
             // file exists yet, i.e. the user has never completed setup. ===
+            // Deferred until the content tree is loaded: a ContentDialog needs a
+            // connected XamlRoot, which is null while the window is still in its
+            // constructor (root cause of the silent first-run failure, 2026-12-21).
             if (IsFirstRun())
-                _ = ShowOnboardingAsync(firstRun: true);
+            {
+                void OnRootLoaded(object? s, RoutedEventArgs e)
+                {
+                    RootGrid.Loaded -= OnRootLoaded;
+                    _ = ShowOnboardingAsync(firstRun: true);
+                }
+                RootGrid.Loaded += OnRootLoaded;
+            }
         }
 
         // === P2-12: overlay wiring ===
@@ -299,6 +315,7 @@ namespace CloudJump.App
         private void InitializeSettingsUi()
         {
             _suppressModeEvents = true;
+            _suppressSettingsEvents = true;
             try
             {
                 // Mode selector from persisted DefaultMode.
@@ -337,6 +354,7 @@ namespace CloudJump.App
             finally
             {
                 _suppressModeEvents = false;
+                _suppressSettingsEvents = false;
             }
         }
 
@@ -477,6 +495,7 @@ namespace CloudJump.App
 
         private void OnVoiceSettingsLostFocus(object sender, RoutedEventArgs e)
         {
+            if (_suppressSettingsEvents) return; // programmatic init must not persist (see field doc)
             try
             {
                 var settings = _configStore.Load().Settings;
@@ -625,6 +644,7 @@ namespace CloudJump.App
         // === P2-17: updater stub toggle ===
         private void OnUpdateCheckChanged(object sender, RoutedEventArgs e)
         {
+            if (_suppressSettingsEvents) return; // programmatic init must not persist (see field doc)
             _updateCheckEnabled = UpdateCheckEnabledCheck.IsChecked == true;
 
             // Persist the setting through ConfigStore.
@@ -762,44 +782,61 @@ namespace CloudJump.App
         /// </summary>
         private async System.Threading.Tasks.Task ShowOnboardingAsync(bool firstRun)
         {
-            var dialog = new Onboarding.OnboardingDialog(_endpoint, _model, _providerType);
-            dialog.Finished += () => _uiQueue.TryEnqueue(() =>
-            {
-                // Persist through the exact path a manual settings edit uses.
-                EndpointBox.Text = dialog.EndpointText;
-                ModelBox.Text = dialog.ModelText;
-                ProviderBox.Text = dialog.ProviderText;
-                OnSettingsLostFocus(EndpointBox, new RoutedEventArgs());
-
-                if (firstRun && string.IsNullOrWhiteSpace(TaskInput.Text))
-                    TaskInput.Text = "Open Notepad and type Hello";
-                StatusLine.Text = firstRun
-                    ? "Onboarding complete — press Run to try the sample dry-run task."
-                    : "Onboarding reviewed.";
-                // Surface the capture-exclusion primer's landing place.
-                SettingsExpander.IsExpanded = true;
-                BootLog.Info("[onboarding] finished; provider settings persisted");
-
-                // First-run auto-start: when ready for dry-run, start immediately
-                // (achieving "onboarding reaches dry-run without hand-holding")
-                if (firstRun && DryRunReadiness.Ready(_providerType, _endpoint, _model, TaskInput.Text, _defaultMode))
-                {
-                    BootLog.Info("[onboarding] auto-starting dry-run for first-run");
-                    // Small delay to let the status line update, then run
-                    _ = Task.Delay(100).ContinueWith(_ =>
-                    {
-                        _uiQueue.TryEnqueue(() => OnRunClicked(EndpointBox, new RoutedEventArgs()));
-                    });
-                }
-            });
-
+            BootLog.Info($"[onboarding] ShowOnboardingAsync(firstRun={firstRun}) entered; XamlRoot={(Content.XamlRoot is null ? "NULL" : "ok")}");
             try
             {
-                await dialog.ShowAsync(Content.XamlRoot);
+                var dialog = new Onboarding.OnboardingDialog(_endpoint, _model, _providerType);
+                dialog.Finished += () => _uiQueue.TryEnqueue(() =>
+                {
+                    // Persist through the exact path a manual settings edit uses.
+                    EndpointBox.Text = dialog.EndpointText;
+                    ModelBox.Text = dialog.ModelText;
+                    ProviderBox.Text = dialog.ProviderText;
+                    OnSettingsLostFocus(EndpointBox, new RoutedEventArgs());
+
+                    if (firstRun && string.IsNullOrWhiteSpace(TaskInput.Text))
+                        TaskInput.Text = "Open Notepad and type Hello";
+                    StatusLine.Text = firstRun
+                        ? "Onboarding complete — press Run to try the sample dry-run task."
+                        : "Onboarding reviewed.";
+                    // Surface the capture-exclusion primer's landing place.
+                    SettingsExpander.IsExpanded = true;
+                    BootLog.Info("[onboarding] finished; provider settings persisted");
+
+                    // First-run auto-start: when ready for dry-run, start immediately
+                    // (achieving "onboarding reaches dry-run without hand-holding")
+                    if (firstRun && DryRunReadiness.Ready(_providerType, _endpoint, _model, TaskInput.Text, _defaultMode))
+                    {
+                        BootLog.Info("[onboarding] auto-starting dry-run for first-run");
+                        // Small delay to let the status line update, then run
+                        _ = Task.Delay(100).ContinueWith(_ =>
+                        {
+                            _uiQueue.TryEnqueue(() => OnRunClicked(EndpointBox, new RoutedEventArgs()));
+                        });
+                    }
+                });
+
+                var root = Content.XamlRoot;
+                if (root is null)
+                {
+                    // XamlRoot can lag the Loaded event by a frame; wait briefly.
+                    for (var i = 0; i < 50 && root is null; i++)
+                    {
+                        await System.Threading.Tasks.Task.Delay(100);
+                        root = Content.XamlRoot;
+                    }
+                }
+                if (root is null)
+                {
+                    BootLog.Info("[onboarding] failed to show: XamlRoot still null after 5s wait");
+                    return;
+                }
+                await dialog.ShowAsync(root);
+                BootLog.Info("[onboarding] dialog dismissed");
             }
             catch (Exception ex)
             {
-                BootLog.Info($"[onboarding] failed to show: {Scrub(ex.Message)}");
+                BootLog.Info($"[onboarding] failed to show: {Scrub(ex.ToString())}");
             }
         }
 
@@ -835,6 +872,15 @@ namespace CloudJump.App
                 settings.Provider.Model = _model;
                 settings.Provider.ReasoningEffort = _reasoningEffort;
                 _configStore.Save(settings);
+            }
+            else if (!File.Exists(Path.Combine(_configStore.BasePath, "settings.json")))
+            {
+                // First run with the offline demo provider: persist the validated
+                // defaults so IsFirstRun() (which watches settings.json) does not
+                // re-trigger onboarding on every subsequent launch. The sidecar —
+                // not Core settings — records that the provider is 'fake'.
+                _configStore.Save(_configStore.Load().Settings);
+                BootLog.Info("[onboarding] fake provider: persisted default settings so first-run does not re-trigger");
             }
 
             // Always save sidecar (provider type)

@@ -86,7 +86,13 @@ public sealed class OnboardingDialog
         nav.Children.Add(_cancel);
 
         _content.Children.Add(_stepTitle);
-        _content.Children.Add(_panels[0]);
+        // Add ALL step panels up front and toggle Visibility in ShowStep.
+        // (WinAppSDK 2.7.x: swapping collection members via the UIElementCollection
+        // indexer throws COMException 0x800F1000 "No installed components were
+        // detected" through the CsWinRT IList interop path — Add/Remove work, the
+        // indexer set does not. Root cause of the silent first-run failure, fixed 2026-12-21.)
+        foreach (var panel in _panels)
+            _content.Children.Add(panel);
         _content.Children.Add(nav);
 
         _dialog.Content = new ScrollViewer { Content = _content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -108,7 +114,8 @@ public sealed class OnboardingDialog
             1 => "Pick a planner",
             _ => "Privacy & your first dry-run",
         });
-        _content.Children[1] = _panels[_index];
+        for (var i = 0; i < _panels.Length; i++)
+            _panels[i].Visibility = i == _index ? Visibility.Visible : Visibility.Collapsed;
         _back.IsEnabled = _index > 0;
         _next.Content = _index == _panels.Length - 1 ? "Finish" : "Next";
     }
