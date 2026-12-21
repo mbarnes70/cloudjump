@@ -8,6 +8,8 @@
   <Project Path="src/CloudJump.Uia/CloudJump.Uia.csproj" />
   <Project Path="src/CloudJump.Input/CloudJump.Input.csproj" />
   <Project Path="src/CloudJump.Safety/CloudJump.Safety.csproj" />
+  <Project Path="src/CloudJump.Mcp/CloudJump.Mcp.csproj" />
+  <Project Path="src/CloudJump.Mcp.Server/CloudJump.Mcp.Server.csproj" />
   <Project Path="src/CloudJump.FixtureApp/CloudJump.FixtureApp.csproj" />
   <Project Path="tests/CloudJump.Core.Tests/CloudJump.Core.Tests.csproj" />
   <Project Path="tests/CloudJump.Protocol.Tests/CloudJump.Protocol.Tests.csproj" />
@@ -17,6 +19,8 @@
   <Project Path="tests/CloudJump.Uia.Tests/CloudJump.Uia.Tests.csproj" />
   <Project Path="tests/CloudJump.Input.Tests/CloudJump.Input.Tests.csproj" />
   <Project Path="tests/CloudJump.Safety.Tests/CloudJump.Safety.Tests.csproj" />
+  <Project Path="tests/CloudJump.Mcp.Tests/CloudJump.Mcp.Tests.csproj" />
+  <Project Path="tests/CloudJump.Mcp.Server.Tests/CloudJump.Mcp.Server.Tests.csproj" />
   <Project Path="tools/CloudJump.Bench/CloudJump.Bench.csproj" />
   <Project Path="tools/CloudJump.LiveCheck/CloudJump.LiveCheck.csproj" />
   <Project Path="tools/CloudJump.VoiceE2E/CloudJump.VoiceE2E.csproj" />
