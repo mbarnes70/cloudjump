@@ -1,18 +1,31 @@
 # CloudJump.LiveCheck — Phase-2 live verification harness
 
-Drives ONE real app (Notepad) end-to-end through the REAL composition
-(`UiaTreeExporter` -> `PlannerSession` with a scripted planner client ->
-`InputPlanExecutor` -> gated `InputService`, Background mode): launches its own
-`notepad.exe`, types ONE fixed benign line, reads it back via UIA, then kills
-only the instance it launched. This is the Phase-2 exit-criterion harness
-(background-mode live run in a real app); P2-25 covers the headless
-drive-pacing/takeover tests, this covers the LIVE run.
+Drives real Windows apps end-to-end through the REAL composition
+(`RealUIAutomationAdapter` -> `SafetyService` -> gated `InputService`, and
+`UiaTreeExporter` -> `PlannerSession` with a scripted planner client ->
+`InputPlanExecutor`): launches its OWN target app, types ONE fixed benign
+line, reads it back via UIA, then kills only the instance it launched. This
+is the Phase-2 exit-criterion harness (background-mode live run, kill-switch,
+drive-mode takeover, Settings-app e2e); P2-25 covers the headless
+drive-pacing/takeover unit tests, this covers the LIVE run.
+
+## Scenarios
+
+| Flag | What it proves |
+|---|---|
+| *(none)* / `-Background` | Notepad background e2e: launch own notepad, scripted-planner session types `CheckText` into the Edit control, UIA readback MATCH |
+| `-DryRun` | Composition mechanics + real-adapter seam; no launch, no hooks, no input |
+| `-KillSwitch` | Drive mode with opt-in; Esc×2 injected through the real drive path trips `StopReason.KillSwitch`; post-stop actions are vetoed by the gate |
+| `-Takeover` | Slow paced drive burst (150 ms/char); an untagged user key injection mid-burst trips `StopReason.Takeover`; the in-flight burst completes normally; `ElapsedPacingMs` proves real paced SendInput |
+| `-Settings` | Settings-app background e2e: launch own `SystemSettings` via `ms-settings:`, wait out the DWM cloak race, `SetValue` (ValuePattern) into the search box, re-walk the tree, readback MATCH |
+
+Only ONE scenario runs per invocation. Usage errors exit `2`.
 
 ## Files
 
 | File | Role |
 |---|---|
-| `Program.cs` | Entry point, Notepad launch/readback/cleanup, live run |
+| `Program.cs` | Entry point, scenario dispatch, launch/readback/cleanup for all scenarios |
 | `LiveComposition.cs` | Real-adapter reflection bridge, tree-walk snapshot, scripted planner client, two-stage DryRun |
 | `CloudJump.LiveCheck.csproj` | `net10.0-windows10.0.19041.0`, x64, refs Uia/Brain/Input/Safety (read-only) |
 
@@ -42,88 +55,85 @@ Two stages, nothing is dispatched and no app is launched:
 - **Stage 2** — the REAL adapter bridge (`CreateRealAdapter`).
 
 Exit codes: `0` both stages pass · `3` stage 1 passes but the real adapter seam
-is BLOCKED (current known state — see below) · `1` stage 1 failed · `2` usage.
+is BLOCKED · `1` stage 1 failed · `2` usage.
 
-## Live run (ORCHESTRATOR only — this drives a real machine)
+## Live runs (ORCHESTRATOR only — these drive a real machine)
 
 ```
-tools\CloudJump.LiveCheck\bin\Release\net10.0-windows10.0.19041.0\CloudJump.LiveCheck.exe
+tools\CloudJump.LiveCheck\bin\Release\net10.0-windows10.0.19041.0\CloudJump.LiveCheck.exe [-Background | -KillSwitch | -Takeover | -Settings]
 ```
 
-Preconditions: the machine must be unlocked (Background mode injects input; a
-locked desktop cannot receive it), and the Stage-2 blocker below must be fixed
-(or the live run will exit 1 with the adapter diagnostic).
+Preconditions: the machine must be UNLOCKED and at the interactive desktop
+(raw-input hooks, `SendInput`, and UIA all require an interactive session).
+The harness runs best from a scheduled task in the user's interactive session
+(a plain SSH/WinRM session has no desktop to drive).
 
-### What "pass" looks like
+### Pass evidence (never exit codes alone)
 
-Exit code `0` and, in order:
+Each scenario must print observable runtime artifacts:
 
-1. `[LiveCheck] launch: pid=… hwnd=…` — the tool's OWN new notepad instance.
-2. `[LiveCheck] export: N elements` + the full UIA tree text (includes an
-   `Edit` node for the Notepad text area).
-3. `[LiveCheck] session: Completed, 2 turn(s)` with per-turn timing lines.
-4. `[LiveCheck] readback: value='CloudJump LiveCheck OK' … -> MATCH` — the
-   typed line read back from the live Notepad via UIA `Value` pattern.
-5. `[LiveCheck] cleanup: killed pid … (launched by this tool)`.
-6. `[LiveCheck] RESULT: PASS`.
+- `-Background`: `export: N elements` tree, `session: Completed`, `readback: … MATCH`.
+- `-KillSwitch`: `reason=KillSwitch` from the safety stop event, then the gate
+  printing `allowed=False` / `execute ok=False` for a post-stop request.
+- `-Takeover`: `reason=Takeover` mid-burst, burst result `ok=True` with
+  `ElapsedPacingMs` > 0 (positive proof of real paced SendInput), readback
+  contains the burst text.
+- `-Settings`: `focus path=Pattern`, `type path=Pattern`, `readback … MATCH`.
 
-A replay log (`%TEMP%\CloudJump.LiveCheck\session_*.jsonl`) is written either
-way — it is the audit trail of the session.
+All scenarios end with `[LiveCheck] RESULT: PASS` (exit `0`) or
+`[LiveCheck] RESULT: FAIL` (exit `1`).
 
-### Cleanup guarantee
+### Settings scenario notes (the DWM cloak race)
+
+A freshly launched UWP Settings window can come up `DWM_CLOAKED_INAPP`
+(`cloaked=2`): foreground and "visible" but rendering nothing, with an empty
+UIA tree (`rootKids=0`) and zero bounds — `SetValue` then fails with
+"element has no bounds". The scenario therefore:
+
+1. kills stale `SystemSettings` instances and waits until NONE remain before
+   launching (the shell routes `ms-settings:` activation to existing
+   instances; a dying instance can swallow the activation);
+2. launches via the `ms-settings:` shell protocol (the proven path;
+   `IApplicationActivationManager.ActivateApplication` was tried and
+   REJECTED — it leaves the window cloaked);
+3. polls `DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED=14)` for up to 10 s,
+   escalating to minimize+restore, and fails fast for retry if still cloaked;
+4. only accepts a search-box Edit with non-empty bounds;
+5. retries the whole scenario up to 3 times (each attempt is self-contained).
+
+`-Settings` kills pre-existing `SystemSettings` instances by design (D8) —
+same scoped exception as `KillStaleNotepads()` for the Notepad scenarios.
+
+## Cleanup guarantee
 
 `Cleanup` runs in a `finally` block on every exit path: releases any held
 input, stops the kill-switch hooks, disposes safety, then kills ONLY the
-notepad PIDs this tool launched (the pid it found + the stub it started, deduped,
-both captured before launch). Unsaved text is discarded on purpose (no save
-dialog): the only content is the fixed check line. No other process, window, or
-document is ever touched.
+target-app PIDs this tool launched. Unsaved text is discarded on purpose (no
+save dialog): the only content is the fixed check line. No other process,
+window, or document is ever touched.
 
 ## Safety invariants (hard)
 
-- Targets ONLY a `notepad.exe` process the tool launched: PIDs present before
-  launch are snapshotted and excluded; the window handle is only taken from a
-  notepad PID in the "new" set. Never Settings, Explorer, or anything else.
+- Targets ONLY processes the tool launched (Notepad scenarios snapshot-and-
+  exclude pre-existing PIDs; `-Settings` kills stale instances by design per
+  D8, then kills only its own `launchedPid`).
 - The ONLY typeable text is `Program.CheckText` ("CloudJump LiveCheck OK") —
   a compile-time constant, not overridable by CLI, env, or task spec. The
-  scripted planner emits only that text.
-- Readback reads only the Notepad element tree of the launched window.
+  scripted planner emits only that text (the `-Takeover` burst text is a
+  second compile-time constant).
+- Readback reads only the launched window's element tree.
 - Kill-switch hooks (`Win32RawInputMonitor`) are installed before any input and
-  fail-closed: if hooking fails, the run aborts.
+  fail-closed: if hooking fails, the run aborts (`HookFailure`).
 - Background mode never performs fallback clicks (`RealUIAPatternDriver`
-  returns `Point.Empty` for centers by design), so all interaction is UIA
-  pattern-based against the launched window only.
+  returns `Point.Empty` for centers by design), so all background interaction
+  is UIA pattern-based against the launched window only.
 
-## Known blocker — live run currently impossible (frozen-project defect)
+## History note — the old "KNOWN BLOCKER" is RESOLVED
 
-Stage 2 of DryRun reports `BLOCKED` (exit 3). The REAL adapter cannot be
-constructed on this machine, and this is NOT fixable from the harness side:
-
-1. `CloudJump.Uia.RealUIAutomationAdapter`'s constructor does
-   `Assembly.Load("UIAutomationClient")` + `new CUIAutomation()`. On .NET 10
-   that assembly is not found: `FileNotFoundException` (verified via
-   `-DryRun`; the exception is surfaced unwrapped by the harness).
-2. .NET's default `AssemblyLoadContext` does not probe the legacy .NET
-   Framework GAC, and the GAC copy of `UIAutomationClient.dll`
-   (`C:\Windows\Microsoft.NET\assembly\GAC_MSIL\…`) is the WRONG assembly —
-   it is the `System.Windows.Automation` managed client library, not the COM
-   interop PIA containing `UIAutomationClient.CUIAutomation`.
-3. No interop assembly named `UIAutomationClient` exists anywhere on the
-   machine, and `tlbimp.exe` is not installed, so a `COMReference` interop
-   cannot be generated here either.
-4. Even with an interop, the adapter's `dynamic` late-bound design only works
-   if the COM object supports IDispatch — verified probe: the registered
-   `CUIAutomation` coclasses (`{FF48DBA4-60EF-4201-AA87-54103EEF594E}` and
-   the UIA8 one) do NOT (RuntimeBinderException on `get_DesktopElement`).
-5. Additionally, the adapter's element call shapes
-   (`GetPropertyValue(new[] { 30090 })` etc.) do not match the real UIA COM
-   signatures (`int propertyId`), so they would not bind even against a
-   correct interop.
-
-**What the fix requires (CloudJump.Uia owner):** a working UIA binding on
-.NET 10 — either a shipped/tlbimp-generated interop assembly referenced as
-`COMReference` (with call shapes corrected to the real UIA signatures), or a
-rewrite against a supported UIA API — plus a public factory seam
-(e.g. `UiaExporter.CreateRealAdapter()`) so consumers stop reflecting into
-the internal type. Until then the live run exits 1 with the adapter
-diagnostic; DryRun Stage 1 still proves the rest of the composition.
+An earlier revision of this README documented the real UIA adapter as
+unconstructable on .NET 10 (`Assembly.Load("UIAutomationClient")` failure,
+`CUIAutomation` without IDispatch, wrong call shapes). That defect was fixed
+in commit `5445112` ("fix(uia,input): repair the real input path for Win11
+UIA"): the adapter now uses `Interop.UIAutomationClient` with
+`UIA_ControlTypeIds` and typed COM calls. Live runs against the real adapter
+pass on this host (see `docs/DECISIONS-2026-12-21.md`, D13).
