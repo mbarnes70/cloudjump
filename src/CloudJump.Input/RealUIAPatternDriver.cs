@@ -1,5 +1,3 @@
-using System;
-using System.Collections.Generic;
 using System.Drawing;
 using System.Reflection;
 using CloudJump.Uia;
@@ -7,28 +5,27 @@ using CloudJump.Uia;
 namespace CloudJump.Input;
 
 /// <summary>
-/// Real UIA pattern driver. Mirrors CloudJump.Uia's late-bound COM strategy
-/// (UIAutomationClient loaded via reflection) so the library has no
-/// compile-time Windows UIA reference and stays testable headless.
+/// Real UIA pattern driver. Reaches the typed COM element
+/// (Interop.UIAutomationClient) through the Uia adapter's element wrapper.
 ///
-/// UIA pattern property IDs (UIA_*PatternId):
-///   Invoke = 10000, Value = 10002, ExpandCollapse = 10006,
-///   SelectionItem = 10011, Toggle = 10015. SetFocus is a direct element method.
+/// Two seams, both deliberate:
+///   1. Element shape: the adapter's wrapper exposes the native COM element
+///      as a PUBLIC 'NativeElement' property; the legacy shape carried it in a
+///      private '_element' field on the NativeHandle. FieldHandleField
+///      resolves both reflectively so CloudJump.Input keeps no compile-time
+///      dependency on the adapter's private types.
+///   2. COM calls: the RCW's runtime type is System.__ComObject (only
+///      IDynamicInterfaceCastable is visible to reflection) and UIA COM has
+///      no IDispatch, so 'dynamic' late-binding CANNOT bind any member — the
+///      typed calls therefore live in CloudJump.Uia's UiaNativeBridge (which
+///      owns the interop reference) and this driver delegates to it.
+///
+/// UIA pattern property IDs (UIAutomationClient.h):
+///   Invoke = 10000, Value = 10002, ExpandCollapse = 10005,
+///   SelectionItem = 10010, Toggle = 10015. SetFocus is a direct element method.
 /// </summary>
 public sealed class RealUIAPatternDriver : IUIAPatternDriver
 {
-    // UIA pattern IDs (public Win32 constants).
-    private const int InvokePattern = 10000;
-    private const int ValuePattern = 10002;
-    private const int ExpandCollapsePattern = 10006;
-    private const int SelectionItemPattern = 10011;
-    private const int TogglePattern = 10015;
-
-    // The native COM element is stashed inside the Uia adapter's ElementHandle
-    // as a private 'dynamic' field. We resolve it reflectively so this driver
-    // has no hard dependency on the adapter's private types.
-    private static readonly FieldHandleField HandleField = new();
-
     private static readonly Dictionary<PatternKind, int> PatternIds = new()
     {
         [PatternKind.Invoke] = InvokePattern,
@@ -38,15 +35,21 @@ public sealed class RealUIAPatternDriver : IUIAPatternDriver
         [PatternKind.Toggle] = TogglePattern,
     };
 
+    // UIA pattern property IDs (must match the public UIA_*PatternId constants).
+    private const int InvokePattern = 10000;
+    private const int ValuePattern = 10002;
+    private const int ExpandCollapsePattern = 10005;
+    private const int SelectionItemPattern = 10010;
+    private const int TogglePattern = 10015;
+
     public bool Supports(IUIElement element, PatternKind kind)
     {
         if (!PatternIds.TryGetValue(kind, out int id))
             return false;
+
         try
         {
-            dynamic com = HandleField.GetNativeElement(element);
-            object? pattern = com.GetCurrentPattern(id);
-            return pattern is not null;
+            return UiaNativeBridge.SupportsPattern(HandleField.GetNativeElement(element), id);
         }
         catch
         {
@@ -58,10 +61,10 @@ public sealed class RealUIAPatternDriver : IUIAPatternDriver
     {
         try
         {
-            dynamic com = HandleField.GetNativeElement(element);
-            dynamic p = com.GetCurrentPattern(InvokePattern) ?? throw new InvalidOperationException("InvokePattern not available");
-            p.Invoke();
-            return PatternResult.Success();
+            object native = HandleField.GetNativeElement(element);
+            return UiaNativeBridge.InvokePattern(native)
+                ? PatternResult.Success()
+                : PatternResult.Failure("Invoke failed: InvokePattern not available");
         }
         catch (Exception ex)
         {
@@ -73,10 +76,10 @@ public sealed class RealUIAPatternDriver : IUIAPatternDriver
     {
         try
         {
-            dynamic com = HandleField.GetNativeElement(element);
-            dynamic p = com.GetCurrentPattern(TogglePattern) ?? throw new InvalidOperationException("TogglePattern not available");
-            p.Toggle();
-            return PatternResult.Success();
+            object native = HandleField.GetNativeElement(element);
+            return UiaNativeBridge.TogglePattern(native)
+                ? PatternResult.Success()
+                : PatternResult.Failure("Toggle failed: TogglePattern not available");
         }
         catch (Exception ex)
         {
@@ -88,14 +91,14 @@ public sealed class RealUIAPatternDriver : IUIAPatternDriver
     {
         try
         {
-            dynamic com = HandleField.GetNativeElement(element);
-            dynamic p = com.GetCurrentPattern(SelectionItemPattern) ?? throw new InvalidOperationException("SelectionItemPattern not available");
-            p.Select();
-            return PatternResult.Success();
+            object native = HandleField.GetNativeElement(element);
+            return UiaNativeBridge.SelectItemPattern(native)
+                ? PatternResult.Success()
+                : PatternResult.Failure("Select failed: SelectionItemPattern not available");
         }
         catch (Exception ex)
         {
-            return PatternResult.Failure($"SelectionItem.Select failed: {ex.Message}");
+            return PatternResult.Failure($"Select failed: {ex.Message}");
         }
     }
 
@@ -103,11 +106,10 @@ public sealed class RealUIAPatternDriver : IUIAPatternDriver
     {
         try
         {
-            dynamic com = HandleField.GetNativeElement(element);
-            dynamic p = com.GetCurrentPattern(ExpandCollapsePattern) ?? throw new InvalidOperationException("ExpandCollapsePattern not available");
-            // ExpandCollapseState: Collapsed=0, Expanded=1
-            p.Expand(expanded ? 1 : 0);
-            return PatternResult.Success();
+            object native = HandleField.GetNativeElement(element);
+            return UiaNativeBridge.SetExpandCollapsePattern(native, expanded)
+                ? PatternResult.Success()
+                : PatternResult.Failure("ExpandCollapse failed: ExpandCollapsePattern not available");
         }
         catch (Exception ex)
         {
@@ -119,14 +121,14 @@ public sealed class RealUIAPatternDriver : IUIAPatternDriver
     {
         try
         {
-            dynamic com = HandleField.GetNativeElement(element);
-            dynamic p = com.GetCurrentPattern(ValuePattern) ?? throw new InvalidOperationException("ValuePattern not available");
-            p.SetValue(value);
-            return PatternResult.Success();
+            object native = HandleField.GetNativeElement(element);
+            return UiaNativeBridge.SetPatternValue(native, value)
+                ? PatternResult.Success()
+                : PatternResult.Failure("SetValue failed: ValuePattern not available");
         }
         catch (Exception ex)
         {
-            return PatternResult.Failure($"Value.SetValue failed: {ex.Message}");
+            return PatternResult.Failure($"SetValue failed: {ex.Message}");
         }
     }
 
@@ -134,8 +136,8 @@ public sealed class RealUIAPatternDriver : IUIAPatternDriver
     {
         try
         {
-            dynamic com = HandleField.GetNativeElement(element);
-            com.SetFocus();
+            object native = HandleField.GetNativeElement(element);
+            UiaNativeBridge.SetFocusElement(native);
             return PatternResult.Success();
         }
         catch (Exception ex)
@@ -146,37 +148,67 @@ public sealed class RealUIAPatternDriver : IUIAPatternDriver
 
     public Point GetElementCenter(IUIElement element)
     {
-        // The Uia adapter exposes the bounding rect; we only need the center
-        // for fallback clicks, which background mode never performs. Return
-        // a zero point and let the service treat "no pattern + no center" as
-        // an unsupported raw fallback.
-        _ = element;
-        return Point.Empty;
-    }
-
-    /// <summary>
-    /// Reflectively pulls the native COM element out of the Uia adapter's
-    /// ElementHandle (its private 'dynamic' field). Cached field lookup.
-    /// </summary>
-    private sealed class FieldHandleField
-    {
-        private FieldInfo? _field;
-
-        public dynamic GetNativeElement(IUIElement element)
+        // Real center via the typed-COM bridge (the raw-input fallback
+        // verifies window ownership through WindowFromPoint(center)): the old
+        // stub (always Point.Empty) made the fallback dead for every element
+        // without a Value pattern — e.g. the Win11 packaged Notepad's
+        // Document editor ("element has no bounds").
+        try
         {
-            object handle = element.NativeHandle
-                ?? throw new InvalidOperationException("IUIElement has no native handle");
-
-            if (_field is null)
-            {
-                _field = handle.GetType()
-                    .GetField("_element", BindingFlags.Instance | BindingFlags.NonPublic)
-                    ?? throw new InvalidOperationException(
-                        "Could not locate the native UIA element inside the adapter handle. " +
-                        "The Uia adapter's ElementHandle shape changed.");
-            }
-
-            return _field.GetValue(handle) ?? throw new InvalidOperationException("Native UIA element field returned null");
+            return UiaNativeBridge.TryGetCenter(HandleField.GetNativeElement(element), out Point center)
+                ? center
+                : Point.Empty;
+        }
+        catch
+        {
+            return Point.Empty;
         }
     }
+
+    /// <summary>Resolves the native COM element from an element wrapper via
+    /// reflection, supporting both the current shape (public NativeElement
+    /// property) and the legacy shape (private '_element' field on the
+    /// handle). The result is an untyped object: the typed COM calls live in
+    /// CloudJump.Uia's UiaNativeBridge — 'dynamic' cannot bind them (the RCW
+    /// exposes no IDispatch and UIA COM offers none either). Per-type caches
+    /// keep the reflective resolution off the hot path.</summary>
+    private sealed class FieldHandleField
+    {
+        private static readonly Dictionary<Type, PropertyInfo?> _propCache = new();
+        private static readonly Dictionary<Type, FieldInfo?> _fieldCache = new();
+
+        public object GetNativeElement(IUIElement element)
+        {
+            Type type = element.GetType();
+
+            // Current shape: public NativeElement property (typed COM element).
+            if (!_propCache.TryGetValue(type, out PropertyInfo? prop))
+            {
+                prop = type.GetProperty("NativeElement", BindingFlags.Public | BindingFlags.Instance);
+                _propCache[type] = prop;
+            }
+            if (prop is not null)
+            {
+                object? native = prop.GetValue(element);
+                if (native is not null)
+                    return native;
+            }
+
+            // Legacy shape: private '_element' field on the NativeHandle.
+            object handle = element.NativeHandle;
+            Type handleType = handle.GetType();
+            if (!_fieldCache.TryGetValue(handleType, out FieldInfo? field))
+            {
+                field = handleType.GetField("_element", BindingFlags.Instance | BindingFlags.NonPublic);
+                _fieldCache[handleType] = field;
+            }
+            if (field is null)
+                throw new InvalidOperationException(
+                    $"Could not resolve a native UIA element on {type.Name} (no 'NativeElement' property, no '_element' field on {handleType.Name}).");
+
+            return field.GetValue(handle) ?? throw new InvalidOperationException("Native element field was null.");
+        }
+    }
+
+    private static readonly FieldHandleField HandleField = new();
 }

@@ -98,10 +98,10 @@ internal static class Program
 
     private static bool VerifyReadback(IUIAutomationAdapter adapter, IReadOnlyList<UiaNode> snapshot)
     {
-        UiaNode? edit = null;
-        foreach (UiaNode n in snapshot) if (n.Role == "Edit") { edit = n; break; }
-        if (edit is null) { Console.WriteLine("[LiveCheck] readback: FAIL - no Edit node in snapshot"); return false; }
-        IUIElement? el = adapter.GetElementByRuntimeId(LiveComposition.RuntimeIdToArray(edit.RuntimeId));
+        UiaNode? target = null;
+        foreach (UiaNode n in snapshot) if (n.Role is "Edit" or "Document") { target = n; break; }
+        if (target is null) { Console.WriteLine("[LiveCheck] readback: FAIL - no Edit/Document node in snapshot"); return false; }
+        IUIElement? el = adapter.GetElementByRuntimeId(LiveComposition.RuntimeIdToArray(target.RuntimeId));
         string? value = el is null ? null : adapter.TryGetValue(el);
         bool match = value is not null && value.Trim() == CheckText;
         Console.WriteLine($"[LiveCheck] readback: value='{value?.Trim()}' expected='{CheckText}' -> {(match ? "MATCH" : "MISMATCH")}");

@@ -31,16 +31,23 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
     // (UIA has no direct element-from-runtime-ID lookup, so we walk the tree).
     private const int MaxRuntimeIdWalkNodes = 20000;
 
-    // Control type name mapping (UIA control type IDs).
+    // Control type name mapping (UIA_ControlTypeIds, UIAutomationClient.h).
+    // The Phase-4 VM drive caught a shifted/truncated table here: 50007+ were
+    // mislabelled and 50030 (Document) / 50033 (Pane) were missing entirely,
+    // so exports said "Control50030" and no typeable target could be found.
     private static readonly Dictionary<int, string> ControlTypeNames = new()
     {
         { 50000, "Button" }, { 50001, "Calendar" }, { 50002, "CheckBox" }, { 50003, "ComboBox" },
-        { 50004, "Edit" }, { 50005, "Hyperlink" }, { 50006, "Image" }, { 50007, "Item" },
-        { 50008, "Menu" }, { 50009, "MenuBar" }, { 50010, "Pane" }, { 50011, "ProgressBar" },
-        { 50012, "RadioButton" }, { 50013, "ScrollBar" }, { 50014, "ScrollView" }, { 50015, "Separator" },
-        { 50016, "Slider" }, { 50017, "SpinButton" }, { 50018, "Tab" }, { 50019, "TabItem" },
-        { 50020, "Thumb" }, { 50021, "TitleBar" }, { 50022, "ToolBar" }, { 50023, "ToolTip" },
-        { 50024, "Tree" }, { 50025, "TreeItem" }, { 50026, "Window" }, { 50032, "Window" }
+        { 50004, "Edit" }, { 50005, "Hyperlink" }, { 50006, "Image" }, { 50007, "ListItem" },
+        { 50008, "List" }, { 50009, "Menu" }, { 50010, "MenuBar" }, { 50011, "MenuItem" },
+        { 50012, "ProgressBar" }, { 50013, "RadioButton" }, { 50014, "ScrollBar" }, { 50015, "Slider" },
+        { 50016, "Spinner" }, { 50017, "StatusBar" }, { 50018, "Tab" }, { 50019, "TabItem" },
+        { 50020, "Text" }, { 50021, "ToolBar" }, { 50022, "ToolTip" }, { 50023, "Tree" },
+        { 50024, "TreeItem" }, { 50025, "Custom" }, { 50026, "Group" }, { 50027, "Thumb" },
+        { 50028, "DataGrid" }, { 50029, "DataItem" }, { 50030, "Document" }, { 50031, "SplitButton" },
+        { 50032, "Window" }, { 50033, "Pane" }, { 50034, "Header" }, { 50035, "HeaderItem" },
+        { 50036, "Table" }, { 50037, "TitleBar" }, { 50038, "Separator" }, { 50039, "SemanticZoom" },
+        { 50040, "AppBar" }
     };
 
     private readonly IUIAutomation? _automation;

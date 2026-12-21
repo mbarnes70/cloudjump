@@ -53,7 +53,8 @@ internal static class LiveComposition
 
     internal static int[] RuntimeIdToArray(long runtimeId) => [(int)(runtimeId >> 32), (int)(runtimeId & 0xFFFFFFFF)];
     /// <summary>Deterministic planner stand-in: turn 1 types the fixed check line
-    /// into the Edit element, turn 2 reports done. The planner LOOP is real; only
+    /// into the first typeable text element (Edit = classic Notepad, Document =
+    /// Win11 packaged Notepad), turn 2 reports done. The planner LOOP is real; only
     /// the model is scripted, so no model server is needed.</summary>
     internal sealed class ScriptedPlannerClient : IPlannerClient
     {
@@ -77,10 +78,12 @@ internal static class LiveComposition
                 string line = raw.Trim();
                 if (line.Length < 3 || line[0] != '#') continue;
                 string[] parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length >= 2 && parts[1] == "Edit" && int.TryParse(parts[0][1..], out int n))
+                // Classic Notepad exposes its text area as Edit (50004); the Win11
+                // packaged Notepad exposes it as Document (50030). Accept both.
+                if (parts.Length >= 2 && (parts[1] == "Edit" || parts[1] == "Document") && int.TryParse(parts[0][1..], out int n))
                     return new ToolCall("lc_1", "type", JsonSerializer.Serialize(new { element = $"#{n}", text = Program.CheckText }));
             }
-            return new ToolCall("lc_1", "done", JsonSerializer.Serialize(new { success = false, summary = "no Edit element in the UIA tree; see export above" }));
+            return new ToolCall("lc_1", "done", JsonSerializer.Serialize(new { success = false, summary = "no Edit/Document element in the UIA tree; see export above" }));
         }
     }
 
