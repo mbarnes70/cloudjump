@@ -279,11 +279,20 @@ public sealed class RealInputSink : IInputSink
                     // TOKEN_MANDATORY_LABEL { SID_AND_ATTRIBUTES Label } — the label
                     // SID is the first field (a pointer on the native struct).
                     IntPtr labelSid = Marshal.ReadIntPtr(buffer);
-                    // RID = final subauthority of the integrity SID (S-1-16-&lt;rid&gt;).
-                    int subAuthorityCount = Marshal.ReadInt32(labelSid, 4);
+                    if (labelSid == IntPtr.Zero)
+                        return 0;
+                    // SID header layout: Revision (1 byte @0), SubAuthorityCount
+                    // (1 byte @1), IdentifierAuthority (6 bytes @2..7); the
+                    // sub-authority DWORDs start at offset 8. The RID of an
+                    // integrity SID (S-1-16-<rid>) is its LAST sub-authority.
+                    // (The old code read SubAuthorityCount as an Int32 at offset
+                    // 4 — garbage inside IdentifierAuthority — so the loop walked
+                    // far past the SID and raised AccessViolationException on
+                    // every call; caught by the Phase-4 VM live drive.)
+                    int subAuthorityCount = Marshal.ReadByte(labelSid, 1);
                     long rid = 0;
                     for (int i = 0; i < subAuthorityCount; i++)
-                        rid = Marshal.ReadInt32(labelSid, 8 + i * 4);
+                        rid = (uint)Marshal.ReadInt32(labelSid, 8 + i * 4);
                     return rid;
                 }
                 finally
