@@ -74,6 +74,55 @@ public class PlannerSessionTests
     }
 
     [Fact]
+    public async Task PlannerRequest_ContainsTaskAndElements_AsUserMessage()
+    {
+        // Regression: PlannerSession built the user prompt (task + UI element list) but
+        // never added it to the messages it sent, so the model only received the system
+        // prompt. Surfaced by the live-check harness, whose ScriptedPlannerClient reads
+        // req.Messages.Last(m => m.Role == MessageRole.User).Content as the element list.
+        var config = PlannerConfig.CreateFake("test-model");
+        var replayPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString(), "replay.jsonl");
+        var fakeProvider = new FakeProvider();
+
+        fakeProvider.PushResponse(new FakeProviderResponse(
+            content: string.Empty,
+            toolCalls: new[]
+            {
+                new ToolCall("call_1", "click", "{\"element\": \"#0\"}")
+            },
+            finishReason: "tool_calls",
+            usage: new Usage(1, 2)));
+
+        fakeProvider.PushResponse(new FakeProviderResponse(
+            content: "done",
+            toolCalls: new[]
+            {
+                new ToolCall("call_2", "done", "{\"summary\": \"ok\", \"success\": true}")
+            },
+            finishReason: "stop",
+            usage: new Usage(1, 2)));
+
+        var elements = new FixedElementProvider("#1 Edit \"Text Editor\" [id=1513]");
+        var executor = new RecordingDryRunExecutor();
+        var session = new PlannerSession(config, fakeProvider, elements, new EmptyFrameProvider(), null, executor, replayPath);
+
+        var result = await session.RunAsync("Open Notepad and type hello", targetApp: null, CancellationToken.None);
+
+        Assert.Equal(SessionStatus.Completed, result.Status);
+        var recorded = fakeProvider.GetRecordedRequests();
+        Assert.True(recorded.Count >= 1);
+
+        // The first provider call must carry the task and the element list, so the
+        // planner (and the real API client) actually sees what it is supposed to act on.
+        var firstRequest = recorded[0].Message;
+        Assert.Contains("TASK: Open Notepad and type hello", firstRequest);
+        Assert.Contains("#1 Edit", firstRequest);
+
+        var dir = Path.GetDirectoryName(replayPath);
+        if (dir != null && Directory.Exists(dir)) Directory.Delete(dir, true);
+    }
+
+    [Fact]
     public async Task InstantCommand_ShortCircuit_BypassesModel()
     {
         var config = PlannerConfig.CreateFake();
@@ -344,6 +393,15 @@ public class PlannerSessionTests
         Assert.Single(doneEvents);
         Assert.True(telemetryEvents.Count >= 2);
     }
+}
+
+// Helper: element provider returning a fixed, distinctive element list (regression test)
+public sealed class FixedElementProvider : IElementProvider
+{
+    private readonly string _list;
+    public FixedElementProvider(string list) => _list = list;
+    public Task<string> GetElementListAsync(CancellationToken ct) => Task.FromResult(_list);
+    public Task<int> GetElementCountAsync(CancellationToken ct) => Task.FromResult(0);
 }
 
 // Helper: Test instant command matcher

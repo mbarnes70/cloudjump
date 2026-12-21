@@ -138,6 +138,14 @@ public sealed class PlannerSession
         var elementList = await _elementProvider.GetElementListAsync(ct);
         var userPrompt = PlannerPrompts.BuildUserPrompt(taskText, "dry-run", elementList, recentSummaries, targetApp);
 
+        // The planner must actually receive the task and the current UI element list.
+        // Previously userPrompt was built but never added to the conversation, so the
+        // model only ever saw the system prompt (OpenAiCompatibleClient forwards
+        // req.Messages straight to the API). Add it once, on the first model call:
+        // standard chat pattern, a single user turn carries the task + context.
+        if (!_messages.Any(m => m.Role == MessageRole.User))
+            _messages.Add(ChatMessage.User(userPrompt));
+
         var request = new PlannerRequest(_messages, _config.ModelOverride ?? _config.Provider.Split(':')[1], _config.GetEffectiveReasoningEffort(), _config.Temperature, _config.MaxTokens, PlannerTools.GetAll());
 
         // Write turn request event (abbreviated prompt for log safety)
