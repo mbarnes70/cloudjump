@@ -19,6 +19,7 @@ using CloudJump.Core.Settings;
 using CloudJump.Core.Timeline;
 using CloudJump.InstantCmds;
 using CloudJump.Safety;
+using CloudJump.Voice;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -92,6 +93,9 @@ namespace CloudJump.App
 
         // === P2-35: App frame provider for the live session ===
         private AppFrameProvider? _appFrameProvider;
+
+        // === P6-1: Real session factory for real action execution ===
+        private RealSessionFactory? _realSessionFactory;
 
         private void StopFrameProvider()
         {
@@ -244,19 +248,25 @@ namespace CloudJump.App
             if (hwnd == IntPtr.Zero)
                 return new System.Drawing.Rectangle(100, 100, 400, 200);
             return GetWindowRectPhysical(hwnd, out var r) ? r
-                : new System.Drawing.Rectangle(100, 100, 400, 200);
-        }
+                            : new System.Drawing.Rectangle(100, 100, 400, 200);
+                    }
 
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        private static extern IntPtr GetForegroundWindowNative();
+                    [System.Runtime.InteropServices.DllImport("user32.dll")]
+                    private static extern IntPtr GetForegroundWindowNative();
 
-        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-        private struct RECTOverlay { public int Left, Top, Right, Bottom; }
+                    [System.Runtime.InteropServices.DllImport("user32.dll")]
+                    private static extern IntPtr GetForegroundWindow();
 
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        private static extern bool GetWindowRectOverlay(IntPtr hwnd, out RECTOverlay rect);
+                    [System.Runtime.InteropServices.DllImport("user32.dll")]
+                    private static extern IntPtr GetDesktopWindow();
 
-        private static bool GetWindowRectPhysical(IntPtr hwnd, out System.Drawing.Rectangle managed)
+                    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+                    private struct RECTOverlay { public int Left, Top, Right, Bottom; }
+
+                    [System.Runtime.InteropServices.DllImport("user32.dll")]
+                    private static extern bool GetWindowRectOverlay(IntPtr hwnd, out RECTOverlay rect);
+
+                    private static bool GetWindowRectPhysical(IntPtr hwnd, out System.Drawing.Rectangle managed)
         {
             managed = default;
             if (!GetWindowRectOverlay(hwnd, out var r)) return false;
@@ -586,6 +596,77 @@ namespace CloudJump.App
                 VoiceStatusLabel.Text = "voice: error";
                 SetStatus($"Voice could not start: {Scrub(ex.Message)}");
                 BootLog.Info($"[voice] enable crashed: {Scrub(ex.Message)}");
+            }
+        }
+
+        private async void OnDownloadServerClicked(object sender, RoutedEventArgs e)
+        {
+            if (DownloadServerButton.IsEnabled == false) return;
+
+            // Disable the button during download
+            DownloadServerButton.IsEnabled = false;
+            VoiceStatusLabel.Text = "downloading server…";
+
+            try
+            {
+                // Determine the destination directory (use the resolver path)
+                string destDir = Path.GetDirectoryName(WhisperServerPathResolver.Resolve(WhisperServerExeBox.Text.Trim()))!;
+                Directory.CreateDirectory(destDir);
+
+                // Create the downloader
+                using var downloader = new WhisperServerDownloader();
+
+                // Check if already present and valid
+                if (WhisperServerDownloader.IsServerPresentAndValid(destDir))
+                {
+                    string existingPath = Path.Combine(destDir, WhisperServerCatalog.ExpectedExeName);
+                    WhisperServerExeBox.Text = existingPath;
+                    VoiceStatusLabel.Text = "server: installed";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
+                    SetStatus("Voice server already present and verified.");
+                    return;
+                }
+
+                // Download with progress
+                var progress = new Progress<DownloadProgress>(p =>
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (p.TotalBytes.HasValue)
+                        {
+                            int pct = (int)(p.Fraction!.Value * 100);
+                            VoiceStatusLabel.Text = $"downloading server… {pct}%";
+                        }
+                        else
+                        {
+                            VoiceStatusLabel.Text = "downloading server…";
+                        }
+                    });
+                });
+
+                string path = await downloader.DownloadAsync(destDir, progress);
+
+                // Update the UI
+                WhisperServerExeBox.Text = path;
+                VoiceStatusLabel.Text = "server: installed";
+                VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
+                SetStatus($"Voice server downloaded to {path}. Now click 'Enable Voice' to start.");
+            }
+            catch (OperationCanceledException)
+            {
+                VoiceStatusLabel.Text = "download cancelled";
+                VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Orange);
+                SetStatus("Voice server download cancelled.");
+            }
+            catch (Exception ex)
+            {
+                VoiceStatusLabel.Text = "download failed";
+                VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.OrangeRed);
+                SetStatus($"Voice server download failed: {Scrub(ex.Message)}");
+            }
+            finally
+            {
+                DownloadServerButton.IsEnabled = true;
             }
         }
 
@@ -973,13 +1054,54 @@ namespace CloudJump.App
                     rectProvider: null);
             }
 
+            // Determine if we should use the real action-execution path.
+            // Real execution is enabled for Background mode, or Drive mode with opt-in.
+            // DryRun and Guide modes always use the recording-only executor.
+            var currentMode = _composition?.Safety.Mode ?? _defaultMode;
+            var useRealExecution = currentMode == SessionMode.Background
+                || (currentMode == SessionMode.Drive && _safetyConfig.DriveOptIn);
+
+            IElementProvider elementProvider;
+            IDryRunExecutor executor;
+
+            if (useRealExecution && _composition is not null)
+            {
+                // Real execution path: create factory with the gated InputService and SafetyService
+                var realFactory = new RealSessionFactory(_composition.Input, _composition.Safety);
+
+                // Get the foreground window as the target (user's active window)
+                // In Background mode, we act on whatever is in focus
+                // In Drive mode with opt-in, we act on the foreground window
+                IntPtr targetHwnd = GetForegroundWindow();
+                if (targetHwnd == IntPtr.Zero)
+                {
+                    // Fallback to desktop if no foreground window
+                    targetHwnd = GetDesktopWindow();
+                }
+
+                elementProvider = realFactory.CreateElementProvider(targetHwnd);
+                executor = realFactory.CreateExecutor(targetHwnd);
+
+                // Store factory for disposal after session
+                _realSessionFactory = realFactory;
+                BootLog.Info($"[session] Real execution enabled (mode={currentMode}, hwnd=0x{targetHwnd:X})");
+            }
+            else
+            {
+                // Dry-run / recording-only path (existing behavior)
+                elementProvider = new EmptyElementProvider();
+                executor = new RecordingDryRunExecutor();
+                _realSessionFactory = null;
+                BootLog.Info($"[session] Dry-run execution (mode={currentMode})");
+            }
+
             var session = new PlannerSession(
                 config,
                 provider,
-                new EmptyElementProvider(),
+                elementProvider,
                 _appFrameProvider is not null ? _appFrameProvider : (IFrameProvider)new EmptyFrameProvider(),
                 new InstantCommandMatcherAdapter(new InstantCommandMatcher()),
-                new RecordingDryRunExecutor(),
+                executor,
                 replayFile);
 
             _cts = new CancellationTokenSource();
@@ -1041,6 +1163,10 @@ namespace CloudJump.App
             _timer?.Stop();
             _timer = null;
             
+            // P6-1: Dispose real session factory
+            _realSessionFactory?.Dispose();
+            _realSessionFactory = null;
+            
             // P2-35: Stop frame capture on session end
             StopFrameProvider();
 
@@ -1079,6 +1205,10 @@ namespace CloudJump.App
             _timer?.Stop();
             _timer = null;
             
+            // P6-1: Dispose real session factory
+            _realSessionFactory?.Dispose();
+            _realSessionFactory = null;
+            
             // P2-35: Stop frame capture on session stop
             StopFrameProvider();
 
@@ -1100,6 +1230,10 @@ namespace CloudJump.App
             StopButton.IsEnabled = false;
             _timer?.Stop();
             _timer = null;
+            
+            // P6-1: Dispose real session factory
+            _realSessionFactory?.Dispose();
+            _realSessionFactory = null;
             
             // P2-35: Stop frame capture on failure
             StopFrameProvider();
@@ -1198,6 +1332,10 @@ namespace CloudJump.App
                 _timer?.Stop();
                 _timer = null;
                 
+                // P6-1: Dispose real session factory
+                _realSessionFactory?.Dispose();
+                _realSessionFactory = null;
+                
                 // P2-35: Stop frame capture on safety stop
                 StopFrameProvider();
                 
@@ -1210,6 +1348,10 @@ namespace CloudJump.App
 
         private void OnWindowClosed(object sender, WindowEventArgs e)
         {
+            // P6-1: Dispose real session factory
+            _realSessionFactory?.Dispose();
+            _realSessionFactory = null;
+            
             // P2-35: Stop frame capture before composition disposal
             StopFrameProvider();
             

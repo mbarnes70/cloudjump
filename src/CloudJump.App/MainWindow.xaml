@@ -172,6 +172,8 @@
                                      ToolTipService.ToolTip="Full path to whisper-server.exe. Empty = voice disabled. The app never launches it automatically." />
                             <Button x:Name="EnableVoiceButton" Content="Enable Voice" Click="OnEnableVoiceClicked"
                                     ToolTipService.ToolTip="Compose the voice pipeline (PTT to mic to local STT to decider). Transcribed speech fills the task box." />
+                            <Button x:Name="DownloadServerButton" Content="Download Voice Server" Click="OnDownloadServerClicked"
+                                    ToolTipService.ToolTip="Download the local whisper.cpp server (whisper-server.exe) from official releases. SHA-256 verified. Required for voice." />
                             <TextBlock x:Name="VoiceStatusLabel" Text="voice: off" Foreground="#FF888888"
                                        VerticalAlignment="Center" FontSize="12" />
                         </StackPanel>
