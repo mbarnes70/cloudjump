@@ -80,26 +80,40 @@ try {
         }
         Write-Host "PASS: Process started (PID $($process.Id))"
 
-        # Check main window exists (via Win32 API)
-        $windowCheck = @"
+        # Check main window exists (Win32 FindWindowExW; the real main window
+        # title is "CloudJump", set in src/CloudJump.App/App.xaml.cs)
+        $windowCheck = @'
 using System;
+using System.Text;
 using System.Runtime.InteropServices;
-public class WindowChecker {
+public static class WindowChecker {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindowExW(IntPtr hwndParent, IntPtr hwndChildAfter,
+        string lpszClass, string lpszWindow);
     [DllImport("user32.dll")]
-    public static extern IntPtr FindWindow(IntPtr nullWindowClass, string windowText);
-    [DllImport("user32.dll")]
-    public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int count);
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    public static IntPtr FindMainWindow(string title, uint pid) {
+        IntPtr h = IntPtr.Zero;
+        while (true) {
+            h = FindWindowExW(IntPtr.Zero, h, null, title);
+            if (h == IntPtr.Zero) break;
+            uint pid2;
+            GetWindowThreadProcessId(h, out pid2);
+            if (pid2 == pid) return h;
+        }
+        return IntPtr.Zero;
+    }
 }
-"@
-        $windowTitle = "CloudJump"
-        $hwnd = [void][System.Linq.Enumerable]::FirstOrDefault(@(Get-Process -Id $process.Id -ErrorAction SilentlyContinue))
+'@
+        Add-Type -TypeDefinition $windowCheck
+        $hwnd = [WindowChecker]::FindMainWindow("CloudJump", [uint32]$process.Id)
 
-        if (-not $hwnd) {
+        if ($hwnd -eq [IntPtr]::Zero) {
             Write-Host "WARN: Could not resolve window handle, checking process exists..."
             if ($process.HasExited) {
                 Write-Error "FAIL: Process exited during launch"
             }
-            Write-Host "PASS: Process running with no errors"
+            Write-Host "PASS: Process running with no errors (window check fallback)"
         }
         else {
             Write-Host "PASS: Main window visible"
@@ -116,10 +130,18 @@ public class WindowChecker {
 
         # Step 7: Uninstall
         Write-Host "[7/9] Running silent uninstall..."
-        $uninstallString = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" |
+        # The MSI is per-user (packaging/Product.wxs: Scope="perUser", installs to
+        # %LOCALAPPDATA%\Programs\CloudJump), so its uninstall string lives under
+        # HKCU. Check HKCU first; keep HKLM (+ WOW6432Node) as a fallback.
+        $uninstallString = (Get-ItemProperty -Path "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" |
                           Where-Object {$_.DisplayName -like "CloudJump*"}).UninstallString
         if (-not $uninstallString) {
-            Write-Host "INFO: No uninstall string found in HKLM, trying 32-bit..."
+            Write-Host "INFO: No uninstall string in HKCU, trying HKLM..."
+            $uninstallString = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" |
+                              Where-Object {$_.DisplayName -like "CloudJump*"}).UninstallString
+        }
+        if (-not $uninstallString) {
+            Write-Host "INFO: No uninstall string in HKLM, trying 32-bit..."
             $uninstallString = (Get-ItemProperty -Path "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" |
                               Where-Object {$_.DisplayName -like "CloudJump*"}).UninstallString
         }
@@ -130,7 +152,7 @@ public class WindowChecker {
             Write-Host "PASS: MSI uninstalled"
         }
         else {
-            Write-Host "FAIL: Could not find uninstall string"
+            Write-Error "FAIL: Could not find uninstall string (checked HKCU, HKLM, HKLM WOW6432Node)"
         }
 
         # Step 8: Clean staging dir
