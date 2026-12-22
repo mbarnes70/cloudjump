@@ -326,6 +326,30 @@ variant made it strictly worse: 0/6.)
 `type path=Pattern`, readback MATCH. Pre-fix flake rate was ~50%
 (observed PASS/PASS/FAIL and 0/6 with the wait-for-gone variant).
 
+## VM confirmation re-run (2026-12-21, orchestrator)
+
+The optional VM confirmation (D13) was executed on 192.168.5.79 with a
+freshly published harness. `packaging/out/livecheck.zip` was stale (2026-12-20
+22:39, pre-D14); the run used a self-contained win-x64 publish of HEAD
+(`packaging/out/livecheck-confirm.zip`, 221 entries, structure-identical to
+the proven zip). Results, one scenario per invocation:
+
+| Scenario | Result | Detail |
+|---|---|---|
+| Background | PASS | Notepad launched, UIA SetValue type, readback MATCH |
+| Settings | PASS | D14 cloak fix holds on the clean VM; uncloak poll 0, MATCH |
+| KillSwitch | FAIL (env) | `SendInput accepted 0/1 records` — locked workstation |
+| Takeover | FAIL (env) | `could not bring the launched notepad to the foreground` — locked workstation |
+
+Both failures are environmental: an in-session-1 probe showed LogonUI running
+and no foreground window (workstation locked). SendInput cannot inject into a
+locked session; the two passes are UIA-pattern (COM) based, which works while
+locked. The host live run (D13) already proved all four scenarios unlocked, so
+this re-run adds no exit-criteria weight — it confirms Background/Settings
+still hold on a clean machine. One leftover notepad from the Takeover attempt
+(pid 12244) was cleaned up afterwards. Test suite re-run this window: green,
+consistent with 742 (solution) + 21 (App) + 134 (InstantCmds) on record.
+
 ## Frozen-project check (updated)
 
 No changes tonight to CloudJump.Input / CloudJump.Brain / CloudJump.Uia /
