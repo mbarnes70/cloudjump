@@ -88,3 +88,4 @@ all P6 worker deliveries; every commit below was gated on independent verificati
   runs, no freellmapi-4).
 
 - **Final MSI (post-P6-9, ff2c182):** `packaging/out/CloudJump-0.1.0-x64.msi` rebuilt 2026-12-22 04:17 ET, exit 0; SHA-256 `d8ec29a6d14688500fd3e76aede1e9138905f84927713ae317628099cadde0fd` (unsigned — signing deferred by user).
+- **Self-signed signing (2026-12-22 14:21 ET):** user authorized the test-cert path. `CloudJump-0.1.0-x64.signed.msi` (SHA-256 `5a4c98e81d16c6eca24a42dc462ef4689f873e4e4a6aa2dd92497ed14c9f49f7`) signed with `CN=CloudJump Test Signing` (thumbprint `3C272BB1...0675`); signature present + signer matches; trust-failure status expected for self-signed. Real OV/EV certs rejected as not worth the cost for a free open-source trial handoff.
