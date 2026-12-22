@@ -8,7 +8,7 @@
     1. Computes the MSI's SHA-256 hash
     2. Builds the manifest JSON with version, URL, SHA256, minVersion, and notes
     3. Signs the manifest with Ed25519 (private key: packaging/updater-key/private.pk8)
-    4. Writes <version>.manifest.json and <version>.manifest.sig to packaging/out/updates/
+    4. Writes update-manifest.json and update-manifest.sig to packaging/out/updates/ (FLAT structure)
 
 .PARAMETER MsiPath
     Path to the MSI file. If relative, interpreted relative to repo root.
@@ -44,6 +44,7 @@ $repoRoot = Split-Path (Split-Path $scriptDir -Parent) -Parent  # Go up from too
 $updaterKeyDir = Join-Path $repoRoot 'packaging\updater-key'
 $privateKeyPath = Join-Path $updaterKeyDir 'private.pk8'
 $publicKeyPath = Join-Path $updaterKeyDir 'public.pem'
+# Output directory for FLAT asset structure (no version subdirectory)
 $outDir = Join-Path $repoRoot 'packaging\out\updates'
 
 # Ensure output directory exists
@@ -135,9 +136,9 @@ if ($signatureBytes.Length -ne 64) {
     exit 6
 }
 
-# --- Write manifest and signature ---------------------------------------------
-$manifestPath = Join-Path $outDir ("{0}.manifest.json" -f $Version)
-$sigPath = Join-Path $outDir ("{0}.manifest.sig" -f $Version)
+# --- Write manifest and signature (FLAT structure: update-manifest.json + .sig) ---
+$manifestPath = Join-Path $outDir "update-manifest.json"
+$sigPath = Join-Path $outDir "update-manifest.sig"
 
 # Write manifest as UTF-8 text
 [System.IO.File]::WriteAllText($manifestPath, $manifestJson, [System.Text.Encoding]::UTF8)

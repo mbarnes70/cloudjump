@@ -87,9 +87,10 @@ namespace CloudJump.App
         // === Dev hook: CJ_DEV_FAKE_SCRIPT env var ===
         private List<FakeProviderResponse>? _scriptedResponses;
 
-        // === P2-17: updater stub (off by default) ===
-        private readonly UpdateChecker _updateChecker = new();
-        private bool _updateCheckEnabled;
+        // === P2-17: updater (GitHub feed, Ed25519, consent-gated self-update) ===
+                private readonly UpdateService _updateService;
+                private Microsoft.UI.Xaml.DispatcherTimer? _updateCheckTimer;
+                private bool _updateCheckEnabled;
 
         // === P2-35: App frame provider for the live session ===
         private AppFrameProvider? _appFrameProvider;
@@ -139,6 +140,16 @@ namespace CloudJump.App
             RootGrid.DataContext = this;
 
             _uiQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+
+            // Initialize update service with Ed25519 crypto provider (fail-closed)
+            var cryptoProvider = new Ed25519CryptoService();
+            _updateService = new UpdateService(httpClient: null, cryptoProvider: cryptoProvider);
+
+            // Start periodic update check if enabled
+            if (_updateCheckEnabled)
+            {
+                StartPeriodicUpdateCheck();
+            }
 
             // Phase 2 wiring: compose the real SafetyService (gate + kill switch +
             // takeover + gated InputService + policy-gated CaptureService). The pill
@@ -803,7 +814,7 @@ namespace CloudJump.App
             _safetyConfig.KillSwitchEnabled = KillSwitchEnabledCheck.IsChecked == true;
         }
 
-        // === P2-17: updater stub toggle ===
+        // === P2-17: updater toggle ===
         private void OnUpdateCheckChanged(object sender, RoutedEventArgs e)
         {
             if (_suppressSettingsEvents) return; // programmatic init must not persist (see field doc)
@@ -820,11 +831,21 @@ namespace CloudJump.App
             {
                 BootLog.Info($"[settings] failed to persist update check setting: {Scrub(ex.Message)}");
             }
+
+            // Start or stop periodic update check
+            if (_updateCheckEnabled)
+            {
+                StartPeriodicUpdateCheck();
+            }
+            else
+            {
+                StopPeriodicUpdateCheck();
+            }
         }
 
         /// <summary>
         /// Called when user clicks "Check Now" button to manually check for updates.
-        /// This is a stub - it calls UpdateChecker but does not actually download/install.
+        /// Checks for updates, downloads MSI, verifies, and prompts for install.
         /// </summary>
         private async void OnCheckNowClicked(object sender, RoutedEventArgs e)
         {
@@ -836,15 +857,36 @@ namespace CloudJump.App
 
             try
             {
-                // Use a placeholder manifest URL for the stub.
-                // In production this would be a real URL from the app manifest.
-                var manifestUri = new Uri("https://example.com/cloudjump-manifest.json");
-                var update = await _updateChecker.CheckAsync(manifestUri, default);
+                var update = await _updateService.CheckForCurrentVersionAsync(default).ConfigureAwait(false);
 
                 if (update is not null)
                 {
                     StatusLine.Text = $"Update available: {update.Version}";
                     BootLog.Info($"[update] available: {update.Version} at {update.Url}");
+
+                    // Download the MSI (Url is validated as non-null in CheckAsync)
+                    StatusLine.Text = "Downloading update…";
+                    var msiPath = await _updateService.DownloadMsiAsync(update.Url!, update.Sha256, default).ConfigureAwait(false);
+
+                    if (msiPath != null)
+                    {
+                        StatusLine.Text = "Update downloaded. Verifying…";
+                        // Install and relaunch (with consent prompt)
+                        var installed = await _updateService.InstallAndRelaunchAsync(msiPath, update.Sha256, this).ConfigureAwait(false);
+                        if (installed)
+                        {
+                            // Application will exit and relaunch - no further action needed
+                            return;
+                        }
+                        else
+                        {
+                            StatusLine.Text = "Update installation cancelled or failed";
+                        }
+                    }
+                    else
+                    {
+                        StatusLine.Text = "Update download failed";
+                    }
                 }
                 else
                 {
@@ -860,6 +902,47 @@ namespace CloudJump.App
             {
                 CheckNowButton.IsEnabled = true;
             }
+        }
+
+        /// <summary>
+        /// Starts a periodic timer to check for updates in the background.
+        /// </summary>
+        private void StartPeriodicUpdateCheck()
+        {
+            _updateCheckTimer?.Stop();
+            _updateCheckTimer = new Microsoft.UI.Xaml.DispatcherTimer
+            {
+                Interval = TimeSpan.FromHours(4) // Check every 4 hours
+            };
+            _updateCheckTimer.Tick += async (_, _) =>
+            {
+                try
+                {
+                    var update = await _updateService.CheckForCurrentVersionAsync(default).ConfigureAwait(false);
+                    if (update is not null)
+                    {
+                        _uiQueue.TryEnqueue(() =>
+                        {
+                            StatusLine.Text = $"Update available: {update.Version}";
+                            BootLog.Info($"[update] background check found: {update.Version}");
+                        });
+                    }
+                }
+                catch
+                {
+                    // Silently ignore background check failures
+                }
+            };
+            _updateCheckTimer.Start();
+        }
+
+        /// <summary>
+        /// Stops the periodic update check timer.
+        /// </summary>
+        private void StopPeriodicUpdateCheck()
+        {
+            _updateCheckTimer?.Stop();
+            _updateCheckTimer = null;
         }
 
         // === P2-10: task panel ===
@@ -1429,6 +1512,12 @@ namespace CloudJump.App
 
         private void OnWindowClosed(object sender, WindowEventArgs e)
         {
+            // Stop periodic update check
+            StopPeriodicUpdateCheck();
+            
+            // Dispose update service
+            _updateService?.Dispose();
+
             // P6-1: Dispose real session factory
             _realSessionFactory?.Dispose();
             _realSessionFactory = null;
