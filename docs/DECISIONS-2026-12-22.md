@@ -86,3 +86,5 @@ all P6 worker deliveries; every commit below was gated on independent verificati
   with deterministic board monitor `scripts/cj-p6-monitor.sh`; its prompt encodes
   the verify-then-commit / REDO protocol and hard limits (no signing, no VM live
   runs, no freellmapi-4).
+
+- **Final MSI (post-P6-9, ff2c182):** `packaging/out/CloudJump-0.1.0-x64.msi` rebuilt 2026-12-22 04:17 ET, exit 0; SHA-256 `d8ec29a6d14688500fd3e76aede1e9138905f84927713ae317628099cadde0fd` (unsigned — signing deferred by user).
