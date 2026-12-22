@@ -134,3 +134,36 @@ provider configuration is saved (which writes `settings.json`).
 - `GuideNarrations.For()` (per-action narrations + unknown-action fallback)
 - `FakeScriptLoader.BuiltInDemoScript()` (3 steps open/type/done, step 1 args
   exactly `{"target": "notepad"}`)
+
+## Voice setup for real speech-to-text (optional)
+
+The onboarding flow above uses the `fake` provider (offline demo). To use real
+voice input:
+
+1. **Install the whisper server** — In Settings → Voice, click the
+   **"Download Voice Server"** button. This downloads the official
+   `whisper-server.exe` from [whisper.cpp releases](https://github.com/ggml-org/whisper.cpp/releases)
+   into `%LOCALAPPDATA%\CloudJump\whisper\` with SHA-256 verification.
+   The server EXE plus the runtime DLLs it needs (`whisper.dll`, `ggml*.dll`)
+   are extracted automatically. No manual download needed.
+2. The whisper model (`ggml-small.bin`, 487 MB) is downloaded automatically by
+   the app on first use from a SHA-256 verified catalog — no manual download.
+3. In Settings → Voice, ensure **Server executable path** points to the
+   installed `whisper-server.exe` (the default canonical path is used if the
+   file exists there; otherwise set it explicitly).
+4. Change **Provider type** from `fake` to `openai-compatible` and enter your
+   LAN planner endpoint/model. The onboarding dialog will not re-appear once
+   a non-fake provider is saved.
+
+### Download flow details
+
+- The **"Download Voice Server"** button is visible in Settings → Voice,
+  next to the "Enable Voice" button.
+- On click: the app downloads the server ZIP, verifies its SHA-256 against
+  the pinned catalog value, and extracts all files (EXE + DLLs) to the
+  canonical `%LOCALAPPDATA%\CloudJump\whisper\` directory.
+- Progress is shown in the voice status label (e.g., "downloading server… 42%").
+- If the server is already present and valid, the button reports this
+  without re-downloading.
+- If the download fails, the status shows the error and no unverified
+  binary is ever written to disk (fail-closed security model).

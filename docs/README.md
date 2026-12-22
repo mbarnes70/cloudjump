@@ -6,7 +6,7 @@ LAN server) produces a plan, and the app executes the steps against on-screen
 UI elements. No cloud AI is involved — screen capture, planning, and speech
 all run on machines you control.
 
-**Status: pre-release.** Phase 2–3 of the roadmap. Not yet packaged.
+**Status: pre-release.** Phases 0–5 delivered. x64 + ARM64 MSI installers available (see `packaging/out/`). Real desktop action execution in progress (P6-1).
 
 ## How it works
 
@@ -39,6 +39,18 @@ The brain control channel is a WebSocket on 127.0.0.1:8767 only.
 - **Capture exclusions** — you can exclude windows and apps from capture.
 - **Confirmation pills** — risky actions require explicit confirmation.
 - **Local-only** — no network egress for capture, planning, or audio.
+
+## Voice setup
+
+CloudJump uses a local `whisper.cpp` server for speech-to-text.
+
+- **Whisper model:** The app downloads the model (e.g. `ggml-small.bin`, 487 MB) automatically from a SHA-256 verified catalog on first use. No manual model download is needed.
+- **`whisper-server.exe`:** The server binary is **not bundled** in the MSI, but you don't need to fetch it manually: in **Settings → Voice**, click **"Download Voice Server"**. The app downloads the pinned official [whisper.cpp release](https://github.com/ggml-org/whisper.cpp/releases), verifies its SHA-256 against a value pinned in code, and extracts `whisper-server.exe` plus the runtime DLLs it needs (`whisper.dll`, `ggml*.dll`) to:
+  ```
+  %LOCALAPPDATA%\CloudJump\whisper\
+  ```
+  No unverified binary is ever written to disk (fail-closed).
+- **Custom path:** Alternatively, set `VoiceSettings.ServerExecutablePath` (Settings → Voice → Server executable path) to point at your own `whisper-server.exe` build.
 
 ## Building from source
 
