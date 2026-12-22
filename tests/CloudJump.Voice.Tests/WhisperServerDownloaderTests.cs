@@ -1,0 +1,330 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+
+namespace CloudJump.Voice.Tests;
+
+public class WhisperServerDownloaderTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "cloudjump-voice-server-tests", Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); }
+        catch { }
+    }
+
+    private static byte[] CreateZipWithExe(byte[] exePayload)
+    {
+        using var ms = new MemoryStream();
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var entry = zip.CreateEntry("whisper-server.exe");
+            using (var es = entry.Open())
+            {
+                es.Write(exePayload);
+            }
+            // Also add a DLL (mimics the real ZIP layout)
+            var dllEntry = zip.CreateEntry("libgcc_s_seh-1.dll");
+            using (var dllEs = dllEntry.Open())
+            {
+                dllEs.Write(new byte[] { 0x4D, 0x5A }); // "MZ" signature
+            }
+        }
+        return ms.ToArray();
+    }
+
+    private static string ComputeSha256Hex(byte[] data)
+    {
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(data, hash);
+        var sb = new System.Text.StringBuilder(hash.Length * 2);
+        foreach (byte b in hash) sb.Append(b.ToString("x2"));
+        return sb.ToString();
+    }
+
+    // --- IsServerPresentAndValid tests ---
+
+    [Fact]
+    public void IsServerPresentAndValid_ReturnsFalse_WhenDirMissing()
+    {
+        Assert.False(WhisperServerDownloader.IsServerPresentAndValid(_dir));
+    }
+
+    [Fact]
+    public void IsServerPresentAndValid_ReturnsFalse_WhenFileMissing()
+    {
+        Directory.CreateDirectory(_dir);
+        Assert.False(WhisperServerDownloader.IsServerPresentAndValid(_dir));
+    }
+
+    [Fact]
+    public void IsServerPresentAndValid_ReturnsTrue_WhenExePresentAndNonEmpty()
+    {
+        Directory.CreateDirectory(_dir);
+        string exePath = Path.Combine(_dir, WhisperServerCatalog.ExpectedExeName);
+        File.WriteAllBytes(exePath, new byte[] { 1, 2, 3 });
+
+        Assert.True(WhisperServerDownloader.IsServerPresentAndValid(_dir));
+    }
+
+    [Fact]
+    public void IsServerPresentAndValid_ReturnsFalse_WhenExeIsEmpty()
+    {
+        Directory.CreateDirectory(_dir);
+        string exePath = Path.Combine(_dir, WhisperServerCatalog.ExpectedExeName);
+        File.WriteAllBytes(exePath, Array.Empty<byte>());
+
+        Assert.False(WhisperServerDownloader.IsServerPresentAndValid(_dir));
+    }
+
+    // --- HashHex tests ---
+
+    [Fact]
+    public void HashHex_MatchesSha256Computation()
+    {
+        byte[] data = new byte[] { 0x00, 0x01, 0x02, 0x03 };
+        string expected = ComputeSha256Hex(data);
+        string actual = WhisperServerCatalog.HashHex(data);
+
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public void HashHex_EmptyInput()
+    {
+        byte[] data = Array.Empty<byte>();
+        string expected = ComputeSha256Hex(data);
+        string actual = WhisperServerCatalog.HashHex(data);
+
+        Assert.Equal(expected, actual);
+    }
+
+    // --- Catalog tests ---
+
+    [Fact]
+    public void Catalog_HasExpectedValues()
+    {
+        // SHA-256 hash should be 64 lowercase hex chars
+        Assert.Equal(64, WhisperServerCatalog.ServerSha256.Length);
+        Assert.Matches(new System.Text.RegularExpressions.Regex("^[0-9a-f]+$"), WhisperServerCatalog.ServerSha256);
+
+        // Download URL should be HTTPS
+        Assert.StartsWith("https://", WhisperServerCatalog.ServerDownloadUrl);
+
+        // Expected EXE name
+        Assert.Equal("whisper-server.exe", WhisperServerCatalog.ExpectedExeName);
+    }
+
+    [Fact]
+    public void Catalog_ServerInfo_HasConsistentFields()
+    {
+        var info = WhisperServerCatalog.Server;
+
+        Assert.Equal(WhisperServerCatalog.ExpectedExeName, info.FileName);
+        Assert.Equal(WhisperServerCatalog.ServerSha256, info.Sha256);
+        Assert.Equal(WhisperServerCatalog.ServerDownloadUrl, info.DownloadUrl);
+        Assert.True(info.SizeBytes > 0);
+    }
+
+    // --- Download tests (using FakeHttpServer) ---
+
+    [Fact]
+    public async Task Download_WritesVerifiedExe_AfterChecksumPass()
+    {
+        byte[] exePayload = new byte[256];
+        Random.Shared.NextBytes(exePayload);
+        byte[] zipData = CreateZipWithExe(exePayload);
+        string expectedSha256 = ComputeSha256Hex(zipData);
+
+        // Build a test info with the correct hash for our fake ZIP
+        var testInfo = WhisperServerCatalog.Server with
+        {
+            Sha256 = expectedSha256,
+            DownloadUrl = "placeholder://replaced"
+        };
+
+        using var server = new FakeHttpServer((ctx, ct) => FakeHttpServer.ServeBytesAsync(ctx, zipData, ct));
+        testInfo = testInfo with { DownloadUrl = new Uri(server.BaseAddress, "server.zip").ToString() };
+
+        using var http = new HttpClient();
+        using var downloader = new WhisperServerDownloader(http, ownsClient: false);
+
+        string path = await downloader.DownloadAsync(testInfo, _dir);
+
+        Assert.Equal(Path.Combine(_dir, "whisper-server.exe"), path);
+        Assert.True(File.Exists(path));
+        // The EXE should be present with the expected content
+        byte[] written = await File.ReadAllBytesAsync(path);
+        Assert.Equal(exePayload, written);
+        // The DLL should also be extracted
+        Assert.True(File.Exists(Path.Combine(_dir, "libgcc_s_seh-1.dll")));
+        // The temp ZIP should be cleaned up
+        Assert.False(File.Exists(Path.Combine(_dir, "server-download.zip.tmp")));
+    }
+
+    [Fact]
+    public async Task Download_ReleasePrefixedZip_ExtractsToDestinationRoot()
+    {
+        // Regression: the real whisper-bin-x64.zip (build b5907) places every
+        // file under a leading "Release/" directory. The downloader must strip
+        // that prefix so whisper-server.exe lands at the destination root.
+        byte[] exePayload = new byte[128];
+        Random.Shared.NextBytes(exePayload);
+
+        byte[] zipData;
+        {
+            using var ms = new MemoryStream();
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var exeEntry = zip.CreateEntry("Release/whisper-server.exe");
+                using (var es = exeEntry.Open())
+                {
+                    es.Write(exePayload);
+                }
+                var dllEntry = zip.CreateEntry("Release/whisper.dll");
+                using (var ds = dllEntry.Open())
+                {
+                    ds.Write(new byte[] { 0x4D, 0x5A }); // "MZ" signature
+                }
+            }
+            zipData = ms.ToArray();
+        }
+
+        string expectedSha256 = ComputeSha256Hex(zipData);
+        var testInfo = WhisperServerCatalog.Server with
+        {
+            Sha256 = expectedSha256,
+            DownloadUrl = "placeholder://replaced"
+        };
+
+        using var server = new FakeHttpServer((ctx, ct) => FakeHttpServer.ServeBytesAsync(ctx, zipData, ct));
+        testInfo = testInfo with { DownloadUrl = new Uri(server.BaseAddress, "server.zip").ToString() };
+
+        using var http = new HttpClient();
+        using var downloader = new WhisperServerDownloader(http, ownsClient: false);
+
+        string path = await downloader.DownloadAsync(testInfo, _dir);
+
+        Assert.Equal(Path.Combine(_dir, "whisper-server.exe"), path);
+        Assert.True(File.Exists(path));
+        Assert.True(File.Exists(Path.Combine(_dir, "whisper.dll")));
+        // No leftover "Release" subdirectory — prefix was stripped, not nested.
+        Assert.False(Directory.Exists(Path.Combine(_dir, "Release")));
+    }
+
+    [Fact]
+    public async Task Download_ReportsProgress_AndCompletes()
+    {
+        byte[] exePayload = new byte[512];
+        Random.Shared.NextBytes(exePayload);
+        byte[] zipData = CreateZipWithExe(exePayload);
+        string expectedSha256 = ComputeSha256Hex(zipData);
+
+        var testInfo = WhisperServerCatalog.Server with
+        {
+            Sha256 = expectedSha256,
+            DownloadUrl = "placeholder://replaced"
+        };
+
+        using var server = new FakeHttpServer((ctx, ct) => FakeHttpServer.ServeBytesAsync(ctx, zipData, ct));
+        testInfo = testInfo with { DownloadUrl = new Uri(server.BaseAddress, "server.zip").ToString() };
+
+        var reports = new List<DownloadProgress>();
+        var progress = new Progress<DownloadProgress>(reports.Add);
+
+        using var http = new HttpClient();
+        using var downloader = new WhisperServerDownloader(http, ownsClient: false);
+
+        await downloader.DownloadAsync(testInfo, _dir, progress);
+
+        Assert.NotEmpty(reports);
+        Assert.Equal(zipData.Length, reports[^1].BytesReceived);
+        Assert.Equal(zipData.Length, reports[^1].TotalBytes);
+        Assert.Equal(1.0, reports[^1].Fraction!.Value, precision: 5);
+    }
+
+    [Fact]
+    public async Task Download_ChecksumMismatch_Throws_AndDeletesZip()
+    {
+        byte[] exePayload = new byte[] { 1, 2, 3 };
+        byte[] zipData = CreateZipWithExe(exePayload);
+
+        // Use a wrong hash to force a mismatch
+        var testInfo = WhisperServerCatalog.Server with
+        {
+            Sha256 = new string('0', 64),
+            DownloadUrl = "placeholder://replaced"
+        };
+
+        using var server = new FakeHttpServer((ctx, ct) => FakeHttpServer.ServeBytesAsync(ctx, zipData, ct));
+        testInfo = testInfo with { DownloadUrl = new Uri(server.BaseAddress, "server.zip").ToString() };
+
+        using var http = new HttpClient();
+        using var downloader = new WhisperServerDownloader(http, ownsClient: false);
+
+        await Assert.ThrowsAsync<IOException>(
+            () => downloader.DownloadAsync(testInfo, _dir));
+
+        // No EXE should have been written
+        Assert.False(File.Exists(Path.Combine(_dir, "whisper-server.exe")));
+        // The temp ZIP should have been deleted
+        Assert.False(File.Exists(Path.Combine(_dir, "server-download.zip.tmp")));
+    }
+
+    [Fact]
+    public async Task Download_Cancelled_CleansUpTempFiles()
+    {
+        byte[] exePayload = new byte[1_000_000];
+        Random.Shared.NextBytes(exePayload);
+        byte[] zipData = CreateZipWithExe(exePayload);
+        string expectedSha256 = ComputeSha256Hex(zipData);
+
+        var testInfo = WhisperServerCatalog.Server with
+        {
+            Sha256 = expectedSha256,
+            DownloadUrl = "placeholder://replaced"
+        };
+
+        using var server = new FakeHttpServer(async (ctx, ct) =>
+        {
+            // Trickle slowly so the cancel lands mid-download
+            ctx.Response.ContentLength64 = zipData.Length;
+            foreach (var chunk in zipData.Chunk(10_000))
+            {
+                ct.ThrowIfCancellationRequested();
+                await ctx.Response.OutputStream.WriteAsync(chunk, ct);
+                await Task.Delay(20, ct);
+            }
+            ctx.Response.Close();
+        });
+        testInfo = testInfo with { DownloadUrl = new Uri(server.BaseAddress, "server.zip").ToString() };
+
+        using var cts = new CancellationTokenSource(150);
+        using var http = new HttpClient();
+        using var downloader = new WhisperServerDownloader(http, ownsClient: false);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => downloader.DownloadAsync(testInfo, _dir, cancellationToken: cts.Token));
+
+        // The temp ZIP is removed; nothing masquerades as a downloaded server
+        Assert.Empty(Directory.GetFiles(_dir));
+    }
+
+    [Fact]
+    public void Catalog_HashHex_IsLowerCase()
+    {
+        byte[] data = new byte[32];
+        Random.Shared.NextBytes(data);
+        string hash = WhisperServerCatalog.HashHex(data);
+        Assert.Equal(hash.ToLowerInvariant(), hash);
+    }
+
+    [Fact]
+    public void Catalog_ToxHex_MatchesManualSha256()
+    {
+        byte[] data = new byte[] { 0xDE, 0xAD, 0xBE, 0xEF };
+        string manual = ComputeSha256Hex(data);
+        string catalog = WhisperServerCatalog.HashHex(data);
+        Assert.Equal(manual, catalog);
+    }
+}
