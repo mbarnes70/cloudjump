@@ -1,4 +1,5 @@
 <Solution>
+  <Folder Name="/src/" />
   <Project Path="src/CloudJump.App/CloudJump.App.csproj" />
   <Project Path="src/CloudJump.Core/CloudJump.Core.csproj" />
   <Project Path="src/CloudJump.Protocol/CloudJump.Protocol.csproj" />
@@ -10,6 +11,7 @@
   <Project Path="src/CloudJump.Safety/CloudJump.Safety.csproj" />
   <Project Path="src/CloudJump.Mcp/CloudJump.Mcp.csproj" />
   <Project Path="src/CloudJump.Mcp.Server/CloudJump.Mcp.Server.csproj" />
+  <Project Path="src/CloudJump.Mcp.Session/CloudJump.Mcp.Session.csproj" />
   <Project Path="src/CloudJump.FixtureApp/CloudJump.FixtureApp.csproj" />
   <Project Path="tests/CloudJump.Core.Tests/CloudJump.Core.Tests.csproj" />
   <Project Path="tests/CloudJump.Protocol.Tests/CloudJump.Protocol.Tests.csproj" />
@@ -21,6 +23,7 @@
   <Project Path="tests/CloudJump.Safety.Tests/CloudJump.Safety.Tests.csproj" />
   <Project Path="tests/CloudJump.Mcp.Tests/CloudJump.Mcp.Tests.csproj" />
   <Project Path="tests/CloudJump.Mcp.Server.Tests/CloudJump.Mcp.Server.Tests.csproj" />
+  <Project Path="tests/CloudJump.Voice.Tests/CloudJump.Voice.Tests.csproj" />
   <Project Path="tools/CloudJump.Bench/CloudJump.Bench.csproj" />
   <Project Path="tools/CloudJump.LiveCheck/CloudJump.LiveCheck.csproj" />
   <Project Path="tools/CloudJump.VoiceE2E/CloudJump.VoiceE2E.csproj" />

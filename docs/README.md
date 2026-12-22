@@ -31,6 +31,34 @@ UI Automation steps  ── typed into real apps, with #N element references
 
 The brain control channel is a WebSocket on 127.0.0.1:8767 only.
 
+## MCP server
+
+The CloudJump MCP server allows external agents to control sessions through the
+same safety gate as the desktop app. Run the server with:
+
+```
+dotnet run --project src/CloudJump.Mcp.Server/CloudJump.Mcp.Server.csproj
+```
+
+The server exposes these tools:
+
+- `task.start` { taskText, mode ("dry-run"|"background") } — starts a new
+  session. **Drive mode is NOT supported in v1.0** (safety boundary) — only
+  dry-run and background modes are available.
+- `task.status` { sessionId } — returns session state, mode, current step/turn.
+- `task.stop` { sessionId } — triggers the kill-switch stop path.
+- `session.list` — lists all active sessions.
+
+All tools route through the same SafetyService composition as the desktop app,
+ensuring consistent safety enforcement.
+
+> **Execution limitation (honest note):** sessions started over MCP currently run
+> with a recording (dry-run) executor — the planner produces steps and they are
+> recorded to the replay log (`%LOCALAPPDATA%\CloudJump\McpReplays\<session>.jsonl`),
+> but no input is injected into other applications. The full safety composition
+> (SafetyService gate, kill-switch monitor, gated InputService) is wired, and real
+> execution over MCP (Background mode) is the next milestone (task P6-8).
+
 ## Safety model
 
 - **Kill switch** — press Escape twice to stop everything instantly.
