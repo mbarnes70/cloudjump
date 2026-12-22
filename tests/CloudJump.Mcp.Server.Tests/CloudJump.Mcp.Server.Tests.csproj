@@ -14,5 +14,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\CloudJump.Mcp.Server\CloudJump.Mcp.Server.csproj" />
     <ProjectReference Include="..\..\src\CloudJump.Mcp\CloudJump.Mcp.csproj" />
+    <ProjectReference Include="..\..\src\CloudJump.Mcp.Session\CloudJump.Mcp.Session.csproj" />
+    <ProjectReference Include="..\..\src\CloudJump.Uia\CloudJump.Uia.csproj" />
   </ItemGroup>
 </Project>

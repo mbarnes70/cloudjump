@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -12,6 +13,7 @@ using CloudJump.Brain;
 using CloudJump.Brain.Planner;
 using CloudJump.Core.Settings;
 using CloudJump.Safety;
+using CloudJump.Uia;
 
 namespace CloudJump.Mcp.Session;
 
@@ -27,6 +29,8 @@ public sealed class McpSessionManager : IDisposable
     private readonly IElementProvider? _elementProvider;
     private readonly IFrameProvider? _frameProvider;
     private readonly IInstantCommandMatcher? _instantMatcher;
+    private readonly IUIAutomationAdapter? _adapter;
+    private readonly IRawInputMonitor? _rawInputMonitor;
     private bool _disposed;
 
     /// <summary>
@@ -38,13 +42,17 @@ public sealed class McpSessionManager : IDisposable
     /// <param name="elementProvider">Optional element provider for real UIA execution. If null, dry-run is used.</param>
     /// <param name="frameProvider">Optional frame provider for capture. If null, empty provider is used.</param>
     /// <param name="instantMatcher">Optional instant command matcher for instant commands.</param>
+    /// <param name="adapter">Optional UI Automation adapter for real input execution. When provided with Background mode, enables real action injection through SafetyService.</param>
+    /// <param name="rawInputMonitor">Optional raw input monitor for kill-switch detection. If null, Win32RawInputMonitor is used (production).</param>
     public McpSessionManager(
         SafetyConfig safetyConfig,
         IPlannerClient plannerClient,
         PlannerConfig plannerConfig,
         IElementProvider? elementProvider = null,
         IFrameProvider? frameProvider = null,
-        IInstantCommandMatcher? instantMatcher = null)
+        IInstantCommandMatcher? instantMatcher = null,
+        IUIAutomationAdapter? adapter = null,
+        IRawInputMonitor? rawInputMonitor = null)
     {
         _safetyConfig = safetyConfig ?? throw new ArgumentNullException(nameof(safetyConfig));
         _plannerClient = plannerClient ?? throw new ArgumentNullException(nameof(plannerClient));
@@ -52,6 +60,8 @@ public sealed class McpSessionManager : IDisposable
         _elementProvider = elementProvider;
         _frameProvider = frameProvider;
         _instantMatcher = instantMatcher;
+        _adapter = adapter;
+        _rawInputMonitor = rawInputMonitor;
     }
 
     /// <summary>
@@ -83,7 +93,9 @@ public sealed class McpSessionManager : IDisposable
             _elementProvider,
             _frameProvider,
             _instantMatcher,
-            replayLogPath: null);
+            adapter: _adapter,
+            replayLogPath: null,
+            rawInputMonitor: _rawInputMonitor);
 
         _sessions[sessionId] = session;
 

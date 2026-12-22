@@ -52,13 +52,6 @@ The server exposes these tools:
 All tools route through the same SafetyService composition as the desktop app,
 ensuring consistent safety enforcement.
 
-> **Execution limitation (honest note):** sessions started over MCP currently run
-> with a recording (dry-run) executor — the planner produces steps and they are
-> recorded to the replay log (`%LOCALAPPDATA%\CloudJump\McpReplays\<session>.jsonl`),
-> but no input is injected into other applications. The full safety composition
-> (SafetyService gate, kill-switch monitor, gated InputService) is wired, and real
-> execution over MCP (Background mode) is the next milestone (task P6-8).
-
 ## Safety model
 
 - **Kill switch** — press Escape twice to stop everything instantly.

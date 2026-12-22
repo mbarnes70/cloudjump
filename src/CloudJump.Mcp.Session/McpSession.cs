@@ -39,7 +39,9 @@ public sealed class McpSession : IDisposable
         IElementProvider? elementProvider = null,
         IFrameProvider? frameProvider = null,
         IInstantCommandMatcher? instantMatcher = null,
-        string? replayLogPath = null)
+        IUIAutomationAdapter? adapter = null,
+        string? replayLogPath = null,
+        IRawInputMonitor? rawInputMonitor = null)
     {
         Id = id;
         TaskText = taskText;
@@ -56,7 +58,7 @@ public sealed class McpSession : IDisposable
             initialMode: mode,
             releaseHeldInput: () => input?.ForceReleaseAll(),
             syntheticInputTag: InputService.DefaultTag,
-            rawInputMonitor: new Win32RawInputMonitor());
+            rawInputMonitor: rawInputMonitor ?? new Win32RawInputMonitor());
 
         // Create InputService with SafetyService as the IActionGate
         input = new InputService(
@@ -68,9 +70,33 @@ public sealed class McpSession : IDisposable
         var capturePolicy = new ExcludeListCapturePolicy(Array.Empty<string>());
         _captureService = new CaptureService(capturePolicy);
 
-        // Create element and frame providers for dry-run
+        // Create element and frame providers
+        // For Background mode with adapter: use real executor and element provider
+        // For DryRun mode or no adapter: use empty providers and RecordingDryRunExecutor
+        IDryRunExecutor executor;
         elementProvider ??= new EmptyElementProvider();
         frameProvider ??= new EmptyFrameProvider();
+
+        if (mode == SessionMode.Background && adapter != null)
+        {
+            // Background mode with real adapter: create real element provider and executor
+            // Use GetForegroundWindow as the target for element resolution
+            var elementProviderForReal = new McpElementProvider(adapter, () => GetForegroundWindow());
+            
+            // Direct construction of InputPlanExecutor (public in CloudJump.Brain)
+            executor = new InputPlanExecutor(
+                adapter: adapter,
+                input: input,
+                rootWindowProvider: () => GetForegroundWindow());
+            
+            // Replace the empty provider with the real one for Background mode
+            elementProvider = elementProviderForReal;
+        }
+        else
+        {
+            // DryRun mode or not configured for real execution: use recording-only executor
+            executor = new RecordingDryRunExecutor();
+        }
 
         // Determine replay log path
         replayLogPath ??= Path.Combine(
@@ -89,12 +115,15 @@ public sealed class McpSession : IDisposable
             elementProvider,
             frameProvider,
             instantMatcher,
-            new RecordingDryRunExecutor(),
+            executor,
             replayLogPath);
 
         // Start execution
         _executionTask = ExecuteAsync(_cts.Token);
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
 
     /// <summary>
     /// Unique session identifier.

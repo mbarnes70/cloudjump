@@ -7,6 +7,7 @@ using CloudJump.Mcp.Server;
 using CloudJump.Mcp.Server.Tools;
 using CloudJump.Mcp.Session;
 using CloudJump.Safety;
+using CloudJump.Uia;
 
 namespace CloudJump.Mcp.Server;
 
@@ -17,6 +18,10 @@ namespace CloudJump.Mcp.Server;
 /// P6-4: Real CloudJump tools are now registered (task.start, task.status, task.stop, session.list)
 /// alongside the demo tools (echo, fail).
 ///
+/// P6-8: Background mode sessions can now execute real input actions through
+/// the gated InputService path. The RealUIAutomationAdapter is created via
+/// reflection (since it's internal to CloudJump.Uia).
+///
 /// stdout carries ONLY JSON-RPC protocol messages; all diagnostics go to
 /// stderr (Console.Error is redirected to a file by the host process if it
 /// wants to keep them).
@@ -26,6 +31,31 @@ public static class Program
     // Mirrors src/CloudJump.App/CloudJump.App.csproj <Version>0.1.0</Version>
     // until a shared version source is introduced.
     private const string ServerVersion = "0.1.0";
+
+    /// <summary>
+    /// Creates a RealUIAutomationAdapter via reflection (internal class).
+    /// Returns null if the adapter cannot be created (e.g., not on Windows).
+    /// </summary>
+    private static IUIAutomationAdapter? CreateRealUiAdapter()
+    {
+        try
+        {
+            // RealUIAutomationAdapter is internal, create via reflection
+            Type? type = typeof(UiaTreeExporter).Assembly
+                .GetType("CloudJump.Uia.RealUIAutomationAdapter", throwOnError: false);
+
+            if (type == null)
+                return null;
+
+            return Activator.CreateInstance(type, nonPublic: true) as IUIAutomationAdapter
+                ?? throw new InvalidOperationException("RealUIAutomationAdapter instantiation failed");
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[cloudjump-mcp] warning: Could not create RealUIAutomationAdapter: {ex.Message}");
+            return null;
+        }
+    }
 
     public static async Task<int> Main(string[] args)
     {
@@ -41,13 +71,18 @@ public static class Program
             var plannerConfig = PlannerConfig.CreateFake();
             var plannerClient = CreatePlannerClient(args);
 
+            // P6-8: Try to create the real UIA adapter for Background mode execution
+            // If unavailable (e.g., not on Windows), sessions fall back to dry-run mode
+            var uiAdapter = CreateRealUiAdapter();
+
             var sessionManager = new McpSessionManager(
                 safetyConfig,
                 plannerClient,
                 plannerConfig,
                 elementProvider: null, // Uses EmptyElementProvider for dry-run
                 frameProvider: null,   // Uses EmptyFrameProvider for dry-run
-                instantMatcher: null);
+                instantMatcher: null,
+                adapter: uiAdapter);    // Enables real execution in Background mode
 
             // Register real CloudJump tools
             registry.Register(new TaskStartTool(sessionManager));
