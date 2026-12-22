@@ -26,4 +26,8 @@ Desktop.ini
 logs/
 *.log
 .env
-appsettings.Local.jsonbuild/
+appsettings.Local.json
+build/
+
+# Update signing keys (NEVER commit)
+packaging/updater-key/
