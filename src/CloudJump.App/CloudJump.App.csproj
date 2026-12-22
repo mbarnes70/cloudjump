@@ -32,6 +32,8 @@
          In .NET (Core) this lives in System.Drawing.Common (forwarded from the
          in-box System.Drawing facade); without the reference the type is missing. -->
     <PackageReference Include="System.Drawing.Common" Version="9.0.0" />
+    <!-- Ed25519 signature verification for update manifests (V1-1) -->
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
   </ItemGroup>
   <ItemGroup>
     <!-- Phase 1 dry-run console wiring (task P1-5):
