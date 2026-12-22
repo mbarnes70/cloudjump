@@ -18,6 +18,7 @@
     <ProjectReference Include="..\..\src\CloudJump.App\CloudJump.App.csproj" />
     <ProjectReference Include="..\..\src\CloudJump.Capture\CloudJump.Capture.csproj" />
     <ProjectReference Include="..\..\src\CloudJump.Brain\CloudJump.Brain.csproj" />
+    <ProjectReference Include="..\..\tests\CloudJump.Voice.Tests\CloudJump.Voice.Tests.csproj" />
   </ItemGroup>
 
 </Project>

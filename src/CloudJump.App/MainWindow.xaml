@@ -174,6 +174,8 @@
                                     ToolTipService.ToolTip="Compose the voice pipeline (PTT to mic to local STT to decider). Transcribed speech fills the task box." />
                             <Button x:Name="DownloadServerButton" Content="Download Voice Server" Click="OnDownloadServerClicked"
                                     ToolTipService.ToolTip="Download the local whisper.cpp server (whisper-server.exe) from official releases. SHA-256 verified. Required for voice." />
+                            <Button x:Name="DownloadModelButton" Content="Download Voice Model" Click="OnDownloadModelClicked"
+                                    ToolTipService.ToolTip="Download the Whisper model (ggml-small.bin) from official releases. SHA-256 verified. Required for voice." />
                             <TextBlock x:Name="VoiceStatusLabel" Text="voice: off" Foreground="#FF888888"
                                        VerticalAlignment="Center" FontSize="12" />
                         </StackPanel>

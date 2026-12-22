@@ -108,7 +108,7 @@ public sealed class VoiceComposition : IAsyncDisposable
         {
             return Fail(
                 keyboardSource,
-                $"Whisper model not found: {ExpectedModelPath(settings)}. Download the selected model before enabling voice.");
+                $"Whisper model not found: {ExpectedModelPath(settings)}. Use the 'Download Voice Model' button in Settings → Voice to install the selected model before enabling voice.");
         }
 
         var config = new VoiceConfig

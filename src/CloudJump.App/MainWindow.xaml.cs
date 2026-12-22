@@ -670,6 +670,87 @@ namespace CloudJump.App
             }
         }
 
+        private async void OnDownloadModelClicked(object sender, RoutedEventArgs e)
+        {
+            if (DownloadModelButton.IsEnabled == false) return;
+
+            // Disable the button during download
+            DownloadModelButton.IsEnabled = false;
+            VoiceStatusLabel.Text = "downloading model…";
+
+            try
+            {
+                // Determine the selected model from the combo box
+                string modelKey = "small"; // default
+                if (WhisperModelCombo.SelectedItem is ComboBoxItem item && item.Tag is string tag)
+                {
+                    modelKey = tag.ToLowerInvariant(); // "small" or "turbo"
+                }
+
+                // Get the model info from the catalog
+                var modelInfo = WhisperModelCatalog.Get(modelKey);
+
+                // Determine the destination directory (match VoiceComposition.ExpectedModelPath)
+                string destDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "CloudJump", "models");
+                Directory.CreateDirectory(destDir);
+
+                // Create the downloader
+                using var downloader = new ModelDownloader();
+
+                // Check if already present and valid
+                if (ModelDownloader.IsModelPresentAndValid(modelInfo, destDir))
+                {
+                    string existingPath = Path.Combine(destDir, modelInfo.FileName);
+                    VoiceStatusLabel.Text = "model: installed";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
+                    SetStatus($"Whisper model ({modelInfo.DisplayName}) already present and verified.");
+                    return;
+                }
+
+                // Download with progress
+                var progress = new Progress<DownloadProgress>(p =>
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (p.TotalBytes.HasValue)
+                        {
+                            int pct = (int)(p.Fraction!.Value * 100);
+                            VoiceStatusLabel.Text = $"downloading model… {pct}%";
+                        }
+                        else
+                        {
+                            VoiceStatusLabel.Text = "downloading model…";
+                        }
+                    });
+                });
+
+                string path = await downloader.DownloadAsync(modelInfo, destDir, progress);
+
+                // Update the UI
+                VoiceStatusLabel.Text = "model: installed";
+                VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
+                SetStatus($"Whisper model ({modelInfo.DisplayName}) downloaded to {path}. Now click 'Enable Voice' to start.");
+            }
+            catch (OperationCanceledException)
+            {
+                VoiceStatusLabel.Text = "download cancelled";
+                VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Orange);
+                SetStatus("Whisper model download cancelled.");
+            }
+            catch (Exception ex)
+            {
+                VoiceStatusLabel.Text = "download failed";
+                VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.OrangeRed);
+                SetStatus($"Whisper model download failed: {Scrub(ex.Message)}");
+            }
+            finally
+            {
+                DownloadModelButton.IsEnabled = true;
+            }
+        }
+
         private void OnVoiceTranscriptReady(string transcript)
         {
             // Speech is intentional input: put it in the task box for review,

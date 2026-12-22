@@ -40,8 +40,9 @@ CloudJump includes push-to-talk voice input via local whisper.cpp.
 
 1. In Settings → Voice, click **Download Voice Server**
 2. The app downloads the official whisper.cpp release, verifies SHA-256, and extracts to `%LOCALAPPDATA%\CloudJump\whisper\`
-3. The whisper model (`ggml-small.bin`, 487 MB) must be present in `%LOCALAPPDATA%\CloudJump\models\` — there is **no in-app model download yet** (tracked as task P6-9), so copy the file there manually. Voice fails closed with a clear reason when the model is missing.
-4. Click **Enable Voice** (or press `Ctrl+Space` to push-to-talk)
+3. Click **Download Voice Model**
+4. The app downloads the selected Whisper model (default: `ggml-small.bin`, ~487 MB) from the pinned Hugging Face source, verifies SHA-256, and places it at `%LOCALAPPDATA%\CloudJump\models\ggml-small.bin`. Progress is shown in the Voice status label. On failure, a clear error message appears with the reason (network, checksum mismatch, etc.).
+5. After the model downloads (status shows "model: installed"), click **Enable Voice** (or press `Ctrl+Space` to push-to-talk)
 
 ## First Command — Background Mode Example
 
