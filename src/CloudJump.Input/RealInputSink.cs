@@ -23,6 +23,19 @@ public sealed class RealInputSink : IInputSink
     private const int PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
     private const int TokenIntegrityLevel = 25;
 
+    // MOUSEEVENTF_* constants for coordinate input (SendInput mouse records)
+    private const uint MOUSEEVENTF_MOVE = 0x0001;
+    private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    private const uint MOUSEEVENTF_LEFTUP = 0x0004;
+    private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+    private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+    private const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
+    private const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
+    private const uint MOUSEEVENTF_WHEEL = 0x0800;
+    private const uint MOUSEEVENTF_HWHEEL = 0x1000;
+    private const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+    private const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
+
     /// <summary>All eight modifier keys the drive-mode guard refuses on.</summary>
     private static readonly uint[] GuardedModifiers =
     {
@@ -162,6 +175,87 @@ public sealed class RealInputSink : IInputSink
         uint sent = SendInput((uint)inputs.Length, inputs, cbSize);
         return new SendInputsResult((int)sent, inputs.Length);
     }
+
+    /// <summary>
+    /// Normalizes absolute coordinates to the 0..65535 range required by
+    /// SendInput with MOUSEEVENTF_ABSOLUTE. The system expects coordinates
+    /// where (0,0) is top-left and (65535,65535) is bottom-right of the
+    /// primary monitor (or virtual screen depending on DPI awareness).
+    /// </summary>
+    /// <param name="x">Screen X coordinate in pixels.</param>
+    /// <param name="y">Screen Y coordinate in pixels.</param>
+    /// <returns>Normalized (X, Y) tuple in 0..65535 range.</returns>
+    private static (int X, int Y) NormalizeAbsolute(int x, int y)
+    {
+        // Get system metrics for virtual screen bounds
+        int vScreenWidth = GetSystemMetrics(78); // SM_CXVIRTUALSCREEN
+        int vScreenHeight = GetSystemMetrics(79); // SM_CYVIRTUALSCREEN
+        int vScreenLeft = GetSystemMetrics(76);   // SM_XVIRTUALSCREEN
+        int vScreenTop = GetSystemMetrics(77);    // SM_YVIRTUALSCREEN
+
+        // Map to 0..65535 range
+        // Formula: (coord - origin) * 65535 / extent
+        int normX = vScreenWidth > 0
+            ? (int)(((long)(x - vScreenLeft) * 65535) / vScreenWidth)
+            : 0;
+        int normY = vScreenHeight > 0
+            ? (int)(((long)(y - vScreenTop) * 65535) / vScreenHeight)
+            : 0;
+
+        // Clamp to valid range
+        normX = Math.Clamp(normX, 0, 65535);
+        normY = Math.Clamp(normY, 0, 65535);
+
+        return (normX, normY);
+    }
+
+    /// <summary>
+    /// Sends coordinate-based input records (mouse move, button, wheel) via SendInput.
+    /// Each record carries absolute screen coordinates that are normalized internally
+    /// to the 0..65535 range required by MOUSEEVENTF_ABSOLUTE.
+    /// </summary>
+    /// <param name="records">Coordinate input records to send.</param>
+    /// <param name="dwExtraInfo">Tag injected via dwExtraInfo on every record.</param>
+    /// <returns>Result with sent count and total count.</returns>
+    public SendInputsResult SendInputs(IReadOnlyList<CoordinateInputRecord> records, uint dwExtraInfo)
+    {
+        if (records.Count == 0)
+            return new SendInputsResult(0, 0);
+
+        IntPtr tag = new IntPtr(unchecked((int)dwExtraInfo));
+
+        INPUT[] inputs = new INPUT[records.Count];
+        for (int i = 0; i < records.Count; i++)
+        {
+            CoordinateInputRecord r = records[i];
+            (int normX, int normY) = NormalizeAbsolute(r.X, r.Y);
+
+            INPUT input = new INPUT
+            {
+                type = INPUT_MOUSE,
+                u = new InputUnion
+                {
+                    mi = new MouseInput
+                    {
+                        dx = normX,
+                        dy = normY,
+                        mouseData = r.Data,
+                        dwFlags = r.Flags,
+                        time = r.Time,
+                        dwExtraInfo = tag,
+                    }
+                }
+            };
+            inputs[i] = input;
+        }
+
+        int cbSize = Marshal.SizeOf<INPUT>();
+        uint sent = SendInput((uint)inputs.Length, inputs, cbSize);
+        return new SendInputsResult((int)sent, inputs.Length);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
 
     public bool AreGuardedModifiersDown()
     {

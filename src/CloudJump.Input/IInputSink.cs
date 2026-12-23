@@ -70,6 +70,14 @@ public interface IInputSink
     SendInputsResult SendInputs(IReadOnlyList<SyntheticInputRecord> records, uint dwExtraInfo);
 
     /// <summary>
+    /// Send a batch of coordinate-based records (mouse move, button, wheel)
+    /// via SendInput with MOUSEEVENTF_ABSOLUTE. Every record's dwExtraInfo
+    /// must be set to <paramref name="dwExtraInfo"/> so our events are
+    /// distinguishable from the user's.
+    /// </summary>
+    SendInputsResult SendInputs(IReadOnlyList<CoordinateInputRecord> records, uint dwExtraInfo);
+
+    /// <summary>
     /// True when any of Shift/Ctrl/Alt/Win is currently held by the user
     /// (GetAsyncKeyState on all eight keys). Drive actions must refuse to
     /// start when this is true.

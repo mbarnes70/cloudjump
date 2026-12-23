@@ -18,7 +18,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\CloudJump.Core\CloudJump.Core.csproj" />
     <ProjectReference Include="..\..\src\CloudJump.Input\CloudJump.Input.csproj" />
+    <ProjectReference Include="..\..\src\CloudJump.Safety\CloudJump.Safety.csproj" />
     <ProjectReference Include="..\..\src\CloudJump.Uia\CloudJump.Uia.csproj" />
   </ItemGroup>
 </Project>

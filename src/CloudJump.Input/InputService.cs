@@ -36,8 +36,19 @@ public sealed class InputService
     private readonly uint _tag;
     private readonly int _charPaceMs;
     private readonly Func<int, Task> _pacer;
+    private bool _coordinateInputEnabled;
 
     public InputLedger Ledger { get; }
+
+    /// <summary>
+    /// Gets or sets whether coordinate-based input (scroll/drag via SendInput) is enabled.
+    /// Default false — kill-switch for the coordinate input path.
+    /// </summary>
+    public bool CoordinateInputEnabled
+    {
+        get => _coordinateInputEnabled;
+        set => _coordinateInputEnabled = value;
+    }
 
     /// <param name="pacer">Awaited between paced waits; tests inject a no-op. Receives the requested ms.</param>
     public InputService(IUIAPatternDriver driver, IInputSink sink, IActionGate gate,
@@ -50,6 +61,7 @@ public sealed class InputService
         _tag = tag ?? DefaultTag;
         _pacer = pacer ?? DefaultPacerAsync;
         Ledger = new InputLedger();
+        _coordinateInputEnabled = false; // Default false per kill-switch requirement
     }
 
     private static async Task DefaultPacerAsync(int milliseconds) =>
@@ -516,5 +528,131 @@ public sealed class InputService
         }
         if (driveBatch.Count > 0)
             _sink.SendInputs(driveBatch, _tag);
+    }
+
+    // ===== Coordinate input gated entry (P1-P4, P7, P8, P10) =====
+
+    /// <summary>
+    /// Executes a batch of coordinate-based input records through the full
+    /// safety gate: validate → SafetyService.Decide → elevation re-check →
+    /// window ownership re-check → IsStopped veto → ledger hold/release →
+    /// sink call. ForceReleaseAll is guaranteed in try/finally.
+    /// </summary>
+    /// <param name="records">Coordinate input records to send.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>InputResult indicating success or failure reason.</returns>
+    public async Task<InputResult> ExecuteCoordinateInputAsync(
+        IReadOnlyList<CoordinateInputRecord> records,
+        CancellationToken ct = default)
+    {
+        // 1. Validate records
+        if (records is null || records.Count == 0)
+            return InputResult.Fail(InputFailReason.InvalidArgument, "records is null or empty");
+
+        // Validate each record has required fields
+        for (int i = 0; i < records.Count; i++)
+        {
+            var r = records[i];
+            if (r.X < 0 || r.X > 65535 || r.Y < 0 || r.Y > 65535)
+                return InputResult.Fail(InputFailReason.InvalidArgument,
+                    $"record {i}: coordinates out of range 0..65535 (X={r.X}, Y={r.Y})");
+        }
+
+        // 2. Kill-switch: CoordinateInputEnabled must be true
+        if (!_coordinateInputEnabled)
+            return InputResult.Fail(InputFailReason.InvalidArgument,
+                "CoordinateInputEnabled is false; coordinate input is disabled");
+
+        // 3. Safety gate: construct a pseudo-request for Decide
+        // We create a minimal InputRequest for the safety decision.
+        var safetyRequest = new InputRequest
+        {
+            Kind = InputActionKind.Invoke, // generic kind for coordinate input
+            Mode = InputMode.Drive,
+            TargetWindow = _sink.GetForegroundWindow(),
+        };
+        GateDecision decision = _gate.Decide(safetyRequest);
+        if (!decision.Allowed)
+            return InputResult.Fail(InputFailReason.Vetoed,
+                decision.Reason ?? "safety gate vetoed coordinate input");
+
+        // 4. Elevation re-check (same as DrivePrechecks)
+        IntPtr fgWindow = _sink.GetForegroundWindow();
+        if (fgWindow != IntPtr.Zero && _sink.IsElevatedWindow(fgWindow))
+            return InputResult.Fail(InputFailReason.ElevatedTarget,
+                "target window is elevated (UIPI blocks cross-integrity posts and hooks)");
+
+        // 5. Window ownership re-check using first record's coordinates
+        var firstRecord = records[0];
+        if (fgWindow != IntPtr.Zero && !_sink.VerifyWindowOwnership(fgWindow, firstRecord.X, firstRecord.Y))
+            return InputResult.Fail(InputFailReason.ForegroundMismatch,
+                "foreground window does not own the target coordinates");
+
+        // 6. Ledger hold/release: we hold no keys for coordinate input,
+        // but we wrap in try/finally to guarantee ForceReleaseAll
+        // (IsStopped is already checked via SafetyService.Decide in the safety gate above)
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+
+            // 8. Sink call with our tag
+            SendInputsResult sent = _sink.SendInputs(records, _tag);
+            if (!sent.AllSent)
+                return InputResult.Fail(InputFailReason.SendInputTruncated,
+                    $"SendInput accepted {sent.Sent}/{sent.Requested} coordinate records");
+
+            return InputResult.Ok(InputPathUsed.SendInput, "coordinate input executed");
+        }
+        finally
+        {
+            // Guaranteed cleanup on any exception or cancellation
+            ForceReleaseAll();
+        }
+    }
+
+    /// <summary>
+    /// Convenience builder for coordinate-based scroll. Constructs a wheel
+    /// record at the specified screen coordinates and calls the gated entry.
+    /// </summary>
+    /// <param name="x">Screen X coordinate.</param>
+    /// <param name="y">Screen Y coordinate.</param>
+    /// <param name="delta">Wheel delta (positive = forward/away, negative = backward/toward).</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>InputResult from the gated entry.</returns>
+    public async Task<InputResult> ExecuteCoordinateScrollAsync(
+        int x, int y, int delta,
+        CancellationToken ct = default)
+    {
+        var records = new List<CoordinateInputRecord>
+        {
+            CoordinateInputRecord.Move(x, y, _tag),
+            CoordinateInputRecord.Wheel(x, y, delta, _tag),
+        };
+        return await ExecuteCoordinateInputAsync(records, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Convenience builder for coordinate-based drag. Constructs a move,
+    /// left-down, move (optional intermediate points), left-up sequence
+    /// and calls the gated entry.
+    /// </summary>
+    /// <param name="startX">Drag start X coordinate.</param>
+    /// <param name="startY">Drag start Y coordinate.</param>
+    /// <param name="endX">Drag end X coordinate.</param>
+    /// <param name="endY">Drag end Y coordinate.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>InputResult from the gated entry.</returns>
+    public async Task<InputResult> ExecuteDragAsync(
+        int startX, int startY, int endX, int endY,
+        CancellationToken ct = default)
+    {
+        var records = new List<CoordinateInputRecord>
+        {
+            CoordinateInputRecord.Move(startX, startY, _tag),
+            CoordinateInputRecord.LeftDown(startX, startY, _tag),
+            CoordinateInputRecord.Move(endX, endY, _tag),
+            CoordinateInputRecord.LeftUp(endX, endY, _tag),
+        };
+        return await ExecuteCoordinateInputAsync(records, ct).ConfigureAwait(false);
     }
 }

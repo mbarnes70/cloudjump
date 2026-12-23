@@ -16,12 +16,26 @@ public sealed class FakeInputSink : IInputSink
         public bool WasEmpty => Records.Count == 0;
     }
 
+    /// <summary>One recorded coordinate SendInputs call: the records plus the tag.</summary>
+    public sealed record CoordinateSendInputsCall(IReadOnlyList<CoordinateInputRecord> Records, uint DExtraInfo)
+    {
+        public int TotalRecords => Records.Count;
+
+        /// <summary>True when this call carried no records.</summary>
+        public bool WasEmpty => Records.Count == 0;
+    }
+
     public List<SendInputsCall> SendInputsCalls { get; } = new();
+    public List<CoordinateSendInputsCall> CoordinateSendInputsCalls { get; } = new();
     public List<(IntPtr Hwnd, uint Vk, bool KeyUp)> PostedKeys { get; } = new();
 
     /// <summary>Every record ever sent (flattened), for tag assertions.</summary>
     public IReadOnlyList<SyntheticInputRecord> AllSentRecords =>
         SendInputsCalls.SelectMany(c => c.Records).ToList();
+
+    /// <summary>Every coordinate record ever sent (flattened), for tag assertions.</summary>
+    public IReadOnlyList<CoordinateInputRecord> AllSentCoordinateRecords =>
+        CoordinateSendInputsCalls.SelectMany(c => c.Records).ToList();
 
     // ===== Test knobs =====
 
@@ -44,6 +58,15 @@ public sealed class FakeInputSink : IInputSink
     {
         LastSentDExtraInfo = dwExtraInfo;
         SendInputsCalls.Add(new SendInputsCall(records.ToList(), dwExtraInfo));
+        return SendInputSucceeds
+            ? new SendInputsResult(records.Count, records.Count)
+            : SendInputsResult.Truncated(records.Count);
+    }
+
+    public SendInputsResult SendInputs(IReadOnlyList<CoordinateInputRecord> records, uint dwExtraInfo)
+    {
+        LastSentDExtraInfo = dwExtraInfo;
+        CoordinateSendInputsCalls.Add(new CoordinateSendInputsCall(records.ToList(), dwExtraInfo));
         return SendInputSucceeds
             ? new SendInputsResult(records.Count, records.Count)
             : SendInputsResult.Truncated(records.Count);

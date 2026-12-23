@@ -63,6 +63,9 @@ public sealed class SafetyComposition : IDisposable
     {
         ArgumentNullException.ThrowIfNull(safetyConfig);
 
+        // Create InputService with coordinate input setting from AppSettings (default false)
+        // Note: AppSettings is not passed here; CoordinateInputEnabled defaults to false in InputService.
+        // Caller can set Input.CoordinateInputEnabled after creation if needed.
         InputService? input = null;
 
         // SafetyService first: releaseHeldInput resolves `input` lazily — the
@@ -88,6 +91,38 @@ public sealed class SafetyComposition : IDisposable
         // Policy: caller-supplied (live, e.g. MainWindow's MutableExcludeListCapturePolicy
         // fed by CaptureExclusionStore) or an empty user list — the hard-refusal
         // floor applies in both cases.
+        var policy = capturePolicy ?? new ExcludeListCapturePolicy(Array.Empty<string>());
+        var capture = new CaptureService(policy);
+
+        return new SafetyComposition(safety, input, capture);
+    }
+
+    /// <summary>
+    /// Creates a SafetyComposition with explicit AppSettings, wiring the
+    /// CoordinateInputEnabled kill-switch to InputService.
+    /// </summary>
+    public static SafetyComposition Create(AppSettings settings, SafetyConfig safetyConfig, SessionMode initialMode, ICapturePolicy? capturePolicy = null)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(safetyConfig);
+
+        InputService? input = null;
+
+        var safety = new SafetyService(
+            config: safetyConfig,
+            initialMode: initialMode,
+            releaseHeldInput: () => input?.ForceReleaseAll(),
+            syntheticInputTag: InputService.DefaultTag,
+            rawInputMonitor: new Win32RawInputMonitor());
+
+        input = new InputService(
+            driver: new RealUIAPatternDriver(),
+            sink: new RealInputSink(),
+            gate: safety);
+
+        // Wire the coordinate input kill-switch from settings
+        input.CoordinateInputEnabled = settings.General.CoordinateInputEnabled;
+
         var policy = capturePolicy ?? new ExcludeListCapturePolicy(Array.Empty<string>());
         var capture = new CaptureService(policy);
 

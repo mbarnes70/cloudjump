@@ -14,9 +14,16 @@ public sealed class GeneralSettings
     /// </summary>
     public string LogLevel { get; set; } = "Information";
 
+    /// <summary>
+    /// Whether coordinate-based input (scroll/drag via SendInput) is enabled.
+    /// Default false — kill-switch for the coordinate input path.
+    /// </summary>
+    public bool CoordinateInputEnabled { get; set; }
+
     public GeneralSettings Clone() => new()
     {
         StartWithWindows = StartWithWindows,
         LogLevel = LogLevel,
+        CoordinateInputEnabled = CoordinateInputEnabled,
     };
 }
