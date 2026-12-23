@@ -128,3 +128,42 @@ frozen diff; Input.Tests 47/47, Brain.Tests 195/195, FULL SUITE 946/946 green
 accepted: RealUIAPatternDriver amount-mapping tests skipped because the fake
 already maps internally and extraction from src/ was out of scope for a
 tests-only task (correct call; optional future test work).
+## D-11 (2026-12-23 05:35) — A+B QA fix batch verified + committed `b7a2a9a`
+`t_8bd00d0e` (F1) verified per protocol: diff-reviewed all 4 fixes in
+ActionDispatchExecutor.cs — Guide scroll/open rejected BEFORE any confirmation
+(frozen invariant restored; dead confirm branches removed); injectable
+processLauncher seam (ctor param, defaults Process.Start); amount cap 1-20
+matching InputPlanExecutor with recorded PlanExecutionException for non-integer;
+real turnNumber passed to inner press. Actions.Tests 36/36 green re-run (Release);
+zero frozen-project diff; RecordingLauncher stub confirmed in every open test —
+no real process/browser launches remain in the suite (QA finding F5-a closed).
+
+## D-12 (2026-12-23 05:40) — D2 revision: design APPROVED, commit HELD for citation fixes; D-phase2a GO
+`t_53d8a086` (F3) resolved both D-09 blockers soundly: Option A additive-only
+coordinate-scoped unfreeze of CloudJump.Input + gated InputService.
+ExecuteCoordinateInputAsync entry (Validate -> Decide -> elevation/ownership ->
+IsStopped -> ledger -> sink, ForceReleaseAll try/finally); executor no longer
+touches the sink directly. BUT the revision carries a FALSE claim (line ~505:
+"QA fact-check confirmed all line ranges verified accurate" — fact-check t_6fe558c2
+completed AFTER the revision and contradicts it: 6/12 §8 rows mismatched,
+PatternKind "no Scroll yet" false, §5.3 sketch calls IUIAutomationAdapter.Supports
+which does not exist — contract is on IUIAPatternDriver @48/Scroll @69; InputResult
+naming wrong — Ok/Fail + InputFailReason, no SendInputFailed/Failure). Decision:
+design approved, doc NOT committed until corrected; F3 citation-fix task
+`t_aa48f72c` filed with F4's verified anchors + code-wins verification rule.
+D-phase2 (implementation) UNBLOCKED as design-gate: `t_aa528392` (F2) filed —
+P1-P4+P7+P8+P10 with the granted additive-only Input unfreeze (D-03 line-review
+protocol), kill-switch default FALSE, Actions/FixtureApp wiring deferred to
+D-phase2b. Worker must verify every proposal citation against code (known-bad
+§8); code wins over proposal.
+
+## D-13 (2026-12-23 05:45) — open-target proposal committed as review artifact; C-path QA filed
+`t_7130d3a2` (F3) verified: 5-section spec met, threat model + gating audit
+anchored to 59d9d7e, Tier 2 (A+B+D+E) recommendation + task-ready change list,
+explicit no-code-until-user-tier statement. Committed `f4b1606` (docs-only review
+artifact; tier choice remains USER decision per D-10). Note carried to user-review
+list: Guide-path details superseded by b7a2a9a (open rejected in Guide
+pre-confirmation); the Background/Drive no-confirmation gap stands. Roster:
+F1 -> independent read-only QA of C ScrollPattern path (`t_6d767ae7`, mirrors
+A+B QA which caught real bugs); F4 idle this beat (cap respected; just finished
+the 2-run fact-check).
