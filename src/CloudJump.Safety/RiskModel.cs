@@ -1,3 +1,5 @@
+using CloudJump.Core.Settings;
+
 namespace CloudJump.Safety;
 
 /// <summary>
@@ -32,6 +34,14 @@ public enum RiskCategory
 
     /// <summary>Credentials (password / OTP / token) would be entered.</summary>
     Credentials,
+
+    /// <summary>
+    /// An <c>open</c> action targets something dangerous: <c>mailto:</c> (exfil),
+    /// an executable/shortcut/script extension, a UNC path (credential harvest),
+    /// or a non-allowlisted URI scheme. Confirmation is required in every mode
+    /// (QA finding F3, Tier 2 — docs/PROPOSAL-open-target-validation.md §4).
+    /// </summary>
+    OpenDangerous,
 }
 
 /// <summary>
@@ -76,3 +86,28 @@ public interface IRiskAdvisor
     /// </summary>
     Task<RiskAssessment?> AdviseAsync(ActionIntent intent, CancellationToken ct = default);
 }
+
+/// <summary>
+/// Structured audit record for one <c>open</c> execution (Tier 2, option E —
+/// docs/PROPOSAL-open-target-validation.md §3). Emitted by
+/// <c>ActionDispatchExecutor</c> via <see cref="SafetyConfig.OpenAuditSink"/>
+/// immediately before the process is launched (or before a veto/reject), so a
+/// log always exists even for launches that were never actually performed.
+/// Pure data: no behavior, no logging dependency — the consumer (UI/telemetry)
+/// decides what to do with it.
+/// </summary>
+/// <param name="Target">The open target string (trimmed, as validated).</param>
+/// <param name="Category">The risk class detected for this target.</param>
+/// <param name="NeedsConfirmation">Whether the merged assessment required a confirmation.</param>
+/// <param name="Mode">The session mode at launch time.</param>
+/// <param name="Allowed">Whether the action was allowed to proceed (true) or rejected (false).</param>
+/// <param name="Timestamp">When the audit record was emitted.</param>
+/// <param name="SessionId">Optional session id for correlation; null when unset.</param>
+public sealed record OpenAuditRecord(
+    string Target,
+    RiskCategory Category,
+    bool NeedsConfirmation,
+    SessionMode Mode,
+    bool Allowed,
+    DateTimeOffset Timestamp,
+    string? SessionId = null);

@@ -21,6 +21,7 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
     private readonly Func<IntPtr>? _rootWindowProvider;
     private readonly IUIAutomationAdapter _adapter;
     private readonly Func<ProcessStartInfo, Process?>? _processLauncher;
+    private readonly Func<string?>? _sessionIdProvider;
 
     private readonly List<DryRunAction> _actions = [];
 
@@ -29,13 +30,15 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
         SafetyService safety,
         IUIAutomationAdapter adapter,
         Func<IntPtr>? rootWindowProvider = null,
-        Func<ProcessStartInfo, Process?>? processLauncher = null)
+        Func<ProcessStartInfo, Process?>? processLauncher = null,
+        Func<string?>? sessionIdProvider = null)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _safety = safety ?? throw new ArgumentNullException(nameof(safety));
         _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
         _rootWindowProvider = rootWindowProvider;
         _processLauncher = processLauncher ?? Process.Start;
+        _sessionIdProvider = sessionIdProvider;
     }
 
     public async Task<DryRunAction> ExecuteAsync(
@@ -174,33 +177,58 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
     private async Task ExecuteOpenAsync(JsonObject args, CancellationToken ct)
     {
         // Parse arguments: target (app|folder|url|mailto)
-        string target = args["target"]?.ToString() ?? "";
+        string target = args["target"]?.ToString()?.Trim() ?? "";
 
         if (string.IsNullOrWhiteSpace(target))
             throw new PlanExecutionException("open target is required but missing or empty");
 
-        // Check safety gate with ActionIntent for open
+        var config = _safety.Config;
+
+        // Tier 2 (D): input sanitization — reject control characters, embedded
+        // quotes, backticks and shell metacharacters before any other
+        // processing. ShellExecute parses the FileName string, so a malformed
+        // target is rejected outright (never confirmed, never launched).
+        if (config.RejectMalformedOpenTargets)
+        {
+            IReadOnlyList<char> offenders = RiskClassifier.GetMalformedOpenTargetChars(target);
+            if (offenders.Count > 0)
+            {
+                string list = string.Join(", ", offenders.Select(c => c < ' ' ? $"U+{(int)c:X2}" : c.ToString()));
+                EmitOpenAudit(target, RiskCategory.None, needsConfirmation: false, _safety.Mode, allowed: false);
+                throw new PlanExecutionException($"open target rejected (disallowed characters: {list})");
+            }
+        }
+
+        // Check safety gate with ActionIntent for open. Since V1.1 Tier 2,
+        // RiskClassifier.Classify also runs dangerous-target detection
+        // (mailto:/UNC/exe-extensions/non-allowlisted scheme → OpenDangerous),
+        // so the assessment below already carries the forced-confirmation flag.
         var intent = new ActionIntent("open", Target: target, Detail: "launch application/folder/url");
         var assessment = await _safety.AssessAsync(intent, ct);
 
         var mode = _safety.Mode;
         if (mode == SessionMode.DryRun)
         {
-            // Dry-run: record only, don't execute
+            // Dry-run: record only, don't execute.
+            EmitOpenAudit(target, assessment.Category, assessment.NeedsConfirmation, mode, allowed: true);
             return;
         }
 
-        // FIX 1: Guide mode - reject BEFORE any confirmation prompt
-        // Guide mode never acts (frozen safety invariant). Open was the ONLY place in the system
-        // that executed in Guide mode (Process.Start), violating the invariant.
+        // Guide mode is read-only (frozen invariant; D-16 Option A rejection copy):
+        // it never acts. Open was the ONLY place in the system that executed in
+        // Guide mode (Process.Start), violating the invariant.
         if (mode == SessionMode.Guide)
         {
-            throw new PlanExecutionException("open not available in guide mode — guide mode never acts (use Background or Drive)");
+            EmitOpenAudit(target, assessment.Category, assessment.NeedsConfirmation, mode, allowed: false);
+            throw new PlanExecutionException("Guide mode is read-only — switch to Drive to let me act");
         }
 
         // Synchronous safety gate veto for stopped session (critical for all modes)
         if (_safety.IsStopped)
+        {
+            EmitOpenAudit(target, assessment.Category, assessment.NeedsConfirmation, mode, allowed: false);
             throw new PlanExecutionException($"safety gate vetoed open: session stopped ({_safety.CurrentStopReason})");
+        }
 
         // For Background/Drive modes, also run the full sync gate check
         if (mode == SessionMode.Background || mode == SessionMode.Drive)
@@ -215,12 +243,67 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
             };
             var gateDecision = _safety.Decide(gateRequest);
             if (!gateDecision.Allowed)
+            {
+                EmitOpenAudit(target, assessment.Category, assessment.NeedsConfirmation, mode, allowed: false);
                 throw new PlanExecutionException($"safety gate vetoed open: {gateDecision.Reason ?? "no reason given"}");
+            }
         }
+
+        // Tier 2 (B): dangerous targets force confirmation in ALL modes
+        // (Background/Drive — Guide rejected above, DryRun recorded above).
+        if (assessment.NeedsConfirmation)
+        {
+            string? prompt = assessment.Category == RiskCategory.OpenDangerous
+                ? $"Open dangerous target: {TruncateTarget(target)} ({string.Join("; ", RiskClassifier.GetDangerousOpenTargetReasons(target, config))})"
+                : null; // let ConfirmIfNeededAsync build the category's default prompt
+            bool confirmed = await _safety.ConfirmIfNeededAsync(intent, prompt, ct);
+            if (!confirmed)
+            {
+                EmitOpenAudit(target, assessment.Category, needsConfirmation: true, mode, allowed: false);
+                throw new PlanExecutionException($"user declined to open dangerous target: {TruncateTarget(target)}");
+            }
+        }
+
+        // Tier 2 (E): audit record emitted before launch
+        EmitOpenAudit(target, assessment.Category, assessment.NeedsConfirmation, mode, allowed: true);
 
         // Execute the open
         await PerformOpenAsync(target, ct);
     }
+
+    /// <summary>
+    /// Emit a structured <see cref="OpenAuditRecord"/> through the configured
+    /// <see cref="SafetyConfig.OpenAuditSink"/>. A null sink is a no-op (open
+    /// still works without the audit trail); a throwing sink never breaks the
+    /// open flow — audit logging must not be a denial-of-service vector.
+    /// </summary>
+    private void EmitOpenAudit(string target, RiskCategory category, bool needsConfirmation, SessionMode mode, bool allowed)
+    {
+        Action<OpenAuditRecord>? sink = _safety.Config.OpenAuditSink;
+        if (sink is null) return;
+
+        var record = new OpenAuditRecord(
+            Target: target,
+            Category: category,
+            NeedsConfirmation: needsConfirmation,
+            Mode: mode,
+            Allowed: allowed,
+            Timestamp: DateTimeOffset.UtcNow,
+            SessionId: _sessionIdProvider?.Invoke());
+
+        try
+        {
+            sink(record);
+        }
+        catch
+        {
+            // Swallow: a broken audit sink must not disable the open action.
+        }
+    }
+
+    /// <summary>Keep confirmation prompts and exception text short.</summary>
+    private static string TruncateTarget(string target)
+        => target.Length <= 120 ? target : target[..117] + "...";
 
     private async Task PerformScrollAsync(int turnNumber, string direction, int amount, string? elementRef, CancellationToken ct)
     {

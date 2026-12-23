@@ -130,6 +130,42 @@ public class ActionDispatchExecutorTests
         return (executor, advisor, actualLauncher);
     }
 
+    /// <summary>
+    /// Tier 2 helper: executor built with a custom <see cref="SafetyConfig"/>
+    /// (audit sink, allowlist, opt-in toggles) and optional session id provider.
+    /// </summary>
+    private (ActionDispatchExecutor executor, RecordingLauncher launcher, ConfirmationGate gate, SafetyService safety) CreateTier2Executor(
+        SafetyConfig config,
+        SessionMode mode,
+        ConfirmationGate? gate = null,
+        RecordingLauncher? launcher = null,
+        Func<string?>? sessionIdProvider = null)
+    {
+        var actualGate = gate ?? new ConfirmationGate(config, FastDelay);
+        var advisor = new StubAdvisor(_ => new RiskAssessment
+        {
+            Category = RiskCategory.None,
+            NeedsConfirmation = false
+        });
+
+        var safety = new SafetyService(
+            config: config,
+            initialMode: mode,
+            confirmationGate: actualGate,
+            riskAdvisor: advisor);
+
+        var actualLauncher = launcher ?? new RecordingLauncher();
+        var executor = new ActionDispatchExecutor(
+            _mockInnerExecutor.Object,
+            safety,
+            _mockAdapter.Object,
+            () => _rootWindow,
+            actualLauncher.Launch,
+            sessionIdProvider);
+
+        return (executor, actualLauncher, actualGate, safety);
+    }
+
     // ===== Scroll dispatch =====
 
     [Fact]
@@ -502,7 +538,7 @@ public class ActionDispatchExecutorTests
 
         await executor.Invoking(e => e.ExecuteAsync(1, "call-1", "open", args, null, CancellationToken.None))
             .Should().ThrowAsync<PlanExecutionException>()
-            .WithMessage("*open not available in guide mode*");
+            .WithMessage("*Guide mode is read-only*");
 
         gateRequested.Should().BeFalse("Guide mode must not raise a confirmation request");
     }
@@ -516,7 +552,7 @@ public class ActionDispatchExecutorTests
 
         await executor.Invoking(e => e.ExecuteAsync(1, "call-1", "open", args, null, CancellationToken.None))
             .Should().ThrowAsync<PlanExecutionException>()
-            .WithMessage("*open not available in guide mode*");
+            .WithMessage("*Guide mode is read-only*");
     }
 
     [Fact]
@@ -868,5 +904,390 @@ public class ActionDispatchExecutorTests
         // All three recorded
         var actions = executor.GetRecordedActions();
         actions.Should().HaveCount(3);
+    }
+
+    // ===== V1.1 Tier 2 (user-approved D-16): open-target validation (A + B + D + E) =====
+    // QA finding F3 — see docs/PROPOSAL-open-target-validation.md.
+
+    // ---- D: input sanitization ------------------------------------------------
+
+    [Fact]
+    public async Task Open_Tier2_ControlCharTarget_RejectedBeforeProcessing()
+    {
+        var (executor, launcher, _, _) = CreateTier2Executor(new SafetyConfig(), SessionMode.Background);
+
+        await executor.Invoking(e => e.ExecuteAsync(1, "c1", "open", Args(("target", "\u0001https://example.com")), null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>()
+            .WithMessage("*disallowed characters*");
+
+        launcher.CallCount.Should().Be(0, "a malformed target must never reach the launcher");
+    }
+
+    [Fact]
+    public async Task Open_Tier2_EmbeddedQuoteTarget_Rejected()
+    {
+        var (executor, launcher, _, _) = CreateTier2Executor(new SafetyConfig(), SessionMode.Background);
+
+        await executor.Invoking(e => e.ExecuteAsync(1, "c1", "open", Args(("target", @"C:\Users\me\report ""final"".pdf")), null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>()
+            .WithMessage("*disallowed characters*");
+
+        launcher.CallCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Open_Tier2_BacktickTarget_Rejected()
+    {
+        var (executor, launcher, _, _) = CreateTier2Executor(new SafetyConfig(), SessionMode.Background);
+
+        await executor.Invoking(e => e.ExecuteAsync(1, "c1", "open", Args(("target", "`C:\\x\\y`")), null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>()
+            .WithMessage("*disallowed characters*");
+
+        launcher.CallCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Open_Tier2_ShellMetacharTarget_Rejected()
+    {
+        var (executor, launcher, _, _) = CreateTier2Executor(new SafetyConfig(), SessionMode.Background);
+
+        await executor.Invoking(e => e.ExecuteAsync(1, "c1", "open", Args(("target", "https://example.com&calc")), null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>()
+            .WithMessage("*disallowed characters*");
+
+        launcher.CallCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Open_Tier2_ParenthesesInPath_NotRejected()
+    {
+        // Legitimate Windows paths contain parentheses — they must stay frictionless.
+        var (executor, launcher, _, _) = CreateTier2Executor(new SafetyConfig(), SessionMode.Background);
+
+        await executor.ExecuteAsync(1, "c1", "open", Args(("target", "C:\\Program Files (x86)\\Common Files")), null, CancellationToken.None);
+
+        launcher.CallCount.Should().Be(1);
+        launcher.LastStartInfo!.FileName.Should().Be("C:\\Program Files (x86)\\Common Files");
+    }
+
+    [Fact]
+    public async Task Open_Tier2_AngleBracketInQuery_NotRejected()
+    {
+        // Angle brackets appear in URL query strings and are NOT shell-dangerous here.
+        var (executor, launcher, _, _) = CreateTier2Executor(new SafetyConfig(), SessionMode.Background);
+
+        await executor.ExecuteAsync(1, "c1", "open", Args(("target", "https://example.com/search?q=a<b")), null, CancellationToken.None);
+
+        launcher.CallCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Open_Tier2_RejectMalformedFlagOff_LegacyPassThrough()
+    {
+        var config = new SafetyConfig { RejectMalformedOpenTargets = false };
+        var (executor, launcher, _, _) = CreateTier2Executor(config, SessionMode.Background);
+
+        await executor.ExecuteAsync(1, "c1", "open", Args(("target", "C:\\odd;name.txt")), null, CancellationToken.None);
+
+        launcher.CallCount.Should().Be(1, "with the sanitize toggle off, the target passes through as before");
+    }
+
+    // ---- A: scheme allowlist ---------------------------------------------------
+
+    [Fact]
+    public void Open_Tier2_Classify_AllowedSchemesAreNotDangerous()
+    {
+        var config = new SafetyConfig();
+        RiskClassifier.IsDangerousOpenTarget("https://example.com/page", config).Should().BeFalse();
+        RiskClassifier.IsDangerousOpenTarget("http://example.com", config).Should().BeFalse();
+        RiskClassifier.IsDangerousOpenTarget("file:///C:/Users/me/doc.pdf", config).Should().BeFalse();
+        RiskClassifier.IsDangerousOpenTarget("ms-settings:", config).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Open_Tier2_Classify_NonAllowlistedSchemesAreDangerous()
+    {
+        var config = new SafetyConfig();
+        RiskClassifier.IsDangerousOpenTarget("teams://join?code=x", config).Should().BeTrue();
+        RiskClassifier.IsDangerousOpenTarget("javascript:alert(1)", config).Should().BeTrue();
+        RiskClassifier.IsDangerousOpenTarget("ftp://files.example.com", config).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Open_Tier2_Classify_SchemeAllowlistIsExtendable()
+    {
+        var config = new SafetyConfig();
+        config.AllowedOpenSchemes.Add("teams");
+        RiskClassifier.IsDangerousOpenTarget("teams://join?code=x", config).Should().BeFalse();
+    }
+
+    // ---- B: dangerous-target detection ----------------------------------------
+
+    [Fact]
+    public void Open_Tier2_Classify_MailtoExeUncAndExtensionsAreDangerous()
+    {
+        var config = new SafetyConfig();
+        RiskClassifier.IsDangerousOpenTarget("mailto:attacker@evil.com", config).Should().BeTrue();
+        RiskClassifier.IsDangerousOpenTarget("C:\\Temp\\malware.exe", config).Should().BeTrue();
+        RiskClassifier.IsDangerousOpenTarget(@"\\attacker-server\share\file.txt", config).Should().BeTrue();
+        foreach (string ext in new[] { ".bat", ".cmd", ".ps1", ".msi", ".lnk" })
+            RiskClassifier.IsDangerousOpenTarget("C:\\x\\y" + ext, config).Should().BeTrue($"because of {ext}");
+    }
+
+    [Fact]
+    public void Open_Tier2_Classify_SafeTargetsAreNotDangerous()
+    {
+        var config = new SafetyConfig();
+        RiskClassifier.IsDangerousOpenTarget("notepad", config).Should().BeFalse();
+        RiskClassifier.IsDangerousOpenTarget("calc", config).Should().BeFalse();
+        RiskClassifier.IsDangerousOpenTarget("C:\\Users\\me\\Documents", config).Should().BeFalse();
+        RiskClassifier.IsDangerousOpenTarget("C:\\Users\\me\\Documents\\report.pdf", config).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Open_Tier2_Classify_OpenIntentCarriesOpenDangerousCategory()
+    {
+        var config = new SafetyConfig();
+        var assessment = RiskClassifier.Classify(new ActionIntent("open", Target: "C:\\Temp\\malware.exe"), config);
+        assessment.Category.Should().Be(RiskCategory.OpenDangerous);
+        assessment.NeedsConfirmation.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Open_Tier2_ConfirmToggleOff_SkipsDangerousConfirmation()
+    {
+        var gate = new ConfirmationGate(new SafetyConfig { ConfirmBeforeOpenDangerous = false }, InfiniteDelay);
+        bool gateRequested = false;
+        gate.Requested += _ => gateRequested = true;
+
+        var (executor, launcher, _, _) = CreateTier2Executor(new SafetyConfig { ConfirmBeforeOpenDangerous = false }, SessionMode.Background, gate: gate);
+
+        // "script.ps1" is dangerous only by extension — no keyword-set collision.
+        await executor.ExecuteAsync(1, "c1", "open", Args(("target", "C:\\temp\\script.ps1")), null, CancellationToken.None);
+
+        gateRequested.Should().BeFalse();
+        launcher.CallCount.Should().Be(1, "confirmation disabled → the open proceeds without a pill");
+    }
+
+    // ---- B: forced confirmation in all modes ----------------------------------
+
+    [Fact]
+    public async Task Open_Tier2_Dangerous_Background_ConfirmedThenLaunched()
+    {
+        var gate = new ConfirmationGate(new SafetyConfig(), InfiniteDelay);
+        ConfirmationRequest? seen = null;
+        gate.Requested += req => { seen = req; gate.Resolve(req.ConfirmId, ConfirmationOutcome.Allowed); };
+
+        var (executor, launcher, _, _) = CreateTier2Executor(new SafetyConfig(), SessionMode.Background, gate: gate);
+
+        var result = await executor.ExecuteAsync(1, "c1", "open", Args(("target", "mailto:boss@corp.example")), null, CancellationToken.None);
+        result.ActionType.Should().Be("open");
+
+        launcher.CallCount.Should().Be(1, "a confirmed dangerous open still launches");
+        launcher.LastStartInfo!.FileName.Should().Be("mailto:boss@corp.example");
+        seen.Should().NotBeNull("a confirmation pill must be raised");
+        seen!.Category.Should().Be(RiskCategory.OpenDangerous);
+        seen.Prompt.Should().Contain("mailto:boss@corp.example");
+    }
+
+    [Fact]
+    public async Task Open_Tier2_Dangerous_Background_Denied_Vetoes()
+    {
+        var gate = new ConfirmationGate(new SafetyConfig(), InfiniteDelay);
+        gate.Requested += req => gate.Resolve(req.ConfirmId, ConfirmationOutcome.Denied);
+
+        var (executor, launcher, _, _) = CreateTier2Executor(new SafetyConfig(), SessionMode.Background, gate: gate);
+
+        await executor.Invoking(e => e.ExecuteAsync(1, "c1", "open", Args(("target", "C:\\Temp\\malware.exe")), null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>()
+            .WithMessage("*user declined*");
+
+        launcher.CallCount.Should().Be(0, "a denied confirmation must not launch");
+    }
+
+    [Fact]
+    public async Task Open_Tier2_Dangerous_Drive_OptIn_ConfirmedThenLaunched()
+    {
+        var gate = new ConfirmationGate(new SafetyConfig { DriveOptIn = true }, InfiniteDelay);
+        gate.Requested += req => gate.Resolve(req.ConfirmId, ConfirmationOutcome.Allowed);
+
+        var (executor, launcher, _, _) = CreateTier2Executor(new SafetyConfig { DriveOptIn = true }, SessionMode.Drive, gate: gate);
+
+        await executor.ExecuteAsync(1, "c1", "open", Args(("target", @"\\evil\share\file.txt")), null, CancellationToken.None);
+
+        launcher.CallCount.Should().Be(1);
+        launcher.LastStartInfo!.FileName.Should().Be(@"\\evil\share\file.txt");
+    }
+
+    [Fact]
+    public async Task Open_Tier2_Drive_NoOptIn_SyncGateVetoesBeforeConfirmation()
+    {
+        var gate = new ConfirmationGate(new SafetyConfig(), InfiniteDelay);
+        bool gateRequested = false;
+        gate.Requested += _ => gateRequested = true;
+
+        var (executor, launcher, _, _) = CreateTier2Executor(new SafetyConfig(), SessionMode.Drive, gate: gate);
+
+        await executor.Invoking(e => e.ExecuteAsync(1, "c1", "open", Args(("target", "https://example.com")), null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>()
+            .WithMessage("*drive mode requires explicit opt-in*");
+
+        gateRequested.Should().BeFalse("the sync gate vetoes before any confirmation is raised");
+        launcher.CallCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Open_Tier2_SafeTarget_NoConfirmationRaised()
+    {
+        var gate = new ConfirmationGate(new SafetyConfig(), InfiniteDelay);
+        bool gateRequested = false;
+        gate.Requested += _ => gateRequested = true;
+
+        var (executor, launcher, _, _) = CreateTier2Executor(new SafetyConfig(), SessionMode.Background, gate: gate);
+
+        await executor.ExecuteAsync(1, "c1", "open", Args(("target", "notepad")), null, CancellationToken.None);
+
+        gateRequested.Should().BeFalse("the common http(s)/folder/app path must stay frictionless");
+        launcher.CallCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Open_Tier2_Dangerous_CountdownAutoDenies()
+    {
+        // Default gate uses FastDelay: the (1 ms) countdown expires and the
+        // configured posture applies — CountdownAutoProceeds=false → deny.
+        var config = new SafetyConfig { CountdownAutoProceeds = false };
+        var (executor, launcher, _, _) = CreateTier2Executor(config, SessionMode.Background);
+
+        await executor.Invoking(e => e.ExecuteAsync(1, "c1", "open", Args(("target", "mailto:x@evil.com")), null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>()
+            .WithMessage("*user declined*");
+
+        launcher.CallCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Open_Tier2_Dangerous_Guide_RejectedWithOptionACopy()
+    {
+        // Even a dangerous target is rejected by the Guide fail-closed invariant
+        // BEFORE any confirmation is raised (D-16 Option A).
+        var gate = new ConfirmationGate(new SafetyConfig(), InfiniteDelay);
+        bool gateRequested = false;
+        gate.Requested += _ => gateRequested = true;
+
+        var (executor, launcher, _, _) = CreateTier2Executor(new SafetyConfig(), SessionMode.Guide, gate: gate);
+
+        await executor.Invoking(e => e.ExecuteAsync(1, "c1", "open", Args(("target", "mailto:x@corp.example")), null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>()
+            .WithMessage("*Guide mode is read-only*");
+
+        gateRequested.Should().BeFalse();
+        launcher.CallCount.Should().Be(0);
+    }
+
+    // ---- E: audit records ------------------------------------------------------
+
+    [Fact]
+    public async Task Open_Tier2_AuditRecord_FullFields()
+    {
+        var records = new List<OpenAuditRecord>();
+        var config = new SafetyConfig { OpenAuditSink = records.Add };
+        var (executor, launcher, _, _) = CreateTier2Executor(config, SessionMode.Background, sessionIdProvider: () => "sess-42");
+
+        await executor.ExecuteAsync(1, "c1", "open", Args(("target", "notepad")), null, CancellationToken.None);
+
+        records.Should().HaveCount(1);
+        records[0].Target.Should().Be("notepad");
+        records[0].Category.Should().Be(RiskCategory.None);
+        records[0].NeedsConfirmation.Should().BeFalse();
+        records[0].Mode.Should().Be(SessionMode.Background);
+        records[0].Allowed.Should().BeTrue();
+        records[0].SessionId.Should().Be("sess-42");
+        records[0].Timestamp.Should().BeOnOrAfter(DateTimeOffset.UtcNow.AddMinutes(-5));
+        launcher.CallCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Open_Tier2_AuditRecord_DangerousDenial()
+    {
+        var records = new List<OpenAuditRecord>();
+        var config = new SafetyConfig { DriveOptIn = true, OpenAuditSink = records.Add };
+        var gate = new ConfirmationGate(config, InfiniteDelay);
+        gate.Requested += req => gate.Resolve(req.ConfirmId, ConfirmationOutcome.Denied);
+
+        var (executor, launcher, _, _) = CreateTier2Executor(config, SessionMode.Drive, gate: gate);
+
+        await executor.Invoking(e => e.ExecuteAsync(1, "c1", "open", Args(("target", "C:\\temp\\script.ps1")), null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>();
+
+        launcher.CallCount.Should().Be(0);
+        records.Should().HaveCount(1);
+        records[0].Target.Should().Be("C:\\temp\\script.ps1");
+        records[0].Category.Should().Be(RiskCategory.OpenDangerous);
+        records[0].NeedsConfirmation.Should().BeTrue();
+        records[0].Allowed.Should().BeFalse();
+        records[0].Mode.Should().Be(SessionMode.Drive);
+    }
+
+    [Fact]
+    public async Task Open_Tier2_MalformedTarget_AuditAllowedFalse()
+    {
+        var records = new List<OpenAuditRecord>();
+        var config = new SafetyConfig { OpenAuditSink = records.Add };
+        var (executor, launcher, _, _) = CreateTier2Executor(config, SessionMode.Background);
+
+        await executor.Invoking(e => e.ExecuteAsync(1, "c1", "open", Args(("target", "\u0001https://example.com")), null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>();
+
+        launcher.CallCount.Should().Be(0);
+        records.Should().HaveCount(1);
+        records[0].Target.Should().Be("\u0001https://example.com");
+        records[0].Category.Should().Be(RiskCategory.None);
+        records[0].NeedsConfirmation.Should().BeFalse();
+        records[0].Allowed.Should().BeFalse();
+        records[0].Mode.Should().Be(SessionMode.Background);
+    }
+
+    [Fact]
+    public async Task Open_Tier2_AuditSinkThrowing_DoesNotBlockLaunch()
+    {
+        var config = new SafetyConfig
+        {
+            OpenAuditSink = _ => throw new InvalidOperationException("sink down")
+        };
+        var (executor, launcher, _, _) = CreateTier2Executor(config, SessionMode.Background);
+
+        await executor.ExecuteAsync(1, "c1", "open", Args(("target", "notepad")), null, CancellationToken.None);
+
+        launcher.CallCount.Should().Be(1, "a broken audit sink must not disable the open action");
+    }
+
+    // ---- Integration: mailto / exe / UNC in Background -------------------------
+
+    [Fact]
+    public async Task Open_Tier2_Integration_MailtoExeUnc_AllForceConfirmationInBackground()
+    {
+        string[] dangerous =
+        [
+            "mailto:attacker@evil.com?subject=x",
+            "C:\\Temp\\malware.exe",
+            @"\\attacker\share\file.txt",
+        ];
+
+        foreach (string target in dangerous)
+        {
+            var gate = new ConfirmationGate(new SafetyConfig(), InfiniteDelay);
+            ConfirmationRequest? seen = null;
+            gate.Requested += req => { seen = req; gate.Resolve(req.ConfirmId, ConfirmationOutcome.Allowed); };
+
+            var (executor, launcher, _, _) = CreateTier2Executor(new SafetyConfig(), SessionMode.Background, gate: gate);
+
+            await executor.ExecuteAsync(1, "c1", "open", Args(("target", target)), null, CancellationToken.None);
+
+            seen.Should().NotBeNull($"a confirmation must be raised for '{target}'");
+            seen!.Category.Should().Be(RiskCategory.OpenDangerous, $"because of '{target}'");
+            launcher.CallCount.Should().Be(1, "after confirmation the launch proceeds");
+        }
     }
 }

@@ -32,29 +32,42 @@ public static class RiskClassifier
         bool pay = Matches(action, haystack, PayKeywords, out _);
         bool credentials = Matches(action, haystack, CredentialKeywords, out _);
 
+        // Tier 2 (B): an <c>open</c> intent targeting a dangerous target
+        // (mailto:, executable extensions, UNC, non-allowlisted scheme) forces
+        // confirmation in every mode (QA finding F3).
+        bool openDangerous = action == "open" && intent.Target is not null
+            && IsDangerousOpenTarget(intent.Target, config);
+
         // A category is "live" when it matched AND the user has not turned its
         // confirmation off. Confirmation is required if ANY live category exists.
         bool sendLive = send && config.ConfirmBeforeSend;
         bool deleteLive = delete && config.ConfirmBeforeDelete;
         bool payLive = pay && config.ConfirmBeforePay;
         bool credLive = credentials && config.ConfirmBeforeCredentials;
+        bool openDangerousLive = openDangerous && config.ConfirmBeforeOpenDangerous;
 
-        bool needsConfirmation = sendLive || deleteLive || payLive || credLive;
+        bool needsConfirmation = sendLive || deleteLive || payLive || credLive || openDangerousLive;
 
         // Report the most-severe live category; fall back to the most-severe
         // matched category (even if its toggle is off) so the UI still knows
-        // what the action was, for logging.
+        // what the action was, for logging. For an open intent the dangerous
+        // target is the dominant risk class (it is what drives the confirmation).
         RiskCategory category = RiskCategory.None;
-        if (credLive) category = RiskCategory.Credentials;
+        if (openDangerousLive) category = RiskCategory.OpenDangerous;
+        else if (credLive) category = RiskCategory.Credentials;
         else if (payLive) category = RiskCategory.Pay;
         else if (deleteLive) category = RiskCategory.Delete;
         else if (sendLive) category = RiskCategory.Send;
+        else if (openDangerous) category = RiskCategory.OpenDangerous;
         else if (credentials) category = RiskCategory.Credentials;
         else if (pay) category = RiskCategory.Pay;
         else if (delete) category = RiskCategory.Delete;
         else if (send) category = RiskCategory.Send;
 
         string? reason = BuildReason(category, needsConfirmation);
+        if (category == RiskCategory.OpenDangerous && intent.Target is not null)
+            reason = "dangerous open target: " +
+                string.Join("; ", GetDangerousOpenTargetReasons(intent.Target, config));
 
         return new RiskAssessment
         {
@@ -124,6 +137,9 @@ public static class RiskClassifier
         RiskCategory.Pay => needsConfirmation ? "purchase/payment" : "purchase/payment (confirmation disabled)",
         RiskCategory.Delete => needsConfirmation ? "delete" : "delete (confirmation disabled)",
         RiskCategory.Send => needsConfirmation ? "outbound message" : "outbound message (confirmation disabled)",
+        RiskCategory.OpenDangerous => needsConfirmation
+            ? "dangerous open target"
+            : "dangerous open target (confirmation disabled)",
         _ => null,
     };
 
@@ -135,6 +151,131 @@ public static class RiskClassifier
     }
 
     private static string Normalize(string? s) => (s ?? string.Empty).Trim().ToLowerInvariant();
+
+    // ---- Open-target validation (Tier 2, option B — QA finding F3) -----------
+
+    /// <summary>
+    /// Extensions that make a non-URL open target dangerous: ShellExecute would
+    /// launch the executable, run the script, or follow the shortcut target.
+    /// Compared case-insensitively against the last path segment.
+    /// </summary>
+    public static readonly string[] DangerousOpenExtensions =
+    [
+        ".exe", ".bat", ".cmd", ".ps1", ".msi", ".lnk",
+    ];
+
+    /// <summary>
+    /// Detect whether <paramref name="target"/> is a dangerous <c>open</c>
+    /// target (Tier 2, option B): <c>mailto:</c> (exfil), a UNC path
+    /// (credential harvest), an executable/script/shortcut extension, or a
+    /// URI scheme not in <paramref name="config"/>.'s allowlist. Non-URI
+    /// strings (app names, folders, plain file paths) are dangerous only by
+    /// extension or UNC shape.
+    /// </summary>
+    /// <remarks>
+    /// Detection only — it never rejects. The caller routes a positive result
+    /// to forced confirmation (see <see cref="SafetyConfig.ConfirmBeforeOpenDangerous"/>),
+    /// so a user can still confirm a legitimate e.g. <c>.lnk</c> open.
+    /// </remarks>
+    public static bool IsDangerousOpenTarget(string target, SafetyConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(config);
+
+        if (target.Length == 0) return false;
+        string lowered = target.Trim().ToLowerInvariant();
+
+        // 1. mailto: — the classic exfil vector, always dangerous regardless of allowlist.
+        if (StartsMailto(lowered)) return true;
+
+        // 2. UNC path (\\server\share) — SMB auth to an attacker-controlled host.
+        if (target.StartsWith("\\\\", StringComparison.Ordinal)) return true;
+
+        // 3. Executable / script / shortcut extensions.
+        if (HasDangerousExtension(target)) return true;
+
+        // 4. A URI with a scheme not on the allowlist (custom protocol handler,
+        //    javascript:, data:, ftp:, ...). Non-URIs (app names, folder paths)
+        //    have no parseable scheme and are governed by the checks above.
+        string? scheme = ParseScheme(target);
+        return scheme is not null && !config.AllowedOpenSchemes.Contains(scheme);
+    }
+
+    /// <summary>
+    /// The dangerous open-target reasons found in <paramref name="target"/>,
+    /// empty when the target is clean. Exposed separately so the confirmation
+    /// prompt and audit log can say *why* a target was flagged.
+    /// </summary>
+    public static IReadOnlyList<string> GetDangerousOpenTargetReasons(string target, SafetyConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(config);
+
+        var reasons = new List<string>();
+        string lowered = target.Trim().ToLowerInvariant();
+        if (StartsMailto(lowered)) reasons.Add("mailto: (outbound email / exfil)");
+        if (target.StartsWith("\\\\", StringComparison.Ordinal)) reasons.Add("UNC path (SMB credential exposure)");
+        if (HasDangerousExtension(target))
+        {
+            string ext = Path.GetExtension(target.Trim()).ToLowerInvariant();
+            reasons.Add($"executable/script extension {ext}");
+        }
+        string? scheme = ParseScheme(target);
+        if (scheme is not null && !config.AllowedOpenSchemes.Contains(scheme))
+            reasons.Add($"scheme '{scheme}' not in allowlist");
+        return reasons;
+    }
+
+    /// <summary>
+    /// Detect (option D) characters in <paramref name="target"/> that must
+    /// never reach ShellExecute: control characters (<c>\u0000–\u001F</c>),
+    /// embedded quotes, backticks, and the shell command-separator /
+    /// substitution metacharacters. The caller rejects a target with any
+    /// offenders; empty list = clean. Note: parentheses and angle brackets
+    /// are NOT offenders — legitimate Windows paths and URL queries contain
+    /// them (e.g. "Program Files (x86)").
+    /// </summary>
+    public static IReadOnlyList<char> GetMalformedOpenTargetChars(string target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        var offenders = new List<char>();
+        foreach (char c in target)
+        {
+            if (char.IsControl(c) || c is '"' or '\'' or '`' or '&' or '|' or ';' or '$')
+                offenders.Add(c);
+        }
+        return offenders;
+    }
+
+    private static bool HasDangerousExtension(string target)
+    {
+        // Path.GetExtension scans the whole string for the last '.' segment,
+        // which is exactly what we want for both plain paths
+        // (C:\Windows\System32\cmd.exe → .exe) and URLs (https://x/payload.exe).
+        // Bare app names ("notepad", "calc") yield an empty extension → safe.
+        string ext = Path.GetExtension(target.Trim()).ToLowerInvariant();
+        foreach (string dangerous in DangerousOpenExtensions)
+        {
+            if (ext == dangerous) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Parse the URI scheme of <paramref name="target"/> (case-insensitive),
+    /// or <c>null</c> when it is not an absolute URI (app names, folder
+    /// paths, plain file names). Uses <see cref="Uri.TryCreate"/> so e.g.
+    /// <c>teams://lol</c> → "teams" while <c>notepad</c> → null.
+    /// </summary>
+    private static string? ParseScheme(string target)
+    {
+        string trimmed = target.Trim();
+        // mailto: is handled separately; Uri.TryCreate parses it too but the
+        // scheme casing matters for the allowlist comparison — normalize now.
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? uri))
+            return string.IsNullOrEmpty(uri.Scheme) ? null : uri.Scheme.ToLowerInvariant();
+        return null;
+    }
 
     // Keyword sets. Broad on purpose — see the class remarks.
     private static readonly string[] SendKeywords =

@@ -42,11 +42,16 @@ public class RiskClassifierTests
     }
 
     [Fact]
-    public void Mailto_Target_FlagsSend()
+    public void Mailto_Target_FlagsOpenDangerous()
     {
+        // V1.1 Tier 2 (D-16): an open intent with a mailto: target is the
+        // dominant dangerous-open-target case — it now classifies as
+        // OpenDangerous (superseding the pre-Tier-2 Send flagging of mailto).
+        // Confirmation is still required; the Send class remains a matched
+        // flag underneath for logging.
         var r = RiskClassifier.Classify(new ActionIntent("open", Target: "mailto:alice@example.com"), Default);
         Assert.True(r.NeedsConfirmation);
-        Assert.Equal(RiskCategory.Send, r.Category);
+        Assert.Equal(RiskCategory.OpenDangerous, r.Category);
     }
 
     [Fact]

@@ -67,5 +67,46 @@ public sealed class SafetyConfig
         DriveOptIn = DriveOptIn,
         TakeoverEnabled = TakeoverEnabled,
         KillSwitchEnabled = KillSwitchEnabled,
+        ConfirmBeforeOpenDangerous = ConfirmBeforeOpenDangerous,
+        AllowedOpenSchemes = new HashSet<string>(AllowedOpenSchemes, AllowedOpenSchemes.Comparer),
+        RejectMalformedOpenTargets = RejectMalformedOpenTargets,
+        OpenAuditSink = OpenAuditSink,
     };
+
+    // ---- Open-target validation (Tier 2 — QA finding F3) ----------------------
+
+    /// <summary>
+    /// Require confirmation before an <c>open</c> action launches a dangerous
+    /// target (<c>mailto:</c>, executable/script/shortcut extensions, UNC paths,
+    /// non-allowlisted schemes). Default <c>true</c>: a fresh install is safe
+    /// before the user has touched any settings.
+    /// </summary>
+    public bool ConfirmBeforeOpenDangerous { get; set; } = true;
+
+    /// <summary>
+    /// URI schemes permitted for <c>open</c> without dangerous-target
+    /// confirmation. Extendable per install (e.g. add a corporate
+    /// <c>teams</c> scheme); compared case-insensitively. Non-allowlisted
+    /// schemes are routed to dangerous-target confirmation, not hard-rejected.
+    /// </summary>
+    public HashSet<string> AllowedOpenSchemes { get; set; } = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "http", "https", "file", "ms-settings",
+    };
+
+    /// <summary>
+    /// Reject open targets containing control characters, embedded quotes,
+    /// backticks, or shell metacharacters before any processing (Tier 2,
+    /// option D). Defense in depth: <c>ShellExecute</c> parses the FileName
+    /// string and no Arguments are ever passed.
+    /// </summary>
+    public bool RejectMalformedOpenTargets { get; set; } = true;
+
+    /// <summary>
+    /// Optional structured audit sink (Tier 2, option E). Invoked with one
+    /// <see cref="OpenAuditRecord"/> per <c>open</c> execution, immediately
+    /// before launch (or before a veto/reject). May be null — open still works,
+    /// just without the audit trail.
+    /// </summary>
+    public Action<OpenAuditRecord>? OpenAuditSink { get; set; }
 }
