@@ -167,3 +167,19 @@ pre-confirmation); the Background/Drive no-confirmation gap stands. Roster:
 F1 -> independent read-only QA of C ScrollPattern path (`t_6d767ae7`, mirrors
 A+B QA which caught real bugs); F4 idle this beat (cap respected; just finished
 the 2-run fact-check).
+
+## D-14 (2026-12-23 06:40) — Citation-fix delivered; 3 §8 rows corrected by orchestrator, proposal COMMITTED `09615f9`
+`t_aa48f72c` (F3) done 06:19. Verification vs HEAD `f1312ea`: false QA claim
+replaced, §5.3 sketch routes via IUIAPatternDriver.Supports @48, InputResult
+Ok/Fail + InputFailReason naming fixed (zero SendInputFailed refs), §5.2
+re-anchored 98-172, PatternKind/ToolCallPayload/SyntheticInputRecord/
+PerformOpenAsync rows all confirmed correct. THREE §8 rows wrong and fixed
+by orchestrator before commit: SendInputs cited 134-176 and ForceReleaseAll
+504-531 — both are F2's UNCOMMITTED working-tree positions (+12 shift from
+in-progress D2a edits); HEAD actuals are 122-164 / 492-519. MouseInput cited
+68-76 = KeyboardInput struct body; actual MouseInput is 55-64 (contradicted
+the doc's own §2). Not a REDO: 3 line numbers, design content already
+approved (D-09); corrections + lesson (cite committed HEAD, never the live
+tree while workers have uncommitted edits) recorded on the task. Proposal
+Revision 2 now COMMITTED — D2 design doc of record. D-phase2a `t_aa528392`
+(F2) and C-QA `t_6d767ae7` (F1) still running; F3 free, F4 idle.
