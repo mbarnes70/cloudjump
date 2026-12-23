@@ -7,7 +7,7 @@ namespace CloudJump.Input;
 /// <summary>
 /// Executes input actions in two modes:
 /// <para><b>Background</b> — UIA patterns first (Invoke/Toggle/Select/ExpandCollapse/
-/// Value.SetValue/SetFocus); raw posts to the target's OWN window as fallback.
+/// Value.SetValue/SetFocus/Scroll); raw posts to the target's OWN window as fallback.
 /// The pointer NEVER moves.</para>
 /// <para><b>Drive</b> (explicit opt-in) — tagged SendInput records (dwExtraInfo on
 /// every record), per-character typing at a fixed pace, modifier guard before
@@ -112,6 +112,13 @@ public sealed class InputService
             InputActionKind.Focus => request.Element is null
                 ? InputResult.Fail(InputFailReason.InvalidArgument, "Focus requires an Element")
                 : null,
+            InputActionKind.Scroll => request.Element is null
+                ? InputResult.Fail(InputFailReason.InvalidArgument, "Scroll requires an Element")
+                : request.ScrollDirection is null
+                    ? InputResult.Fail(InputFailReason.InvalidArgument, "Scroll requires ScrollDirection")
+                    : request.ScrollAmount is null or < 1 or > 20
+                        ? InputResult.Fail(InputFailReason.InvalidArgument, "Scroll requires ScrollAmount between 1 and 20")
+                        : null,
             _ => request.Element is null
                 ? InputResult.Fail(InputFailReason.InvalidArgument,
                     $"{request.Kind} requires an Element")
@@ -155,6 +162,7 @@ public sealed class InputService
             InputActionKind.Focus => BackgroundFocus(request),
             InputActionKind.TypeText => await BackgroundTypeTextAsync(request, ct).ConfigureAwait(false),
             InputActionKind.PressKey => await BackgroundRawKeyAsync(request, request.VirtualKey!.Value, ct).ConfigureAwait(false),
+            InputActionKind.Scroll => await BackgroundScrollAsync(request, ct).ConfigureAwait(false),
             _ => InputResult.Fail(InputFailReason.Unsupported, $"background mode has no path for {request.Kind}"),
         };
     }
@@ -214,6 +222,19 @@ public sealed class InputService
                 return InputResult.Ok(InputPathUsed.Pattern);
         }
         return await BackgroundTypeTextAsync(request, ct).ConfigureAwait(false);
+    }
+
+    private async Task<InputResult> BackgroundScrollAsync(InputRequest request, CancellationToken ct)
+    {
+        await Task.CompletedTask.ConfigureAwait(false);
+        var el = request.Element!;
+        if (!_driver.Supports(el, PatternKind.Scroll))
+            return InputResult.Fail(InputFailReason.Unsupported,
+                "ScrollPattern not supported on the element");
+        PatternResult r = _driver.Scroll(el, request.ScrollDirection!.Value, request.ScrollAmount!.Value);
+        return r.Ok
+            ? InputResult.Ok(InputPathUsed.Pattern)
+            : InputResult.Fail(InputFailReason.Unsupported, $"Scroll pattern failed: {r.Error ?? "unknown"}");
     }
 
     /// <summary>Per-character raw typing: paced, capped, shift-aware, ownership-verified.</summary>
@@ -342,6 +363,8 @@ public sealed class InputService
             InputActionKind.Collapse => await DriveTapKeyAsync(request, VK_UP, ct).ConfigureAwait(false),
             InputActionKind.Focus => InputResult.Fail(InputFailReason.Unsupported,
                 "Focus requires the UIA SetFocus pattern; drive mode cannot focus"),
+            InputActionKind.Scroll => InputResult.Fail(InputFailReason.Unsupported,
+                "Scroll requires the UIA ScrollPattern; drive mode cannot scroll"),
             _ => InputResult.Fail(InputFailReason.Unsupported, $"drive mode has no path for {request.Kind}"),
         };
     }

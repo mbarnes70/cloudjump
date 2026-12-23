@@ -26,6 +26,7 @@ public static class UiaNativeBridge
     private const int ExpandCollapsePatternId = 10005;
     private const int SelectionItemPatternId = 10010;
     private const int TogglePatternId = 10015;
+    private const int ScrollPatternId = 7;
 
     private static IUIAutomationElement Native(object nativeElement) => (IUIAutomationElement)nativeElement;
 
@@ -92,6 +93,41 @@ public static class UiaNativeBridge
             return false;
         }
         center = new Point((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+        return true;
+    }
+
+    /// <summary>
+    /// ScrollPattern support: scrolls the element by amount.
+    /// Uses Scroll() with Large/Small increments; falls back to SetScrollPercent()
+    /// when Scroll() is unavailable (e.g., custom controls).
+    /// </summary>
+    /// <param name="nativeElement">The native UIA element.</param>
+    /// <param name="horizontalAmount">ScrollAmount enum value for horizontal scroll (0=NoAmount, 1=Small, 2=Large).</param>
+    /// <param name="verticalAmount">ScrollAmount enum value for vertical scroll (0=NoAmount, 1=Small, 2=Large).</param>
+    /// <returns>true if scroll succeeded, false otherwise.</returns>
+    /// <remarks>UIA COM's IScrollPattern.Scroll takes (horizontal, vertical) — see UIAutomationClient.h.</remarks>
+    public static bool ScrollPattern(object nativeElement, ScrollAmount horizontalAmount, ScrollAmount verticalAmount)
+    {
+        if (Native(nativeElement).GetCurrentPattern(ScrollPatternId) is not IUIAutomationScrollPattern p)
+            return false;
+        p.Scroll(horizontalAmount, verticalAmount);
+        return true;
+    }
+
+    /// <summary>
+    /// SetScrollPercent fallback: sets scroll percentage directly.
+    /// Used when Scroll() is not supported. Percent is 0-100.
+    /// </summary>
+    /// <param name="nativeElement">The native UIA element.</param>
+    /// <param name="horizontalPercent">Horizontal scroll percent (0-100).</param>
+    /// <param name="verticalPercent">Vertical scroll percent (0-100).</param>
+    /// <returns>true if SetScrollPercent succeeded, false otherwise.</returns>
+    /// <remarks>UIA COM's IScrollPattern.SetScrollPercent takes (horizontal, vertical) — see UIAutomationClient.h.</remarks>
+    public static bool SetScrollPercent(object nativeElement, double horizontalPercent, double verticalPercent)
+    {
+        if (Native(nativeElement).GetCurrentPattern(ScrollPatternId) is not IUIAutomationScrollPattern p)
+            return false;
+        p.SetScrollPercent(horizontalPercent, verticalPercent);
         return true;
     }
 }

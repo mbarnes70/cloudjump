@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Reflection;
 using CloudJump.Uia;
+using Interop.UIAutomationClient;
 
 namespace CloudJump.Input;
 
@@ -23,6 +24,7 @@ namespace CloudJump.Input;
 /// UIA pattern property IDs (UIAutomationClient.h):
 ///   Invoke = 10000, Value = 10002, ExpandCollapse = 10005,
 ///   SelectionItem = 10010, Toggle = 10015. SetFocus is a direct element method.
+///   Scroll = 7.
 /// </summary>
 public sealed class RealUIAPatternDriver : IUIAPatternDriver
 {
@@ -33,6 +35,7 @@ public sealed class RealUIAPatternDriver : IUIAPatternDriver
         [PatternKind.ExpandCollapse] = ExpandCollapsePattern,
         [PatternKind.SelectionItem] = SelectionItemPattern,
         [PatternKind.Toggle] = TogglePattern,
+        [PatternKind.Scroll] = ScrollPattern,
     };
 
     // UIA pattern property IDs (must match the public UIA_*PatternId constants).
@@ -41,6 +44,7 @@ public sealed class RealUIAPatternDriver : IUIAPatternDriver
     private const int ExpandCollapsePattern = 10005;
     private const int SelectionItemPattern = 10010;
     private const int TogglePattern = 10015;
+    private const int ScrollPattern = 7;
 
     public bool Supports(IUIElement element, PatternKind kind)
     {
@@ -162,6 +166,75 @@ public sealed class RealUIAPatternDriver : IUIAPatternDriver
         catch
         {
             return Point.Empty;
+        }
+    }
+
+    public PatternResult Scroll(IUIElement element, ScrollDirection direction, int amount)
+    {
+        // Amount is 1-20 from the instant command. Map to scroll actions.
+        // 1-3: single small increment, 4-6: single large increment, 7+: multiply for multiple steps.
+        // For amounts > 6, we use the percent fallback since we can't do multiple calls.
+
+        try
+        {
+            object native = HandleField.GetNativeElement(element);
+
+            // First, try to use Scroll() with appropriate amounts.
+            // Map direction to vertical/horizontal.
+            ScrollAmount vert = ScrollAmount.ScrollAmount_NoAmount;
+            ScrollAmount horiz = ScrollAmount.ScrollAmount_NoAmount;
+
+            switch (direction)
+            {
+                case ScrollDirection.Up:
+                    vert = amount <= 3 ? ScrollAmount.ScrollAmount_SmallDecrement :
+                             amount <= 6 ? ScrollAmount.ScrollAmount_LargeDecrement :
+                             ScrollAmount.ScrollAmount_NoAmount; // use percent fallback
+                    break;
+                case ScrollDirection.Down:
+                    vert = amount <= 3 ? ScrollAmount.ScrollAmount_SmallIncrement :
+                             amount <= 6 ? ScrollAmount.ScrollAmount_LargeIncrement :
+                             ScrollAmount.ScrollAmount_NoAmount; // use percent fallback
+                    break;
+                case ScrollDirection.Left:
+                    horiz = amount <= 3 ? ScrollAmount.ScrollAmount_SmallDecrement :
+                            amount <= 6 ? ScrollAmount.ScrollAmount_LargeDecrement :
+                            ScrollAmount.ScrollAmount_NoAmount; // use percent fallback
+                    break;
+                case ScrollDirection.Right:
+                    horiz = amount <= 3 ? ScrollAmount.ScrollAmount_SmallIncrement :
+                            amount <= 6 ? ScrollAmount.ScrollAmount_LargeIncrement :
+                            ScrollAmount.ScrollAmount_NoAmount; // use percent fallback
+                    break;
+            }
+
+            // If we have a valid scroll amount, try Scroll() first.
+            if (vert != ScrollAmount.ScrollAmount_NoAmount || horiz != ScrollAmount.ScrollAmount_NoAmount)
+            {
+                // COM IScrollPattern.Scroll takes (horizontal, vertical) — see UIAutomationClient.h
+                if (UiaNativeBridge.ScrollPattern(native, horiz, vert))
+                    return PatternResult.Success();
+                // Scroll() not available, continue to percent fallback
+            }
+
+            // Percent fallback: map amount 1-20 to 5-100 percent.
+            double percent = Math.Min(amount * 5.0, 100.0);
+
+            // For decrement directions, subtract from 100 (scroll down means increase percent visibility).
+            if (direction == ScrollDirection.Up || direction == ScrollDirection.Left)
+                percent = 100.0 - percent;
+
+            double vertPct = direction == ScrollDirection.Up || direction == ScrollDirection.Down ? percent : 0;
+            double horizPct = direction == ScrollDirection.Left || direction == ScrollDirection.Right ? percent : 0;
+
+            // COM IScrollPattern.SetScrollPercent takes (horizontal, vertical) — see UIAutomationClient.h
+            return UiaNativeBridge.SetScrollPercent(native, horizPct, vertPct)
+                ? PatternResult.Success()
+                : PatternResult.Failure("Scroll failed: ScrollPattern not available");
+        }
+        catch (Exception ex)
+        {
+            return PatternResult.Failure($"Scroll failed: {ex.Message}");
         }
     }
 

@@ -160,6 +160,25 @@ public sealed class InputPlanExecutor : IDryRunExecutor
                 return;
 
             case "scroll":
+            {
+                // Scroll parameters: direction (up/down/left/right), amount (1-20, default 3)
+                string directionStr = RequireString(args, "direction");
+                ScrollDirection direction = directionStr.ToLowerInvariant() switch
+                {
+                    "up" => ScrollDirection.Up,
+                    "down" => ScrollDirection.Down,
+                    "left" => ScrollDirection.Left,
+                    "right" => ScrollDirection.Right,
+                    _ => throw new PlanExecutionException($"scroll direction must be up/down/left/right (got '{directionStr}')")
+                };
+                int amount = args["amount"]?.GetValue<int?>() ?? 3;
+                if (amount < 1 || amount > 20)
+                    throw new PlanExecutionException($"scroll amount must be between 1 and 20 (got {amount})");
+
+                Dispatch(BuildScrollRequest(direction, amount, RequireElement(elementRef)));
+                return;
+            }
+
             case "drag":
             case "open":
             default:
@@ -203,6 +222,19 @@ public sealed class InputPlanExecutor : IDryRunExecutor
             Text = text,
             VirtualKey = virtualKey,
             TargetWindow = RootWindow(),
+        };
+    }
+
+    private InputRequest BuildScrollRequest(ScrollDirection direction, int amount, IUIElement element)
+    {
+        return new InputRequest
+        {
+            Kind = InputActionKind.Scroll,
+            Mode = InputMode.Background,
+            Element = element,
+            TargetWindow = RootWindow(),
+            ScrollDirection = direction,
+            ScrollAmount = amount
         };
     }
 

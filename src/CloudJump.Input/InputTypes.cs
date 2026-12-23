@@ -46,7 +46,10 @@ public enum InputActionKind
     TypeText,
 
     /// <summary>Press one key (down/up pair).</summary>
-    PressKey
+    PressKey,
+
+    /// <summary>Scroll the element (ScrollPattern).</summary>
+    Scroll
 }
 
 /// <summary>
@@ -74,6 +77,12 @@ public sealed class InputRequest
 
     /// <summary>When true, the key stays held after the down/up pair so the safety layer can release it later.</summary>
     public bool Hold { get; init; }
+
+    /// <summary>Direction for Scroll (up/down/left/right).</summary>
+    public ScrollDirection? ScrollDirection { get; init; }
+
+    /// <summary>Amount for Scroll (1-20, maps to Large/Small increments or percent).</summary>
+    public int? ScrollAmount { get; init; }
 }
 
 /// <summary>

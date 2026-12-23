@@ -20,8 +20,10 @@ public sealed class FakeUIAPatternDriver : IUIAPatternDriver
     public int ExpandCollapseCount { get; private set; }
     public int SetValueCount { get; private set; }
     public int FocusCount { get; private set; }
+    public int ScrollCount { get; private set; }
     public List<string> SetValueCalls { get; } = new();
     public List<bool> ExpandCollapseStates { get; } = new();
+    public List<(ScrollDirection Direction, int Amount)> ScrollCalls { get; } = new();
 
     /// <summary>Per-element centers (defaults to (100,100) when unset).</summary>
     public Dictionary<object, Point> ElementCenters { get; } = new();
@@ -94,5 +96,13 @@ public sealed class FakeUIAPatternDriver : IUIAPatternDriver
     public Point GetElementCenter(IUIElement element)
     {
         return ElementCenters.TryGetValue(element.NativeHandle, out var p) ? p : DefaultCenter;
+    }
+
+    public PatternResult Scroll(IUIElement element, ScrollDirection direction, int amount)
+    {
+        Calls.Add((PatternKind.Scroll, element.NativeHandle));
+        ScrollCount++;
+        ScrollCalls.Add((direction, amount));
+        return MakeCallsFail ? PatternResult.Failure("forced failure") : PatternResult.Success();
     }
 }

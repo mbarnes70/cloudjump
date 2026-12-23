@@ -14,7 +14,17 @@ public enum PatternKind
     SelectionItem,
     ExpandCollapse,
     Value,
-    Focus
+    Focus,
+    Scroll
+}
+
+/// <summary>Direction for scroll operations.</summary>
+public enum ScrollDirection
+{
+    Up,
+    Down,
+    Left,
+    Right
 }
 
 /// <summary>Outcome of one UIA pattern call.</summary>
@@ -54,4 +64,7 @@ public interface IUIAPatternDriver
 
     /// <summary>Center of the element's bounding rect in physical screen pixels.</summary>
     Point GetElementCenter(IUIElement element);
+
+    /// <summary>ScrollPattern.Scroll — scroll the element by amount.</summary>
+    PatternResult Scroll(IUIElement element, ScrollDirection direction, int amount);
 }

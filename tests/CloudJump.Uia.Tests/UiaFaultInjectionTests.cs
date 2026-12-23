@@ -74,23 +74,24 @@ public sealed class UiaFaultInjectionTests
     }
 
     /// <summary>Pattern driver whose Invoke call simulates a disposed COM object.</summary>
-    private sealed class DisposedPatternDriver : IUIAPatternDriver
-    {
-        private readonly FakeUIAPatternDriver _inner = new();
+        private sealed class DisposedPatternDriver : IUIAPatternDriver
+        {
+            private readonly FakeUIAPatternDriver _inner = new();
 
-        // The element still LOOKS interactive (pattern query succeeds);
-        // only the actual pattern call hits the disposed COM object.
-        public bool Supports(IUIElement element, PatternKind kind) =>
-            kind == PatternKind.Invoke || _inner.Supports(element, kind);
-        public PatternResult Invoke(IUIElement element) =>
-            throw new ObjectDisposedException(nameof(DisposedPatternDriver), "COM object has been disposed");
-        public PatternResult Toggle(IUIElement element) => _inner.Toggle(element);
-        public PatternResult SelectItem(IUIElement element) => _inner.SelectItem(element);
-        public PatternResult SetExpandCollapse(IUIElement element, bool expanded) => _inner.SetExpandCollapse(element, expanded);
-        public PatternResult SetValue(IUIElement element, string value) => _inner.SetValue(element, value);
-        public PatternResult SetFocus(IUIElement element) => _inner.SetFocus(element);
-        public Point GetElementCenter(IUIElement element) => _inner.GetElementCenter(element);
-    }
+            // The element still LOOKS interactive (pattern query succeeds);
+            // only the actual pattern call hits the disposed COM object.
+            public bool Supports(IUIElement element, PatternKind kind) =>
+                kind == PatternKind.Invoke || _inner.Supports(element, kind);
+            public PatternResult Invoke(IUIElement element) =>
+                throw new ObjectDisposedException(nameof(DisposedPatternDriver), "COM object has been disposed");
+            public PatternResult Toggle(IUIElement element) => _inner.Toggle(element);
+            public PatternResult SelectItem(IUIElement element) => _inner.SelectItem(element);
+            public PatternResult SetExpandCollapse(IUIElement element, bool expanded) => _inner.SetExpandCollapse(element, expanded);
+            public PatternResult SetValue(IUIElement element, string value) => _inner.SetValue(element, value);
+            public PatternResult SetFocus(IUIElement element) => _inner.SetFocus(element);
+            public PatternResult Scroll(IUIElement element, ScrollDirection direction, int amount) => _inner.Scroll(element, direction, amount);
+            public Point GetElementCenter(IUIElement element) => _inner.GetElementCenter(element);
+        }
 
     /// <summary>Gate that always allows (copied contract from Brain.Tests/Planner).</summary>
     private sealed class AllowingGate : IActionGate
