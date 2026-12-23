@@ -16,6 +16,7 @@
     <ProjectReference Include="..\CloudJump.Uia\CloudJump.Uia.csproj" />
     <ProjectReference Include="..\CloudJump.Brain\CloudJump.Brain.csproj" />
     <ProjectReference Include="..\CloudJump.Capture\CloudJump.Capture.csproj" />
+    <ProjectReference Include="..\CloudJump.Actions\CloudJump.Actions.csproj" />
   </ItemGroup>
 
 </Project>

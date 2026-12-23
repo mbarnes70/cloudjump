@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using CloudJump.Actions;
 using CloudJump.Brain;
 using CloudJump.Brain.Planner;
 using CloudJump.Capture;
@@ -84,10 +85,13 @@ public sealed class McpSession : IDisposable
             var elementProviderForReal = new McpElementProvider(adapter, () => GetForegroundWindow());
             
             // Direct construction of InputPlanExecutor (public in CloudJump.Brain)
-            executor = new InputPlanExecutor(
+            var innerExecutor = new InputPlanExecutor(
                 adapter: adapter,
                 input: input,
                 rootWindowProvider: () => GetForegroundWindow());
+            
+            // Wrap with ActionDispatchExecutor to handle scroll/open without unfreezing
+            executor = new ActionDispatchExecutor(innerExecutor, _safetyService, adapter, () => GetForegroundWindow());
             
             // Replace the empty provider with the real one for Background mode
             elementProvider = elementProviderForReal;

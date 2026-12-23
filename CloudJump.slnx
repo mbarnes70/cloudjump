@@ -1,5 +1,11 @@
 <Solution>
-  <Folder Name="/src/" />
+  <Folder Name="/src/">
+    <Project Path="src/CloudJump.Actions/CloudJump.Actions.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CloudJump.Actions.Tests/CloudJump.Actions.Tests.csproj" />
+    <Project Path="tests/CloudJump.App.Tests/CloudJump.App.Tests.csproj" />
+  </Folder>
   <Project Path="src/CloudJump.App/CloudJump.App.csproj" />
   <Project Path="src/CloudJump.Core/CloudJump.Core.csproj" />
   <Project Path="src/CloudJump.Protocol/CloudJump.Protocol.csproj" />

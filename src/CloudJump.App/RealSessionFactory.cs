@@ -6,6 +6,7 @@
 // Used when SessionMode is Background or Drive (with opt-in).
 
 using System;
+using CloudJump.Actions;
 using CloudJump.Brain.Planner;
 using CloudJump.Input;
 using CloudJump.Safety;
@@ -44,7 +45,8 @@ namespace CloudJump.App
         }
 
         /// <summary>
-        /// Creates an InputPlanExecutor that drives input through the gated InputService.
+        /// Creates an ActionDispatchExecutor that handles scroll/open locally
+        /// and delegates other actions to the frozen InputPlanExecutor.
         /// </summary>
         /// <param name="targetHwnd">The target window handle for element resolution.</param>
         public IDryRunExecutor CreateExecutor(IntPtr targetHwnd)
@@ -102,12 +104,15 @@ namespace CloudJump.App
             if (executorType == null)
                 throw new InvalidOperationException("InputPlanExecutor not found in CloudJump.Brain assembly");
 
-            return (IDryRunExecutor)Activator.CreateInstance(
+            var innerExecutor = (IDryRunExecutor)Activator.CreateInstance(
                 executorType,
                 _adapter,
                 _input,
                 () => targetHwnd,
                 (Func<IReadOnlyList<UiaNode>>)CreateSnapshot)!;
+
+            // Wrap with ActionDispatchExecutor to handle scroll/open without unfreezing
+            return new ActionDispatchExecutor(innerExecutor, _safety, _adapter, () => targetHwnd);
         }
 
         private static IUIAutomationAdapter CreateRealAdapter()

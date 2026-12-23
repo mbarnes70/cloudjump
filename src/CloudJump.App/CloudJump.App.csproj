@@ -53,5 +53,6 @@
     <ProjectReference Include="..\CloudJump.Input\CloudJump.Input.csproj" />
     <ProjectReference Include="..\CloudJump.Capture\CloudJump.Capture.csproj" />
     <ProjectReference Include="..\CloudJump.Voice\CloudJump.Voice.csproj" />
+    <ProjectReference Include="..\CloudJump.Actions\CloudJump.Actions.csproj" />
   </ItemGroup>
 </Project>

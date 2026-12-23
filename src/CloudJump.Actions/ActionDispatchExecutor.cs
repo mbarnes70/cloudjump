@@ -1,0 +1,246 @@
+using System.Diagnostics;
+using System.Text.Json.Nodes;
+using CloudJump.Brain.Planner;
+using CloudJump.Core.Settings;
+using CloudJump.Input;
+using CloudJump.Safety;
+using CloudJump.Uia;
+
+namespace CloudJump.Actions;
+
+/// <summary>
+/// A non-frozen composite executor that handles "scroll" and "open" locally
+/// and delegates all other actions (click, type, press, wait, inspect, done)
+/// to the frozen <see cref="InputPlanExecutor"/>.
+/// This enables V1.1 scroll/open without unfreezing any project.
+/// </summary>
+public sealed class ActionDispatchExecutor : IDryRunExecutor
+{
+    private readonly IDryRunExecutor _inner;
+    private readonly SafetyService _safety;
+    private readonly Func<IntPtr>? _rootWindowProvider;
+    private readonly IUIAutomationAdapter _adapter;
+
+    private readonly List<DryRunAction> _actions = [];
+
+    public ActionDispatchExecutor(
+        IDryRunExecutor inner,
+        SafetyService safety,
+        IUIAutomationAdapter adapter,
+        Func<IntPtr>? rootWindowProvider = null)
+    {
+        _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        _safety = safety ?? throw new ArgumentNullException(nameof(safety));
+        _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
+        _rootWindowProvider = rootWindowProvider;
+    }
+
+    public async Task<DryRunAction> ExecuteAsync(
+        int turnNumber,
+        string callId,
+        string toolName,
+        JsonObject arguments,
+        string? elementRef,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        ArgumentException.ThrowIfNullOrEmpty(callId);
+        ArgumentException.ThrowIfNullOrEmpty(toolName);
+
+        var action = new DryRunAction
+        {
+            TurnNumber = turnNumber,
+            ActionType = toolName,
+            Parameters = arguments,
+            ElementRef = elementRef,
+            TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            CallId = callId,
+        };
+
+        try
+        {
+            switch (toolName)
+            {
+                case "scroll":
+                    await ExecuteScrollAsync(arguments, elementRef, ct);
+                    break;
+                case "open":
+                    await ExecuteOpenAsync(arguments, ct);
+                    break;
+                default:
+                    // Delegate to the frozen executor for all other actions
+                    await _inner.ExecuteAsync(turnNumber, callId, toolName, arguments, elementRef, ct);
+                    break;
+            }
+        }
+        catch (PlanExecutionException)
+        {
+            _actions.Add(action);
+            throw;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new PlanExecutionException($"{toolName} failed: {ex.Message}", ex);
+        }
+
+        _actions.Add(action);
+        return action;
+    }
+
+    public IReadOnlyList<DryRunAction> GetRecordedActions() => _actions.AsReadOnly();
+
+    public void Clear() => _actions.Clear();
+
+    private async Task ExecuteScrollAsync(JsonObject args, string? elementRef, CancellationToken ct)
+    {
+        // Parse arguments: direction (up/down), element (#N), amount (optional)
+        string direction = args["direction"]?.ToString()?.ToLowerInvariant() ?? "down";
+        int amount = args["amount"]?.GetValue<int?>() ?? 3; // default 3 key presses
+
+        if (direction is not ("up" or "down"))
+            throw new PlanExecutionException($"scroll direction must be 'up' or 'down' (got '{direction}')");
+
+        if (amount <= 0)
+            throw new PlanExecutionException($"scroll amount must be > 0 (got {amount})");
+
+        // Check safety gate with ActionIntent for scroll
+        var intent = new ActionIntent("scroll", Target: elementRef ?? "viewport", Detail: $"direction={direction}, amount={amount}");
+        var assessment = await _safety.AssessAsync(intent, ct);
+
+        // Apply mode rules (mirror SafetyService.Decide logic for DryRun/Guide/Background/Drive)
+        var mode = _safety.Mode;
+        if (mode == SessionMode.DryRun)
+        {
+            // Dry-run: record only, don't execute
+            return;
+        }
+
+        if (mode == SessionMode.Guide && assessment.NeedsConfirmation)
+        {
+            bool confirmed = await _safety.ConfirmIfNeededAsync(intent, ct: ct);
+            if (!confirmed)
+                throw new PlanExecutionException("scroll vetoed by user (guide mode)");
+        }
+
+        // Synchronous safety gate veto for stopped session (critical for all modes)
+        // Note: SafetyService.Decide also checks mode and vetoes Guide/DryRun, but:
+        // - DryRun returns early above
+        // - Guide mode uses async confirmation flow; Decide would veto "guide mode never acts"
+        // So only call Decide for Background/Drive where it checks stopped/password-field without mode veto.
+        // For Guide mode, manually check stopped state since async confirmation already happened.
+        if (_safety.IsStopped)
+            throw new PlanExecutionException($"safety gate vetoed scroll: session stopped ({_safety.CurrentStopReason})");
+
+        // For Background/Drive modes, also run the full sync gate check (password field, mode compatibility)
+        if (mode == SessionMode.Background || mode == SessionMode.Drive)
+        {
+            uint vk = direction == "down" ? 0x22u : 0x21u; // VK_PAGE_DOWN : VK_PAGE_UP
+            IntPtr targetWindow = _rootWindowProvider?.Invoke() ?? IntPtr.Zero;
+            var gateRequest = new InputRequest
+            {
+                Kind = InputActionKind.PressKey,
+                Mode = InputMode.Background,
+                Element = null, // Will be resolved by inner executor
+                VirtualKey = vk,
+                TargetWindow = targetWindow,
+            };
+            var gateDecision = _safety.Decide(gateRequest);
+            if (!gateDecision.Allowed)
+                throw new PlanExecutionException($"safety gate vetoed scroll: {gateDecision.Reason ?? "no reason given"}");
+        }
+
+        // Execute the scroll via keyboard keys (PageDown/PageUp) through inner executor's press path
+        await PerformScrollAsync(direction, amount, elementRef, ct);
+    }
+
+    private async Task ExecuteOpenAsync(JsonObject args, CancellationToken ct)
+    {
+        // Parse arguments: target (app|folder|url|mailto)
+        string target = args["target"]?.ToString() ?? "";
+
+        if (string.IsNullOrWhiteSpace(target))
+            throw new PlanExecutionException("open target is required but missing or empty");
+
+        // Check safety gate with ActionIntent for open
+        var intent = new ActionIntent("open", Target: target, Detail: "launch application/folder/url");
+        var assessment = await _safety.AssessAsync(intent, ct);
+
+        var mode = _safety.Mode;
+        if (mode == SessionMode.DryRun)
+        {
+            // Dry-run: record only, don't execute
+            return;
+        }
+
+        if (mode == SessionMode.Guide && assessment.NeedsConfirmation)
+        {
+            bool confirmed = await _safety.ConfirmIfNeededAsync(intent, ct: ct);
+            if (!confirmed)
+                throw new PlanExecutionException("open vetoed by user (guide mode)");
+        }
+
+        // Synchronous safety gate veto for stopped session (critical for all modes)
+        if (_safety.IsStopped)
+            throw new PlanExecutionException($"safety gate vetoed open: session stopped ({_safety.CurrentStopReason})");
+
+        // For Background/Drive modes, also run the full sync gate check
+        if (mode == SessionMode.Background || mode == SessionMode.Drive)
+        {
+            IntPtr targetWindow = _rootWindowProvider?.Invoke() ?? IntPtr.Zero;
+            var gateRequest = new InputRequest
+            {
+                Kind = InputActionKind.Invoke, // Open is a launch action, closest to Invoke
+                Mode = InputMode.Background,
+                Element = null,
+                TargetWindow = targetWindow,
+            };
+            var gateDecision = _safety.Decide(gateRequest);
+            if (!gateDecision.Allowed)
+                throw new PlanExecutionException($"safety gate vetoed open: {gateDecision.Reason ?? "no reason given"}");
+        }
+
+        // Execute the open
+        await PerformOpenAsync(target, ct);
+    }
+
+    private async Task PerformScrollAsync(string direction, int amount, string? elementRef, CancellationToken ct)
+    {
+        // Translate scroll to keyboard PageDown/PageUp key presses via the inner executor's "press" action
+        // This uses the existing gated keyboard input path (InputService -> SafetyService.Decide -> InputService.BackgroundRawKeyAsync)
+        string key = direction == "down" ? "pagedown" : "pageup";
+
+        for (int i = 0; i < amount; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            // Delegate each key press to the frozen inner executor (which routes through InputService)
+            var pressArgs = new JsonObject { ["keys"] = JsonValue.Create(key) };
+            await _inner.ExecuteAsync(0, $"{elementRef ?? "viewport"}-scroll-{i}", "press", pressArgs, elementRef, ct);
+
+            await Task.Delay(10, ct); // Small delay between key presses
+        }
+    }
+
+    private async Task PerformOpenAsync(string target, CancellationToken ct)
+    {
+        // Use Process.Start with UseShellExecute for URLs, folders, apps, mailto:
+        var psi = new ProcessStartInfo
+        {
+            FileName = target,
+            UseShellExecute = true, // Required for URLs, folders, mailto:, app names
+            Verb = "open"
+        };
+
+        try
+        {
+            Process.Start(psi);
+        }
+        catch (Exception ex)
+        {
+            throw new PlanExecutionException($"failed to open '{target}': {ex.Message}", ex);
+        }
+
+        // Small delay to let the target start
+        await Task.Delay(200, ct);
+    }
+}
