@@ -63,3 +63,68 @@ practice. This is NOT a release — no tag, no release assets, no announcement
 (D-02 gate intact). Worker probe junk (.inspect/, InspectTypes.cs — F2's
 reflection probes for the ScrollPattern interop types, run finished) deleted
 from the tree root to keep git status clean.
+
+## D-08 (2026-12-23 03:45) — Guide-mode alignment: scroll AND open fail-closed in Guide
+QA `t_34a4aad9` (completed 03:29, verdict "conditionally shippable") confirmed the
+round-1 kill-switch bypass is closed, but flagged the residual Guide-mode divergence:
+(i) Guide+confirmed `scroll` delegates presses to the inner frozen executor where
+`SafetyService.Decide` vetoes ALL Guide input ("guide mode never acts",
+SafetyService.cs:166) → confirmation is dead code, user gets a confusing downstream
+failure; (ii) Guide+confirmed `open` EXECUTES Process.Start — the only acting path
+in Guide mode anywhere in the system. Decision: ALIGN WITH THE FROZEN GATE — in
+Guide mode both scroll and open are rejected BEFORE any confirmation prompt.
+Rationale: the frozen "guide never acts" invariant is the authoritative safety
+contract; A+B's deliberate divergence (ADE:125-130 comment) was never blessed by
+the user or the V1.1 spec, is internally inconsistent (open executes, scroll
+doesn't), and aligning is fail-closed + removes dead code. Alternative (bless the
+deviation / make Guide a confirm-then-execute mode) is a PRODUCT decision — added
+to the user-review list; if the user wants it, it ships as an explicit spec
+amendment later, not an overnight unilateral change. Fix batch filed to F1 (A+B
+owner) together with QA findings F4 (amount cap 1–20 + recorded validation errors
++ turn-number pass-through) and F5-a (test side effect: the Guide-open test
+performs a REAL Process.Start and empirically spawns msedge.exe on every suite
+run — injectable launcher seam required; two stray msedge.exe PIDs observed after
+QA's 01:49 run, confirmed exited by 03:49).
+
+## D-09 (2026-12-23 03:50) — D2 proposal review verdict: REVISION required, D-phase2 stays gated
+Orchestrator reviewed docs/PROPOSAL-coordinate-input.md (F3's D1-REDO delivery,
+01039fa). Direction sound (ledger pairing + ForceReleaseAll, per-waypoint
+elevation/ownership re-checks, kill-switch default false, phased plan). TWO
+BLOCKERS: (1) frozen-project contradiction — header claims "ZERO frozen edits" but
+P1/P2/P3 add files to and edit RealInputSink + FakeInputSink INSIDE the frozen
+CloudJump.Input project; revision must either request an explicit ADDITIVE-ONLY,
+coordinate-scoped unfreeze (D-03 protocol: orchestrator line-reviews the frozen
+diff pre-commit; InputService/SafetyService/Brain/Uia untouched) or re-architect
+all coordinate code into a non-frozen project. (2) Gate bypass — §2.4 has
+ActionDispatchExecutor calling the RealInputSink overload DIRECTLY after
+"safety pre-checks", skipping InputService's Validate + Decide + elevation +
+ownership gate; the coordinate path must go through a gated seam. Also §6 P10
+(DESIGN.md §6.3 edit) reassigned to orchestrator (workers never edit
+orchestrator-owned docs). Revision task filed to F3; parallel read-only
+citation fact-check filed to F4 (light, within D-05 cap now that QA is done).
+D-phase2 implementation scheduled ONLY after the revision passes review.
+
+## D-10 (2026-12-23 03:55) — QA routing + C-TESTS verified/committed + F3 finding → user review
+QA findings routed: F1 (mouse-wheel) confirmed FIXED in committed code; F2
+residual → D-08; F4 residual (no amount cap vs C's 1–20; double-recording with
+turnNumber 0; unrecorded parse errors) + F5-a (real browser launch from a unit
+test) → F1 fix batch (D-08); F6 test-gap backlog (amount shapes, target shapes,
+direction casing, delegation edges, duplicate test) → folded into the F1 fix
+batch where cheap, remainder stays a future tests task; F3 (MED-HIGH, `open` has
+no target validation — arbitrary ShellExecute, prompt-injection → arbitrary-exec
+vector, dangerous targets unconfirmed in Background/Drive) → NOT an overnight
+code change: it's a product/safety-policy decision (which schemes need
+confirmation in which modes). A docs-only policy proposal task filed to F3
+(docs/PROPOSAL-open-target-validation.md: threat model, gating audit, options,
+recommendation) and F3 added to the user-review list alongside the D-02 ship gate.
+Mitigating facts verified: Arguments never passed (FileName only), kill-switch +
+Decide still apply, no parity regression vs V1, V1.1 ship gated on user review.
+C-TESTS `t_84ae3ae9` (F2) completed 03:39 and VERIFIED per protocol: 24 new tests
+diff-reviewed (substantive asserts: Validate direction/amount 0/21, background
+dispatch, Drive rejection, pattern-precedence dispatch, direction mapping,
+Supports-false/driver-throw fallbacks, stale-ref, element-disappeared); zero
+frozen diff; Input.Tests 47/47, Brain.Tests 195/195, FULL SUITE 946/946 green
+(Release) re-run by orchestrator → committed `648f763`. F2's honest disclosure
+accepted: RealUIAPatternDriver amount-mapping tests skipped because the fake
+already maps internally and extraction from src/ was out of scope for a
+tests-only task (correct call; optional future test work).
