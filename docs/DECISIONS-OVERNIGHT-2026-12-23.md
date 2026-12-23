@@ -344,3 +344,31 @@ protocol (worker done ≠ evidence).
 - **Contingency (next tick):** if the 3rd attempt crashes again, DECOMPOSE the drag work into
   smaller edits OR have the orchestrator carefully fix the entangled file (preserving F2's
   Tier 2). Do not leave the tree RED indefinitely. Supersedes D-19's 'wait for F1 run 2'.
+
+## D-21 (2026-12-23 ~12:10) — T3 proposal committed `38f4132`; T1 build-blocker found; systemic 'owner admission settled failed' crash pattern
+
+- **F3 FB T3 (t_ee3a9377) VERIFIED + proposal committed `38f4132`:** `docs/PROPOSAL-whisper-setup.md`
+  (340 lines, 7 sections: bundle whisper-server.exe + SHA-256 pinning, model choice, runtime model
+  manager, probe existing installs, uninstall policy, integration map, deliverables). ZERO code per
+  wall. Licensing consistent with F4 probe.
+- **T3 wall was an orchestrator filing error:** T3's stated ownership (AppThemeResources.xaml /
+  App.xaml) does not exist in the tree. The only user-visible "pill" strings lived in
+  `src/CloudJump.App/MainWindow.xaml`, so T3's FB-5 de-jargon edits (2 tooltips) landed there —
+  entangled with T1/F1's in-progress MainWindow.xaml rewrite. Those edits commit WITH T1. Flagged
+  to F3; not F3's fault.
+- **NEW BLOCKER — T1 (t_31e06aca, F1, running ~1.9h) cannot build App:** `CloudJump.App.csproj`
+  references `CloudJump.Actions`, which is broken (undefined `UiaElementState`/`ElementInfo`,
+  ActionDispatchExecutor.cs:609/612, F1's uncommitted t_05e9f38c work). So T1's Settings UI cannot
+  be build-verified until the Actions file compiles. This DEEPENS the serialization problem: the
+  broken Actions file now blocks T1 (App build), T2 (Actions tests), and the whole-repo build.
+- **SYSTEMIC CRASH PATTERN:** "owner admission settled failed" (exit code 1) hit F1 twice on
+  t_05e9f38c (~1.9h, ~2.0h) AND F3 once on T3 run #260 (3155s, then run #261 succeeded). This is
+  an infra/dispatcher issue (shared Qwen4 box load?), NOT task-specific. Retry-after-crash works
+  (F3 run #261). Keep retrying with guidance; do not treat as worker defect.
+- **Action: reassigned t_05e9f38c to freellmapi-3** (F3 free after T3; F1 busy on T1/App). F3 gets
+  the guided 3rd attempt: targeted in-place patches to ActionDispatchExecutor.cs (NOT full rewrite),
+  preserve F2 Tier-2 symbols, own src/CloudJump.Actions/** ONLY. Parallelizes the unblock: F3→Actions,
+  F1→App (T1), no file collision. Dispatcher should claim it next pass.
+- **Next:** F3 greens the Actions file (unblocks T1 App build + T2 Actions tests + whole-repo build).
+  If F3's attempt crashes again (systemic 'owner admission settled failed'), orchestrator fixes
+  ActionDispatchExecutor.cs directly next tick (preserve F2 Tier-2). Contingency from D-20.
