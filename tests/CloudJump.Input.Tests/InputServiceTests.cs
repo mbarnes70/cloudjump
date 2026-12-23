@@ -737,6 +737,56 @@ public class InputServiceTests
     }
 
     [Fact]
+    public async Task Background_Scroll_Amount1_Accepted()
+    {
+        var (driver, sink, svc, _) = Make();
+        var el = El("scroll5");
+        driver.Support(el, PatternKind.Scroll);
+
+        var req = new InputRequest
+        {
+            Kind = InputActionKind.Scroll,
+            Mode = InputMode.Background,
+            Element = el,
+            ScrollDirection = ScrollDirection.Down,
+            ScrollAmount = 1,
+            TargetWindow = new IntPtr(0x42),
+        };
+
+        var result = await svc.ExecuteAsync(req);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(InputPathUsed.Pattern, result.Path);
+        Assert.Equal(1, driver.ScrollCount);
+        Assert.Contains((ScrollDirection.Down, 1), driver.ScrollCalls);
+    }
+
+    [Fact]
+    public async Task Background_Scroll_Amount20_Accepted()
+    {
+        var (driver, sink, svc, _) = Make();
+        var el = El("scroll6");
+        driver.Support(el, PatternKind.Scroll);
+
+        var req = new InputRequest
+        {
+            Kind = InputActionKind.Scroll,
+            Mode = InputMode.Background,
+            Element = el,
+            ScrollDirection = ScrollDirection.Up,
+            ScrollAmount = 20,
+            TargetWindow = new IntPtr(0x42),
+        };
+
+        var result = await svc.ExecuteAsync(req);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(InputPathUsed.Pattern, result.Path);
+        Assert.Equal(1, driver.ScrollCount);
+        Assert.Contains((ScrollDirection.Up, 20), driver.ScrollCalls);
+    }
+
+    [Fact]
     public async Task Background_Scroll_FallsBackToUnsupported_WhenPatternMissing()
     {
         var (driver, sink, svc, _) = Make();

@@ -302,6 +302,44 @@ public class InputPlanExecutorTests
         Assert.Equal(3, f.Gate.Requests[0].ScrollAmount);
     }
 
+    [Fact]
+    public async Task Scroll_Amount1_Accepted()
+    {
+        var f = Make();
+        var el = f.Adapter.CreateElement("list", "List", isInteractive: true);
+        f.Adapter.SetRootChildren(el);
+        f.Driver.Support(el, PatternKind.Scroll);
+        var snapshot = SnapshotFrom(el);
+        var exec = new InputPlanExecutor(f.Adapter, f.Service, () => new IntPtr(0x42), () => snapshot);
+
+        var args = new JsonObject { ["direction"] = "down", ["amount"] = 1 };
+        await exec.ExecuteAsync(1, "s6", "scroll", args, "#1", CancellationToken.None);
+
+        Assert.Equal(1, f.Driver.ScrollCount);
+        Assert.Contains((ScrollDirection.Down, 1), f.Driver.ScrollCalls);
+        Assert.Equal(ScrollDirection.Down, f.Gate.Requests[0].ScrollDirection);
+        Assert.Equal(1, f.Gate.Requests[0].ScrollAmount);
+    }
+
+    [Fact]
+    public async Task Scroll_Amount20_Accepted()
+    {
+        var f = Make();
+        var el = f.Adapter.CreateElement("list", "List", isInteractive: true);
+        f.Adapter.SetRootChildren(el);
+        f.Driver.Support(el, PatternKind.Scroll);
+        var snapshot = SnapshotFrom(el);
+        var exec = new InputPlanExecutor(f.Adapter, f.Service, () => new IntPtr(0x42), () => snapshot);
+
+        var args = new JsonObject { ["direction"] = "up", ["amount"] = 20 };
+        await exec.ExecuteAsync(1, "s7", "scroll", args, "#1", CancellationToken.None);
+
+        Assert.Equal(1, f.Driver.ScrollCount);
+        Assert.Contains((ScrollDirection.Up, 20), f.Driver.ScrollCalls);
+        Assert.Equal(ScrollDirection.Up, f.Gate.Requests[0].ScrollDirection);
+        Assert.Equal(20, f.Gate.Requests[0].ScrollAmount);
+    }
+
     // ===== Fail-closed: invalid arguments =====
 
     [Fact]
@@ -315,7 +353,7 @@ public class InputPlanExecutorTests
 
         var args = new JsonObject { ["direction"] = "sideways", ["amount"] = 3 };
         var ex = await Assert.ThrowsAsync<PlanExecutionException>(() =>
-            exec.ExecuteAsync(1, "s6", "scroll", args, "#1", CancellationToken.None));
+            exec.ExecuteAsync(1, "s8", "scroll", args, "#1", CancellationToken.None));
 
         Assert.Contains("direction must be up/down/left/right", ex.Reason);
         Assert.Empty(f.Driver.Calls);
@@ -332,7 +370,7 @@ public class InputPlanExecutorTests
 
         var args = new JsonObject { ["direction"] = "down", ["amount"] = 0 };
         var ex = await Assert.ThrowsAsync<PlanExecutionException>(() =>
-            exec.ExecuteAsync(1, "s7", "scroll", args, "#1", CancellationToken.None));
+            exec.ExecuteAsync(1, "s9", "scroll", args, "#1", CancellationToken.None));
 
         Assert.Contains("between 1 and 20", ex.Reason);
         Assert.Empty(f.Driver.Calls);
@@ -349,7 +387,7 @@ public class InputPlanExecutorTests
 
         var args = new JsonObject { ["direction"] = "down", ["amount"] = 21 };
         var ex = await Assert.ThrowsAsync<PlanExecutionException>(() =>
-            exec.ExecuteAsync(1, "s8", "scroll", args, "#1", CancellationToken.None));
+            exec.ExecuteAsync(1, "s10", "scroll", args, "#1", CancellationToken.None));
 
         Assert.Contains("between 1 and 20", ex.Reason);
         Assert.Empty(f.Driver.Calls);
@@ -366,7 +404,7 @@ public class InputPlanExecutorTests
 
         var args = new JsonObject { ["amount"] = 3 };
         var ex = await Assert.ThrowsAsync<PlanExecutionException>(() =>
-            exec.ExecuteAsync(1, "s9", "scroll", args, "#1", CancellationToken.None));
+            exec.ExecuteAsync(1, "s11", "scroll", args, "#1", CancellationToken.None));
 
         Assert.Contains("direction", ex.Reason, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(f.Driver.Calls);
@@ -375,79 +413,79 @@ public class InputPlanExecutorTests
     // ===== Fail-closed: unsupported patterns =====
 
     [Fact]
-        public async Task Scroll_Fails_WhenPatternNotSupported()
-        {
-            var f = Make();
-            var el = f.Adapter.CreateElement("list", "List", isInteractive: true);
-            f.Adapter.SetRootChildren(el);
-            // No Scroll support
-            var snapshot = SnapshotFrom(el);
-            var exec = new InputPlanExecutor(f.Adapter, f.Service, () => new IntPtr(0x42), () => snapshot);
+    public async Task Scroll_Fails_WhenPatternNotSupported()
+    {
+        var f = Make();
+        var el = f.Adapter.CreateElement("list", "List", isInteractive: true);
+        f.Adapter.SetRootChildren(el);
+        // No Scroll support
+        var snapshot = SnapshotFrom(el);
+        var exec = new InputPlanExecutor(f.Adapter, f.Service, () => new IntPtr(0x42), () => snapshot);
 
-            var args = new JsonObject { ["direction"] = "down", ["amount"] = 3 };
-            var ex = await Assert.ThrowsAsync<PlanExecutionException>(() =>
-                exec.ExecuteAsync(1, "s10", "scroll", args, "#1", CancellationToken.None));
+        var args = new JsonObject { ["direction"] = "down", ["amount"] = 3 };
+        var ex = await Assert.ThrowsAsync<PlanExecutionException>(() =>
+            exec.ExecuteAsync(1, "s12", "scroll", args, "#1", CancellationToken.None));
 
-            Assert.Contains("Scroll failed", ex.Reason);
-            Assert.Empty(f.Driver.Calls);
-            Assert.Empty(f.Sink.AllSentRecords);
-        }
+        Assert.Contains("Scroll failed", ex.Reason);
+        Assert.Empty(f.Driver.Calls);
+        Assert.Empty(f.Sink.AllSentRecords);
+    }
 
-        [Fact]
-        public async Task Scroll_Fails_WhenDriverCallFails()
-        {
-            var f = Make();
-            var el = f.Adapter.CreateElement("list", "List", isInteractive: true);
-            f.Adapter.SetRootChildren(el);
-            f.Driver.Support(el, PatternKind.Scroll);
-            f.Driver.MakeCallsFail = true;
-            var snapshot = SnapshotFrom(el);
-            var exec = new InputPlanExecutor(f.Adapter, f.Service, () => new IntPtr(0x42), () => snapshot);
+    [Fact]
+    public async Task Scroll_Fails_WhenDriverCallFails()
+    {
+        var f = Make();
+        var el = f.Adapter.CreateElement("list", "List", isInteractive: true);
+        f.Adapter.SetRootChildren(el);
+        f.Driver.Support(el, PatternKind.Scroll);
+        f.Driver.MakeCallsFail = true;
+        var snapshot = SnapshotFrom(el);
+        var exec = new InputPlanExecutor(f.Adapter, f.Service, () => new IntPtr(0x42), () => snapshot);
 
-            var args = new JsonObject { ["direction"] = "down", ["amount"] = 3 };
-            var ex = await Assert.ThrowsAsync<PlanExecutionException>(() =>
-                exec.ExecuteAsync(1, "s11", "scroll", args, "#1", CancellationToken.None));
+        var args = new JsonObject { ["direction"] = "down", ["amount"] = 3 };
+        var ex = await Assert.ThrowsAsync<PlanExecutionException>(() =>
+            exec.ExecuteAsync(1, "s13", "scroll", args, "#1", CancellationToken.None));
 
-            Assert.Contains("Scroll failed", ex.Reason);
-            Assert.Single(exec.GetRecordedActions());
-        }
+        Assert.Contains("Scroll failed", ex.Reason);
+        Assert.Single(exec.GetRecordedActions());
+    }
 
-        // ===== Scroll: stale element refs =====
+    // ===== Scroll: stale element refs =====
 
-        [Fact]
-        public async Task Scroll_StaleRef_FailsStepWithClearReason()
-        {
-            var gone = new UiaNode { Index = 1, RuntimeId = 999, Bounds = new System.Drawing.Rectangle(0, 0, 10, 10) };
-            var f = Make();
-            var exec = new InputPlanExecutor(f.Adapter, f.Service,
-                () => new IntPtr(0x42), () => (IReadOnlyList<UiaNode>)new[] { gone });
+    [Fact]
+    public async Task Scroll_StaleRef_FailsStepWithClearReason()
+    {
+        var gone = new UiaNode { Index = 1, RuntimeId = 999, Bounds = new System.Drawing.Rectangle(0, 0, 10, 10) };
+        var f = Make();
+        var exec = new InputPlanExecutor(f.Adapter, f.Service,
+            () => new IntPtr(0x42), () => (IReadOnlyList<UiaNode>)new[] { gone });
 
-            var args = new JsonObject { ["direction"] = "down", ["amount"] = 3 };
-            var ex = await Assert.ThrowsAsync<PlanExecutionException>(() =>
-                exec.ExecuteAsync(1, "s12", "scroll", args, "#1", CancellationToken.None));
-            Assert.Contains("stale", ex.Reason, StringComparison.OrdinalIgnoreCase);
-            Assert.Empty(f.Driver.Calls);
-        }
+        var args = new JsonObject { ["direction"] = "down", ["amount"] = 3 };
+        var ex = await Assert.ThrowsAsync<PlanExecutionException>(() =>
+            exec.ExecuteAsync(1, "s14", "scroll", args, "#1", CancellationToken.None));
+        Assert.Contains("stale", ex.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(f.Driver.Calls);
+    }
 
-        [Fact]
-        public async Task Scroll_ElementVanishesBetweenSnapshotAndAction_FailsCleanly()
-        {
-            var f = Make();
-            var el = f.Adapter.CreateElement("list", "List", isInteractive: true);
-            f.Adapter.SetRootChildren(el);
-            var snapshot = SnapshotFrom(el);
-            var exec = new InputPlanExecutor(f.Adapter, f.Service, () => new IntPtr(0x42), () => snapshot);
+    [Fact]
+    public async Task Scroll_ElementVanishesBetweenSnapshotAndAction_FailsCleanly()
+    {
+        var f = Make();
+        var el = f.Adapter.CreateElement("list", "List", isInteractive: true);
+        f.Adapter.SetRootChildren(el);
+        var snapshot = SnapshotFrom(el);
+        var exec = new InputPlanExecutor(f.Adapter, f.Service, () => new IntPtr(0x42), () => snapshot);
 
-            // Make element vanish after snapshot by clearing children
-            f.Adapter.SetRootChildren(); // empty
+        // Make element vanish after snapshot by clearing children
+        f.Adapter.SetRootChildren(); // empty
 
-            var args = new JsonObject { ["direction"] = "down", ["amount"] = 3 };
-            var ex = await Assert.ThrowsAsync<PlanExecutionException>(() =>
-                exec.ExecuteAsync(1, "s13", "scroll", args, "#1", CancellationToken.None));
+        var args = new JsonObject { ["direction"] = "down", ["amount"] = 3 };
+        var ex = await Assert.ThrowsAsync<PlanExecutionException>(() =>
+            exec.ExecuteAsync(1, "s15", "scroll", args, "#1", CancellationToken.None));
 
-            Assert.Contains("Scroll failed", ex.Reason);
-            Assert.Empty(f.Driver.Calls);
-        }
+        Assert.Contains("Scroll failed", ex.Reason);
+        Assert.Empty(f.Driver.Calls);
+    }
 
     // ===== Tag / mode contract =====
 
