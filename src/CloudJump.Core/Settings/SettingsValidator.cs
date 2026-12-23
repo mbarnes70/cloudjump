@@ -47,56 +47,67 @@ public static class SettingsValidator
     {
         var errors = new List<string>();
 
-        // Provider.BaseUrl must be a valid absolute http/https URL.
-        if (string.IsNullOrWhiteSpace(settings.Provider.BaseUrl))
+        // Connections.LlmEndpoint must be a valid absolute http/https URL.
+        if (string.IsNullOrWhiteSpace(settings.Connections.LlmEndpoint))
         {
-            errors.Add("Provider.BaseUrl is empty; it must be an absolute http(s) URL.");
+            errors.Add("Connections.LlmEndpoint is empty; it must be an absolute http(s) URL.");
         }
-        else if (!Uri.TryCreate(settings.Provider.BaseUrl, UriKind.Absolute, out var uri)
+        else if (!Uri.TryCreate(settings.Connections.LlmEndpoint, UriKind.Absolute, out var uri)
                  || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
             errors.Add(
-                $"Provider.BaseUrl '{settings.Provider.BaseUrl}' is not an absolute http/https URL.");
+                $"Connections.LlmEndpoint '{settings.Connections.LlmEndpoint}' is not an absolute http/https URL.");
         }
 
-        // Provider.Model must not be empty.
-        if (string.IsNullOrWhiteSpace(settings.Provider.Model))
+        // Connections.LlmModel must not be empty.
+        if (string.IsNullOrWhiteSpace(settings.Connections.LlmModel))
         {
-            errors.Add("Provider.Model is empty; a model name is required.");
+            errors.Add("Connections.LlmModel is empty; a model name is required.");
         }
 
-        // Provider.ApiKeyEnvVar must be a non-empty, safe environment-variable name.
-        if (string.IsNullOrWhiteSpace(settings.Provider.ApiKeyEnvVar))
+        // Connections.TtsEndpoint, when set, must be a valid absolute http/https URL.
+        if (!string.IsNullOrWhiteSpace(settings.Connections.TtsEndpoint))
         {
-            errors.Add("Provider.ApiKeyEnvVar is empty; set the environment variable name that holds the API key.");
+            if (!Uri.TryCreate(settings.Connections.TtsEndpoint, UriKind.Absolute, out var tts)
+                || (tts.Scheme != Uri.UriSchemeHttp && tts.Scheme != Uri.UriSchemeHttps))
+            {
+                errors.Add(
+                    $"Connections.TtsEndpoint '{settings.Connections.TtsEndpoint}' is not an absolute http/https URL.");
+            }
+        }
+
+        // Connections.ApiKeyEnvVar must be a non-empty, safe environment-variable name.
+        if (string.IsNullOrWhiteSpace(settings.Connections.ApiKeyEnvVar))
+        {
+            errors.Add("Connections.ApiKeyEnvVar is empty; set the environment variable name that holds the API key.");
         }
         else
         {
-            foreach (var ch in settings.Provider.ApiKeyEnvVar)
+            foreach (var ch in settings.Connections.ApiKeyEnvVar)
             {
                 if (!char.IsLetterOrDigit(ch) && ch != '_')
                 {
                     errors.Add(
-                        $"Provider.ApiKeyEnvVar '{settings.Provider.ApiKeyEnvVar}' contains an invalid character '{ch}'." +
+                        $"Connections.ApiKeyEnvVar '{settings.Connections.ApiKeyEnvVar}' contains an invalid character '{ch}'." +
                         " Use letters, digits and underscores only.");
                     break;
                 }
             }
         }
 
-        // Provider.ReasoningEffort must be a known value.
-        if (!ReasoningEfforts.Contains(settings.Provider.ReasoningEffort))
+        // Connections.ReasoningEffort must be a known value.
+        if (!ReasoningEfforts.Contains(settings.Connections.ReasoningEffort))
         {
             errors.Add(
-                $"Provider.ReasoningEffort '{settings.Provider.ReasoningEffort}' is not valid." +
+                $"Connections.ReasoningEffort '{settings.Connections.ReasoningEffort}' is not valid." +
                 " Allowed values: none, low, medium, high.");
         }
 
-        // Provider.TimeoutSeconds must be positive.
-        if (settings.Provider.TimeoutSeconds <= 0)
+        // Connections.TimeoutSeconds must be positive.
+        if (settings.Connections.TimeoutSeconds <= 0)
         {
             errors.Add(
-                $"Provider.TimeoutSeconds is {settings.Provider.TimeoutSeconds}; it must be a positive number of seconds.");
+                $"Connections.TimeoutSeconds is {settings.Connections.TimeoutSeconds}; it must be a positive number of seconds.");
         }
 
         // Voice.SttEndpoint must be a valid absolute URL.

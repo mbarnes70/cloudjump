@@ -14,21 +14,72 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- Row 0: minimal planner settings (endpoint / model / provider type) -->
-        <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8" Margin="0,0,0,4">
-            <TextBlock Text="Endpoint:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Margin="0,0,4,0" />
-            <TextBox x:Name="EndpointBox" Width="240" MaxLength="300"
-                     LostFocus="OnSettingsLostFocus"
-                     ToolTipService.ToolTip="OpenAI-compatible base URL (e.g. http://192.168.5.70:8096/v1). Saved to settings on change." />
-            <TextBlock Text="Model:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Margin="12,0,4,0" />
-            <TextBox x:Name="ModelBox" Width="120" MaxLength="100"
-                     LostFocus="OnSettingsLostFocus"
-                     ToolTipService.ToolTip="Planner model name. Saved to settings on change." />
-            <TextBlock Text="Provider:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Margin="12,0,4,0" />
-            <TextBox x:Name="ProviderBox" Width="120" MaxLength="40"
-                     LostFocus="OnSettingsLostFocus"
-                     ToolTipService.ToolTip="&quot;fake&quot; for dev demos (scripted via env CJ_DEV_FAKE_SCRIPT) or &quot;openai-compatible&quot; for a real server." />
-        </StackPanel>
+        <!-- Row 0: Connections settings (LLM + TTS) -->
+        <Border Grid.Row="0" Background="#FF252525" CornerRadius="8" Padding="12" BorderBrush="#FF444444" BorderThickness="1" Margin="0,0,0,4">
+            <StackPanel Spacing="10">
+                <TextBlock Text="Connections" Foreground="#FF6FD3FF" FontSize="14" FontWeight="SemiBold" />
+
+                <!-- LLM Section -->
+                <Border BorderBrush="#FF444444" BorderThickness="0,0,0,1" Padding="0,0,0,8" Margin="0,0,0,8">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="LLM (Planner)" Foreground="#FFCCCCCC" FontSize="12" FontWeight="Medium" />
+
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="Endpoint:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
+                            <TextBox x:Name="LlmEndpointBox" Width="300" MaxLength="300"
+                                     LostFocus="OnSettingsLostFocus"
+                                     ToolTipService.ToolTip="OpenAI-compatible base URL (e.g. http://192.168.5.70:8096/v1). Saved to settings on change." />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="Model:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
+                            <ComboBox x:Name="LlmModelCombo" Width="200"
+                                      IsEditable="True" LostFocus="OnSettingsLostFocus"
+                                      ToolTipService.ToolTip="Planner model name. Populated from {endpoint}/v1/models. Saved to settings on change." />
+                            <Button x:Name="RefreshModelsButton" Content="Refresh" MinWidth="72" VerticalAlignment="Center"
+                                    Click="OnRefreshModelsClicked"
+                                    ToolTipService.ToolTip="Query {endpoint}/v1/models to populate the dropdown." />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="API Key:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
+                            <PasswordBox x:Name="LlmApiKeyBox" Width="300" MaxLength="200"
+                                         PasswordChanged="OnLlmApiKeyChanged"
+                                         ToolTipService.ToolTip="API key for the LLM endpoint. Stored securely via Windows DPAPI (never in settings file)." />
+                            <Button x:Name="TestLlmConnectionButton" Content="Test" MinWidth="60" VerticalAlignment="Center"
+                                    Click="OnTestLlmConnectionClicked"
+                                    ToolTipService.ToolTip="Test the LLM connection (queries /v1/models)." />
+                            <TextBlock x:Name="LlmConnectionStatus" Text="⬤" Foreground="#FF888888" VerticalAlignment="Center" FontSize="16"
+                                       ToolTipService.ToolTip="LLM connection status. Hover for details." />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- TTS Section -->
+                <StackPanel Spacing="8">
+                    <TextBlock Text="TTS (Text-to-Speech)" Foreground="#FFCCCCCC" FontSize="12" FontWeight="Medium" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBlock Text="Endpoint:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
+                        <TextBox x:Name="TtsEndpointBox" Width="300" MaxLength="300"
+                                 LostFocus="OnSettingsLostFocus"
+                                 ToolTipService.ToolTip="TTS endpoint URL (e.g. http://127.0.0.1:8080/v1). Saved to settings on change." />
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBlock Text="API Key:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
+                        <PasswordBox x:Name="TtsApiKeyBox" Width="300" MaxLength="200"
+                                     PasswordChanged="OnTtsApiKeyChanged"
+                                     ToolTipService.ToolTip="API key for the TTS endpoint. Stored securely via Windows DPAPI (never in settings file)." />
+                        <Button x:Name="TestTtsConnectionButton" Content="Test" MinWidth="60" VerticalAlignment="Center"
+                                Click="OnTestTtsConnectionClicked"
+                                ToolTipService.ToolTip="Test the TTS connection." />
+                        <TextBlock x:Name="TtsConnectionStatus" Text="⬤" Foreground="#FF888888" VerticalAlignment="Center" FontSize="16"
+                                   ToolTipService.ToolTip="TTS connection status. Hover for details." />
+                    </StackPanel>
+                </StackPanel>
+            </StackPanel>
+        </Border>
 
         <!-- Row 1: task input (Enter runs, Shift+Enter newline) + Run / Stop + Test confirm. -->
         <Grid Grid.Row="1" Margin="0,12,0,4">
@@ -56,10 +107,10 @@
                     ToolTipService.ToolTip="Cancels the in-flight dry-run session." />
             <Button x:Name="TestConfirmButton" Grid.Column="3" Content="Test confirmation" MinWidth="110" Margin="8,0,8,0"
                     Click="OnTestConfirmation" VerticalAlignment="Top"
-                    ToolTipService.ToolTip="Opens a sample confirmation pill (20 s countdown) through the real ConfirmationGate." />
+                    ToolTipService.ToolTip="Opens a sample confirmation popup (20 s countdown) through the real ConfirmationGate." />
             <CheckBox x:Name="AutoProceedCheck" Grid.Column="4" Content="Auto-proceed on timeout"
                       IsChecked="True" VerticalAlignment="Top" Margin="8,0,0,0"
-                      ToolTipService.ToolTip="When checked, the pill auto-Allows on expiry; unchecked auto-Denies (SafetyConfig.CountdownAutoProceeds)." />
+                      ToolTipService.ToolTip="When checked, the confirmation popup auto-Allows on expiry; unchecked auto-Denies (SafetyConfig.CountdownAutoProceeds)." />
             <!-- Guide-mode narration strip (P2-11 §6.10): explains each step in Guide mode. -->
             <TextBlock x:Name="GuideNarration" Grid.Row="1" Grid.ColumnSpan="5" Margin="0,6,0,0"
                        Foreground="#FF9CDCFE" FontSize="12" TextWrapping="Wrap" Text=""

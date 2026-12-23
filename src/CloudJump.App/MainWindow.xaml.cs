@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -11,7 +12,8 @@ using System.Threading.Tasks;
 using CloudJump.App.Confirmations;
 using CloudJump.App.Onboarding;
 using CloudJump.App.Overlay;
-using CloudJump.App.Tray;
+using CloudJump.App.Security;
+using CloudJump.App.Services;
 using CloudJump.Brain;
 using CloudJump.Brain.Planner;
 using CloudJump.Core.Logging;
@@ -24,6 +26,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Windows.System;
 
 namespace CloudJump.App
@@ -62,10 +65,10 @@ namespace CloudJump.App
 
         // === Settings loaded from Core store + sidecar ===
         private string _endpoint = "http://192.168.5.70:8096/v1";
-        private string _model = "Qwen4-35B-A3B";
+        private string _model = "qwen4-35b";
         private string _apiKeyEnv = "CLOUDJUMP_API_KEY";
         private string _reasoningEffort = "none";
-        private string _providerType = "openai-compatible"; // "fake" or "openai-compatible"
+        // Provider type is fixed to "openai-compatible" (V1.1: free-text provider entry removed).
 
         // === P2-10: capture exclusion list (sidecar-persisted, live) ===
         private readonly CaptureExclusionStore _exclusionStore = CaptureExclusionStore.Load();
@@ -115,27 +118,15 @@ namespace CloudJump.App
             _settings = loadResult.Settings;
             ApplyLoadedSettings(_settings);
 
-            // Load provider type from app-owned sidecar (not in Core ConfigStore).
-            // On first run (sidecar file missing), default to "fake" for an offline-safe demo.
+            // V1.1: provider is fixed to "openai-compatible"; the user-typed provider
+            // entry (and the 'fake' offline demo default) was removed. The sidecar
+            // remains only as a first-run marker (file created below by callers of
+            // Save()) and is no longer read for provider selection.
             _sidecar = ProviderSidecar.Load();
-            if (!File.Exists(ProviderSidecar.FilePath))
-            {
-                // Fresh install: use "fake" provider with built-in demo script.
-                _providerType = "fake";
-                BootLog.Info("[onboarding] fresh install: defaulting provider to 'fake' for offline demo");
-            }
-            else if (!string.IsNullOrWhiteSpace(_sidecar.ProviderType))
-            {
-                _providerType = _sidecar.ProviderType;
-            }
 
-            // Load scripted fake responses if dev env var is set
+            // Load scripted fake responses if dev env var is set (unused unless a
+            // dev explicitly opts in; provider construction no longer consults it).
             LoadFakeScriptIfConfigured();
-
-            // Sync UI text boxes
-            EndpointBox.Text = _endpoint;
-            ModelBox.Text = _model;
-            ProviderBox.Text = _providerType;
 
             // Set data context on the root grid for ListView ItemsSource binding
             // (WinUI 3 Window does not expose DataContext directly)
@@ -309,10 +300,10 @@ namespace CloudJump.App
 
         private void ApplyLoadedSettings(AppSettings s)
         {
-            if (!string.IsNullOrWhiteSpace(s.Provider.BaseUrl)) _endpoint = s.Provider.BaseUrl;
-            if (!string.IsNullOrWhiteSpace(s.Provider.Model)) _model = s.Provider.Model;
-            if (!string.IsNullOrWhiteSpace(s.Provider.ApiKeyEnvVar)) _apiKeyEnv = s.Provider.ApiKeyEnvVar;
-            if (!string.IsNullOrWhiteSpace(s.Provider.ReasoningEffort)) _reasoningEffort = s.Provider.ReasoningEffort;
+            if (!string.IsNullOrWhiteSpace(s.Connections.LlmEndpoint)) _endpoint = s.Connections.LlmEndpoint;
+            if (!string.IsNullOrWhiteSpace(s.Connections.LlmModel)) _model = s.Connections.LlmModel;
+            if (!string.IsNullOrWhiteSpace(s.Connections.ApiKeyEnvVar)) _apiKeyEnv = s.Connections.ApiKeyEnvVar;
+            if (!string.IsNullOrWhiteSpace(s.Connections.ReasoningEffort)) _reasoningEffort = s.Connections.ReasoningEffort;
             _defaultMode = s.Mode.DefaultMode;
             _updateCheckEnabled = s.UpdateCheckEnabled;
         }
@@ -320,16 +311,12 @@ namespace CloudJump.App
         private void LoadFakeScriptIfConfigured()
         {
             _scriptedResponses = FakeScriptLoader.LoadFromEnv();
-            if (_scriptedResponses != null)
+            // V1.1: Provider is fixed to "openai-compatible"; the fake/dev path is disabled.
+            // Devs can still use the CJ_DEV_FAKE_SCRIPT env var to inject scripted
+            // responses locally, but provider remains "openai-compatible".
+            if (_scriptedResponses != null && _scriptedResponses.Count > 0)
             {
-                BootLog.Info($"Loaded fake script ({_scriptedResponses.Count} responses)");
-                // DEV HOOK: when CJ_DEV_FAKE_SCRIPT env var is set, auto-switch to fake provider
-                if (_providerType != "fake")
-                {
-                    _providerType = "fake";
-                    ProviderBox.Text = "fake";
-                    BootLog.Info("Auto-switched provider to 'fake' per CJ_DEV_FAKE_SCRIPT env var");
-                }
+                BootLog.Info($"Loaded fake script ({_scriptedResponses.Count} responses) for local testing");
             }
         }
 
@@ -341,6 +328,20 @@ namespace CloudJump.App
             _suppressSettingsEvents = true;
             try
             {
+                // Connections UI (V1.1 FB-4/FB-6)
+                LlmEndpointBox.Text = _endpoint;
+                LlmModelCombo.Text = _model;
+                TtsEndpointBox.Text = _settings.Connections.TtsEndpoint;
+
+                // Load API keys from DPAPI (never from settings file)
+                LlmApiKeyBox.Password = DpapiKeyStore.RetrieveKey("llm") ?? "";
+                TtsApiKeyBox.Password = DpapiKeyStore.RetrieveKey("tts") ?? "";
+
+                // Restore last connection-test results (status dots)
+                var testResults = _settings.Connections.LastTestResults;
+                UpdateLlmConnectionStatus(testResults.LlmStatus, testResults.LlmError);
+                UpdateTtsConnectionStatus(testResults.TtsStatus, testResults.TtsError);
+
                 // Mode selector from persisted DefaultMode.
                 SelectModeItem(_defaultMode.ToString());
 
@@ -1032,14 +1033,15 @@ namespace CloudJump.App
             BootLog.Info($"[onboarding] ShowOnboardingAsync(firstRun={firstRun}) entered; XamlRoot={(Content.XamlRoot is null ? "NULL" : "ok")}");
             try
             {
-                var dialog = new Onboarding.OnboardingDialog(_endpoint, _model, _providerType);
+                // Provider is fixed to "openai-compatible" (V1.1)
+            var dialog = new Onboarding.OnboardingDialog(_endpoint, _model, "openai-compatible");
                 dialog.Finished += () => _uiQueue.TryEnqueue(() =>
                 {
                     // Persist through the exact path a manual settings edit uses.
-                    EndpointBox.Text = dialog.EndpointText;
-                    ModelBox.Text = dialog.ModelText;
-                    ProviderBox.Text = dialog.ProviderText;
-                    OnSettingsLostFocus(EndpointBox, new RoutedEventArgs());
+                    // Provider is fixed to "openai-compatible" (V1.1: no user-provider field).
+                    LlmEndpointBox.Text = dialog.EndpointText;
+                    LlmModelCombo.Text = dialog.ModelText;
+                    OnSettingsLostFocus(LlmEndpointBox, new RoutedEventArgs());
 
                     if (firstRun && string.IsNullOrWhiteSpace(TaskInput.Text))
                         TaskInput.Text = "Open Notepad and type Hello";
@@ -1048,17 +1050,18 @@ namespace CloudJump.App
                         : "Onboarding reviewed.";
                     // Surface the capture-exclusion primer's landing place.
                     SettingsExpander.IsExpanded = true;
-                    BootLog.Info("[onboarding] finished; provider settings persisted");
+                    BootLog.Info("[onboarding] finished; connection settings persisted");
 
                     // First-run auto-start: when ready for dry-run, start immediately
                     // (achieving "onboarding reaches dry-run without hand-holding")
-                    if (firstRun && DryRunReadiness.Ready(_providerType, _endpoint, _model, TaskInput.Text, _defaultMode))
+                    // Provider is "openai-compatible" (fixed), so pass that.
+                    if (firstRun && DryRunReadiness.Ready("openai-compatible", _endpoint, _model, TaskInput.Text, _defaultMode))
                     {
                         BootLog.Info("[onboarding] auto-starting dry-run for first-run");
                         // Small delay to let the status line update, then run
                         _ = Task.Delay(100).ContinueWith(_ =>
                         {
-                            _uiQueue.TryEnqueue(() => OnRunClicked(EndpointBox, new RoutedEventArgs()));
+                            _uiQueue.TryEnqueue(() => OnRunClicked(LlmEndpointBox, new RoutedEventArgs()));
                         });
                     }
                 });
@@ -1104,35 +1107,177 @@ namespace CloudJump.App
 
         private void OnSettingsLostFocus(object sender, RoutedEventArgs e)
         {
-            // Persist endpoint, model, provider type to Core ConfigStore + sidecar.
-            // For "fake" provider, don't overwrite Core settings (keep defaults that pass validation
-            // but aren't functionally needed for the offline demo).
-            _endpoint = EndpointBox.Text.Trim();
-            _model = ModelBox.Text.Trim();
-            _providerType = ProviderBox.Text.Trim().ToLowerInvariant();
+            // Persist LLM endpoint, model and TTS endpoint to the Core ConfigStore
+            // (Connections section). Provider type is fixed to "openai-compatible"
+            // (V1.1: no user-typed provider; the sidecar is no longer used for it).
+            _endpoint = LlmEndpointBox.Text.Trim();
+            _model = LlmModelCombo.Text.Trim();
 
-            // Only persist Core settings when NOT using fake (fake provider doesn't need endpoint/model)
-            if (_providerType != "fake")
+            var settings = _configStore.Load().Settings;
+            settings.Connections.LlmEndpoint = _endpoint;
+            settings.Connections.LlmModel = _model;
+            settings.Connections.TtsEndpoint = TtsEndpointBox.Text.Trim();
+            settings.Connections.ReasoningEffort = _reasoningEffort;
+            _configStore.Save(settings);
+        }
+
+        // === V1.1 Connections: key storage, model refresh, connection tests ===
+
+        private void OnLlmApiKeyChanged(object sender, RoutedEventArgs e)
+        {
+            if (_suppressSettingsEvents) return;
+            var key = LlmApiKeyBox.Password;
+            if (string.IsNullOrWhiteSpace(key))
+                DpapiKeyStore.DeleteKey("llm");
+            else
+                DpapiKeyStore.StoreKey("llm", key);
+        }
+
+        private void OnTtsApiKeyChanged(object sender, RoutedEventArgs e)
+        {
+            if (_suppressSettingsEvents) return;
+            var key = TtsApiKeyBox.Password;
+            if (string.IsNullOrWhiteSpace(key))
+                DpapiKeyStore.DeleteKey("tts");
+            else
+                DpapiKeyStore.StoreKey("tts", key);
+        }
+
+        private string? ResolveLlmApiKey()
+        {
+            // DPAPI-stored key takes precedence; environment variable is the fallback.
+            var key = DpapiKeyStore.RetrieveKey("llm");
+            if (string.IsNullOrWhiteSpace(key))
+                key = Environment.GetEnvironmentVariable(_apiKeyEnv);
+            return string.IsNullOrWhiteSpace(key) ? null : key;
+        }
+
+        private async void OnRefreshModelsClicked(object sender, RoutedEventArgs e)
+        {
+            RefreshModelsButton.IsEnabled = false;
+            RefreshModelsButton.Content = "…";
+            try
             {
-                var settings = _configStore.Load().Settings;
-                settings.Provider.BaseUrl = _endpoint;
-                settings.Provider.Model = _model;
-                settings.Provider.ReasoningEffort = _reasoningEffort;
-                _configStore.Save(settings);
+                var client = new ModelsApiClient(_endpoint, ResolveLlmApiKey(), timeoutSeconds: 15);
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var models = await client.GetModelsAsync(cts.Token);
+
+                var current = _model;
+                LlmModelCombo.Items.Clear();
+                foreach (var m in models)
+                    LlmModelCombo.Items.Add(m);
+
+                if (models.Contains(current))
+                    LlmModelCombo.SelectedItem = current;
+                else if (models.Count > 0)
+                {
+                    LlmModelCombo.SelectedItem = models[0];
+                    _model = models[0];
+                }
+                BootLog.Info($"[models] refreshed: {models.Count} model(s) from {_endpoint}");
             }
-            else if (!File.Exists(Path.Combine(_configStore.BasePath, "settings.json")))
+            catch (Exception ex)
             {
-                // First run with the offline demo provider: persist the validated
-                // defaults so IsFirstRun() (which watches settings.json) does not
-                // re-trigger onboarding on every subsequent launch. The sidecar —
-                // not Core settings — records that the provider is 'fake'.
-                _configStore.Save(_configStore.Load().Settings);
-                BootLog.Info("[onboarding] fake provider: persisted default settings so first-run does not re-trigger");
+                BootLog.Info($"[models] refresh failed: {Scrub(ex.Message)}");
+            }
+            finally
+            {
+                RefreshModelsButton.IsEnabled = true;
+                RefreshModelsButton.Content = "Refresh";
+            }
+        }
+
+        private async void OnTestLlmConnectionClicked(object sender, RoutedEventArgs e)
+        {
+            TestLlmConnectionButton.IsEnabled = false;
+            UpdateLlmConnectionStatus(ConnectionStatus.Testing, null);
+            ConnectionTestResult result;
+            try
+            {
+                var client = new ModelsApiClient(_endpoint, ResolveLlmApiKey(), timeoutSeconds: 15);
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                result = await client.TestConnectionAsync(cts.Token);
+            }
+            catch (Exception ex)
+            {
+                result = ConnectionTestResult.Failure(Scrub(ex.Message), ConnectionStatus.Failed);
+            }
+            finally
+            {
+                TestLlmConnectionButton.IsEnabled = true;
             }
 
-            // Always save sidecar (provider type)
-            _sidecar.ProviderType = _providerType;
-            _sidecar.Save();
+            UpdateLlmConnectionStatus(result.Status, result.Error);
+
+            // Persist the last test outcome (status + reason; never the key).
+            var settings = _configStore.Load().Settings;
+            settings.Connections.LastTestResults.LlmStatus = result.Status;
+            settings.Connections.LastTestResults.LlmError = result.Error;
+            settings.Connections.LastTestResults.LastTestedAt = DateTimeOffset.UtcNow;
+            _configStore.Save(settings);
+        }
+
+        private async void OnTestTtsConnectionClicked(object sender, RoutedEventArgs e)
+        {
+            TestTtsConnectionButton.IsEnabled = false;
+            UpdateTtsConnectionStatus(ConnectionStatus.Testing, null);
+            ConnectionTestResult result;
+            try
+            {
+                var ttsEndpoint = TtsEndpointBox.Text.Trim();
+                if (string.IsNullOrWhiteSpace(ttsEndpoint))
+                {
+                    result = ConnectionTestResult.Failure("TTS endpoint not configured", ConnectionStatus.Failed);
+                }
+                else
+                {
+                    // Whisper/STT convention: TTS endpoints are loopback servers that
+                    // usually need no key; try with the TTS key when one is stored.
+                    var ttsKey = DpapiKeyStore.RetrieveKey("tts");
+                    var client = new ModelsApiClient(ttsEndpoint,
+                        string.IsNullOrWhiteSpace(ttsKey) ? null : ttsKey, timeoutSeconds: 15);
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    result = await client.TestConnectionAsync(cts.Token);
+                }
+            }
+            catch (Exception ex)
+            {
+                result = ConnectionTestResult.Failure(Scrub(ex.Message), ConnectionStatus.Failed);
+            }
+            finally
+            {
+                TestTtsConnectionButton.IsEnabled = true;
+            }
+
+            UpdateTtsConnectionStatus(result.Status, result.Error);
+
+            var settings = _configStore.Load().Settings;
+            settings.Connections.LastTestResults.TtsStatus = result.Status;
+            settings.Connections.LastTestResults.TtsError = result.Error;
+            settings.Connections.LastTestResults.LastTestedAt = DateTimeOffset.UtcNow;
+            _configStore.Save(settings);
+        }
+
+        private void UpdateLlmConnectionStatus(ConnectionStatus status, string? error)
+            => UpdateConnectionStatusDot(LlmConnectionStatus, status, error);
+
+        private void UpdateTtsConnectionStatus(ConnectionStatus status, string? error)
+            => UpdateConnectionStatusDot(TtsConnectionStatus, status, error);
+
+        private static void UpdateConnectionStatusDot(Microsoft.UI.Xaml.Controls.TextBlock dot,
+            ConnectionStatus status, string? error)
+        {
+            // Red must show WHY (bad key / timeout / unreachable host) via tooltip.
+            var (fgColor, label) = status switch
+            {
+                ConnectionStatus.Connected => (Microsoft.UI.Colors.Green, "Connected"),
+                ConnectionStatus.Testing => (Microsoft.UI.Colors.Orange, "Testing…"),
+                ConnectionStatus.Failed => (Microsoft.UI.Colors.Red,
+                    string.IsNullOrWhiteSpace(error) ? "Failed" : $"Failed: {error}"),
+                _ => (Microsoft.UI.Colors.Gray, "Not tested"),
+            };
+            dot.Foreground = new SolidColorBrush(fgColor);
+            ToolTipService.SetToolTip(dot, label);
         }
 
         private void OnRunClicked(object sender, RoutedEventArgs e)
@@ -1169,33 +1314,29 @@ namespace CloudJump.App
             // Build PlannerConfig from UI + settings
             var config = BuildPlannerConfig(taskText);
 
-            // Create provider
-            IPlannerClient provider;
-            if (_providerType == "fake")
-            {
-                provider = new FakeProvider();
-                if (_scriptedResponses != null)
-                {
-                    foreach (var resp in _scriptedResponses)
-                        ((FakeProvider)provider).PushResponse(resp);
-                }
-                else
-                {
-                    // No custom script: use built-in demo for first-run offline experience
-                    foreach (var resp in FakeScriptLoader.BuiltInDemoScript())
-                        ((FakeProvider)provider).PushResponse(resp);
-                }
-            }
-            else
-            {
-                var options = new OpenAiCompatibleClientOptions
+            // Create provider — always openai-compatible (V1.1: fake/free-text removed).
+            // Resolve the API key: DPAPI-stored key first, environment variable as
+            // fallback (documented policy: entered key wins over env var).
+            var apiKey = DpapiKeyStore.RetrieveKey("llm");
+            if (string.IsNullOrWhiteSpace(apiKey))
+                apiKey = Environment.GetEnvironmentVariable(_apiKeyEnv);
+
+            // OpenAiCompatibleClient reads the key ONLY from an environment variable,
+            // so inject the resolved key into the process environment for the duration
+            // of the run (previous value restored in the run task's finally block).
+            // The key itself is never logged (Scrub covers it).
+            var previousEnvValue = Environment.GetEnvironmentVariable(_apiKeyEnv);
+            var envWasSet = previousEnvValue != null;
+            if (!string.IsNullOrWhiteSpace(apiKey))
+                Environment.SetEnvironmentVariable(_apiKeyEnv, apiKey);
+
+            var provider = new OpenAiPlannerClientAdapter(
+                new OpenAiCompatibleClient(new OpenAiCompatibleClientOptions
                 {
                     BaseUrl = _endpoint,
                     ApiKeyEnvironmentVariable = _apiKeyEnv,
                     DefaultTimeoutSeconds = 120
-                };
-                provider = new OpenAiPlannerClientAdapter(new OpenAiCompatibleClient(options));
-            }
+                }));
 
             // Create planner session
             var replayDir = Path.Combine(
@@ -1291,6 +1432,11 @@ namespace CloudJump.App
                     var scrubbed = Scrub(ex.Message);
                     _uiQueue.TryEnqueue(() => ReportFailure("session", scrubbed));
                 }
+                finally
+                {
+                    // Restore the pre-run process environment (API key injected above).
+                    Environment.SetEnvironmentVariable(_apiKeyEnv, envWasSet ? previousEnvValue : null);
+                }
             }, ct);
 
             // Start live tail of replay log
@@ -1299,16 +1445,8 @@ namespace CloudJump.App
 
         private PlannerConfig BuildPlannerConfig(string taskText)
         {
-            // Provider string format: "fake:model" or "openai-compatible:baseUrl"
-            string providerString;
-            if (_providerType == "fake")
-            {
-                providerString = $"fake:{_model}";
-            }
-            else
-            {
-                providerString = $"openai-compatible:{_endpoint}";
-            }
+            // Provider string is always "openai-compatible:baseUrl" (V1.1: no free-text provider)
+            var providerString = $"openai-compatible:{_endpoint}";
 
             return new PlannerConfig
             {
@@ -1336,18 +1474,23 @@ namespace CloudJump.App
             // P2-35: Stop frame capture on session end
             StopFrameProvider();
 
-            // Update UI with final status
-            var statusText = result.Status switch
+            // Build status display, including the scrubbed error message when the
+            // session failed (FB-3: a failed/timeout LLM response must never leave
+            // "thinking" visible without an explanation and the Run button enabled
+            // for retry).
+            var (statusText, extraInfo) = result.Status switch
             {
-                SessionStatus.Completed => "Completed",
-                SessionStatus.Failed => "Failed",
-                SessionStatus.MaxTurnsExceeded => "MaxTurnsExceeded",
-                SessionStatus.Cancelled => "Cancelled",
-                _ => result.Status.ToString()
+                SessionStatus.Completed => ("Completed", (string?)null),
+                SessionStatus.Failed => (
+                    "Failed",
+                    !string.IsNullOrWhiteSpace(result.Error) ? $" — {Scrub(result.Error)}" : null),
+                SessionStatus.MaxTurnsExceeded => ("MaxTurnsExceeded", (string?)null),
+                SessionStatus.Cancelled => ("Cancelled", (string?)null),
+                _ => (result.Status.ToString(), (string?)null)
             };
 
             PhaseLabel.Text = statusText;
-            StatusLine.Text = $"Status: {statusText} | Turns: {result.TotalTurns} | Replay: {result.ReplayLogPath}";
+            StatusLine.Text = $"Status: {statusText}{extraInfo} | Turns: {result.TotalTurns} | Replay: {result.ReplayLogPath}";
             _replayPath = result.ReplayLogPath;
             CopyButton.IsEnabled = true;
 
@@ -1731,8 +1874,17 @@ namespace CloudJump.App
         }
 
         // === Secret scrubbing ===
+        // Extends the Brain scrubber with the DPAPI-stored keys so transcripts,
+        // timelines, status text and logs never contain the entered API key.
         private static string Scrub(string input)
-            => CloudJump.Brain.SecretScrubbber.Scrub(input);
+        {
+            var llmKey = DpapiKeyStore.RetrieveKey("llm");
+            var ttsKey = DpapiKeyStore.RetrieveKey("tts");
+            var known = new[] { llmKey, ttsKey }
+                .Where(k => !string.IsNullOrWhiteSpace(k))
+                .Cast<string>();
+            return CloudJump.App.Security.SecretScrubber.Scrub(input, known);
+        }
 
         // === Sidecar for provider type (not in Core ConfigStore) ===
 

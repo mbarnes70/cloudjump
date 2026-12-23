@@ -255,12 +255,63 @@ public sealed class ConfigStore
         // defaults. Deserialization already does this for value types and
         // nullable-reference types via their property initializers, but a JSON
         // document that explicitly sets a section to null must be repaired.
-        if (parsed.Provider is null) parsed.Provider = new ProviderSettings();
+        if (parsed.Connections is null) parsed.Connections = new ConnectionSettings();
+        if (parsed.Connections.LastTestResults is null) parsed.Connections.LastTestResults = new ConnectionTestResults();
         if (parsed.Mode is null) parsed.Mode = new ModeSettings();
         if (parsed.Voice is null) parsed.Voice = new VoiceSettings();
         if (parsed.General is null) parsed.General = new GeneralSettings();
 
+        // V1.1 migration: settings written before the Connections section carried
+        // the LLM endpoint/model under "Provider". Adopt those legacy values only
+        // when the Connections section is still at its defaults, so an explicit
+        // Connections block always wins.
+        MigrateLegacyProvider(json, parsed);
+
         return parsed;
+    }
+
+    /// <summary>
+    /// One-time migration from the legacy "Provider" settings section (V1.0) to
+    /// the "Connections" section (V1.1). Legacy BaseUrl/Model are adopted into
+    /// Connections.LlmEndpoint/LlmModel only when those are still at defaults.
+    /// Legacy ApiKeyEnvVar is NOT migrated: DPAPI-stored keys (entered in the
+    /// UI) replaced env-var key entry as the primary mechanism.
+    /// </summary>
+    private static void MigrateLegacyProvider(string json, AppSettings parsed)
+    {
+        try
+        {
+            if (System.Text.Json.Nodes.JsonNode.Parse(json) is not System.Text.Json.Nodes.JsonObject root
+                || root["Provider"] is not System.Text.Json.Nodes.JsonObject legacy)
+            {
+                return;
+            }
+
+            var defaults = new ConnectionSettings();
+            if (legacy.TryGetPropertyValue("BaseUrl", out var baseUrlNode)
+                && baseUrlNode is System.Text.Json.Nodes.JsonValue
+                && baseUrlNode.GetValueKind() == System.Text.Json.JsonValueKind.String
+                && (string?)baseUrlNode is { } baseUrl
+                && !string.IsNullOrWhiteSpace(baseUrl)
+                && parsed.Connections.LlmEndpoint == defaults.LlmEndpoint)
+            {
+                parsed.Connections.LlmEndpoint = baseUrl;
+            }
+
+            if (legacy.TryGetPropertyValue("Model", out var modelNode)
+                && modelNode is System.Text.Json.Nodes.JsonValue
+                && modelNode.GetValueKind() == System.Text.Json.JsonValueKind.String
+                && (string?)modelNode is { } model
+                && !string.IsNullOrWhiteSpace(model)
+                && parsed.Connections.LlmModel == defaults.LlmModel)
+            {
+                parsed.Connections.LlmModel = model;
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            // Root was not a JSON object (already handled upstream); nothing to migrate.
+        }
     }
 
     /// <summary>
@@ -271,12 +322,15 @@ public sealed class ConfigStore
     /// </summary>
     private static void ApplyValidSubset(AppSettings defaults, AppSettings candidate)
     {
-        // Provider — each field adopted independently when valid.
-        if (IsValidUrl(candidate.Provider.BaseUrl)) defaults.Provider.BaseUrl = candidate.Provider.BaseUrl;
-        if (!string.IsNullOrWhiteSpace(candidate.Provider.Model)) defaults.Provider.Model = candidate.Provider.Model;
-        if (IsValidEnvVarName(candidate.Provider.ApiKeyEnvVar)) defaults.Provider.ApiKeyEnvVar = candidate.Provider.ApiKeyEnvVar;
-        if (IsAllowedReasoningEffort(candidate.Provider.ReasoningEffort)) defaults.Provider.ReasoningEffort = candidate.Provider.ReasoningEffort;
-        if (candidate.Provider.TimeoutSeconds > 0) defaults.Provider.TimeoutSeconds = candidate.Provider.TimeoutSeconds;
+        // Connections — each field adopted independently when valid.
+        // NOTE: LastTestResults is diagnostic-only and is NOT adopted here; a
+        // partially-invalid file resets test status to "Not tested".
+        if (IsValidUrl(candidate.Connections.LlmEndpoint)) defaults.Connections.LlmEndpoint = candidate.Connections.LlmEndpoint;
+        if (!string.IsNullOrWhiteSpace(candidate.Connections.LlmModel)) defaults.Connections.LlmModel = candidate.Connections.LlmModel;
+        if (IsValidUrl(candidate.Connections.TtsEndpoint)) defaults.Connections.TtsEndpoint = candidate.Connections.TtsEndpoint;
+        if (IsValidEnvVarName(candidate.Connections.ApiKeyEnvVar)) defaults.Connections.ApiKeyEnvVar = candidate.Connections.ApiKeyEnvVar;
+        if (IsAllowedReasoningEffort(candidate.Connections.ReasoningEffort)) defaults.Connections.ReasoningEffort = candidate.Connections.ReasoningEffort;
+        if (candidate.Connections.TimeoutSeconds > 0) defaults.Connections.TimeoutSeconds = candidate.Connections.TimeoutSeconds;
 
         // Mode — enum: adopt only when it is a defined member.
         if (System.Enum.IsDefined(typeof(SessionMode), candidate.Mode.DefaultMode))

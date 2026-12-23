@@ -7,8 +7,8 @@ namespace CloudJump.Core.Settings;
 /// </summary>
 public sealed class AppSettings
 {
-    /// <summary>Provider (planner/LLM) settings.</summary>
-    public ProviderSettings Provider { get; set; } = new();
+    /// <summary>Connection settings for external services (LLM, TTS).</summary>
+    public ConnectionSettings Connections { get; set; } = new();
 
     /// <summary>Session-mode settings.</summary>
     public ModeSettings Mode { get; set; } = new();
@@ -34,7 +34,7 @@ public sealed class AppSettings
     /// </summary>
     public AppSettings Clone() => new()
     {
-        Provider = Provider.Clone(),
+        Connections = Connections.Clone(),
         Mode = Mode.Clone(),
         Voice = Voice.Clone(),
         General = General.Clone(),

@@ -8,9 +8,9 @@ public sealed class ConsoleStatusViewModel : INotifyPropertyChanged
 {
     private string _statusLineText = "idle — no session yet";
     private bool _canCopyReplayPath;
-    private string _settingsEndpoint = "";
-    private string _settingsModel = "";
-    private string _settingsProvider = "";
+    private string _settingsEndpoint = "http://192.168.5.70:8096/v1";
+    private string _settingsModel = "qwen4-35b";
+    private string _settingsTtsEndpoint = "http://127.0.0.1:8080/v1";
 
     /// <summary>Bottom status line: session status, scrubbed error, replay path, elapsed.</summary>
     public string StatusLineText
@@ -39,10 +39,10 @@ public sealed class ConsoleStatusViewModel : INotifyPropertyChanged
         set { _settingsModel = value; OnPropertyChanged(); }
     }
 
-    public string SettingsProvider
+    public string SettingsTtsEndpoint
     {
-        get => _settingsProvider;
-        set { _settingsProvider = value; OnPropertyChanged(); }
+        get => _settingsTtsEndpoint;
+        set { _settingsTtsEndpoint = value; OnPropertyChanged(); }
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
