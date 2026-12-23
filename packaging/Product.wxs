@@ -37,6 +37,7 @@
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package
+      ProductCode="{C830BB12-8D2E-4C73-9080-8610026D47FB}"
       Name="CloudJump"
       Manufacturer="CloudJump"
       Version="$(var.ProductVersion)"
