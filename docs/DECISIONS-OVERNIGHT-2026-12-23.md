@@ -321,3 +321,26 @@ protocol (worker done ≠ evidence).
   (F1 owns Actions). WAIT for F1; if F1 crashes/stalls again, reset/reassign. Whole-repo
   build RED until then; Input/Brain/Safety tests remain independently verifiable (no
   Actions reference).
+
+## D-20 (2026-12-23 ~11:50) — F1 D-phase2b crashed twice + dispatcher gave up; unblocked for guided 3rd attempt; tree stays RED
+
+- **F1 t_05e9f38c (D-phase2b coordinate wiring) CRASHED twice + dispatcher GAVE UP:** run 1
+  `6741s` (~1.9h), run 2 `7029s` (~2.0h), both `exited with code 1`. Both crashes hit while the
+  worker was ACTIVELY fixing compile errors — its last output was a 6-step fix plan ("define an
+  `ElementInfo` record… implement `ResolveElement` via the adapter… fix `CoordinateInputRecord`
+  property usage (IsMove/IsDown/Button/WheelDelta)… remove invalid `InputRequest` props
+  (DragStartRef/DragEndRef/DragSteps)… write the corrected file") it never got to execute.
+  `gave_up` event: `failures=2, effective_limit=2, limit_source=dispatcher`. Tree stays BROKEN
+  (`UiaElementState`/`ElementInfo` undefined, ActionDispatchExecutor.cs:609/612).
+- **Root-cause hypothesis:** the worker kept dying attempting to REWRITE the ENTIRE
+  ActionDispatchExecutor.cs (large write) — likely a run time/context/tool limit.
+- **Action taken (autonomous, away-protocol):** (1) posted ORCHESTRATOR GUIDANCE comment — make
+  TARGETED in-place patches, NOT a full-file rewrite; follow the worker's own 6-step plan;
+  CRITICAL: preserve F2's entangled Tier-2 open-target changes (~14 symbols) in the same file;
+  build + run Actions.Tests before completing. (2) `unblock t_05e9f38c` (blocked → ready) so the
+  dispatcher retries (3rd attempt).
+- **Downstream:** T2 (t_00253bd8) + T1 (t_31e06aca, App) stay blocked until F1's retry lands and
+  the tree is green. F2 remains dependency-wait (no-idle logged, D-19).
+- **Contingency (next tick):** if the 3rd attempt crashes again, DECOMPOSE the drag work into
+  smaller edits OR have the orchestrator carefully fix the entangled file (preserving F2's
+  Tier 2). Do not leave the tree RED indefinitely. Supersedes D-19's 'wait for F1 run 2'.
