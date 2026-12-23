@@ -26,6 +26,7 @@ public class RoundTripTests
         original.Voice.WakeWord = "hey cloud";
         original.General.StartWithWindows = true;
         original.General.LogLevel = "Debug";
+        original.General.CoordinateInputEnabled = true;
 
         ConfigSaveResult saved = store.Save(original);
         Assert.True(saved.Success, saved.Error ?? "expected save to succeed");
@@ -48,6 +49,7 @@ public class RoundTripTests
         Assert.Equal("hey cloud", r.Voice.WakeWord);
         Assert.True(r.General.StartWithWindows);
         Assert.Equal("Debug", r.General.LogLevel);
+        Assert.True(r.General.CoordinateInputEnabled);
     }
 
     [Fact]

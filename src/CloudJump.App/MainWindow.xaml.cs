@@ -55,6 +55,7 @@ namespace CloudJump.App
         // Phase 2 wiring: real safety composition (SafetyService + InputService + CaptureService).
         private SafetyComposition? _composition;
         private SessionMode _defaultMode = SessionMode.DryRun;
+        private AppSettings _settings = AppSettings.CreateDefault()!;
 
         // Track added steps to prevent duplicates (CallId is unique per action)
         private readonly HashSet<string> _addedCallIds = [];
@@ -111,7 +112,8 @@ namespace CloudJump.App
             // Load settings from Core ConfigStore (production default: %APPDATA%\CloudJump\settings.json)
             _configStore = ConfigStore.CreateProductionDefault();
             var loadResult = _configStore.Load();
-            ApplyLoadedSettings(loadResult.Settings);
+            _settings = loadResult.Settings;
+            ApplyLoadedSettings(_settings);
 
             // Load provider type from app-owned sidecar (not in Core ConfigStore).
             // On first run (sidecar file missing), default to "fake" for an offline-safe demo.
@@ -156,7 +158,7 @@ namespace CloudJump.App
             // presenter binds to SafetyService.Confirmations, so pills raised by the
             // real safety flow render through the same presenter. The shared
             // _safetyConfig instance keeps the AutoProceedCheck toggle live.
-            _composition = SafetyComposition.Create(_safetyConfig, _defaultMode, _capturePolicy);
+            _composition = SafetyComposition.Create(_settings, _safetyConfig, _defaultMode, _capturePolicy);
             _gate = _composition.PillGate;
             _composition.Safety.Stopped += OnSafetyStopped;
             _composition.Safety.StartMonitoring();
