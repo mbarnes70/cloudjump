@@ -218,3 +218,14 @@ Background keyboard fallback kept), Input.Tests boundary hardening (F3), D2a
 independent read-only QA (F4, light/cap-OK). V1.1 ship remains gated (D-02);
 user-review list now 4 items: (1) open-target tier, (2) Guide confirm-then-
 execute spec, (3) FB-1..FB-9 final list, (4) coordinate-input Background policy.
+
+## D-16 (2026-12-23 08:35) — USER DECISIONS on the 4 review items (morning)
+User reviewed and decided: **(1) open-target validation = TIER 2** (scheme
+allowlist + dangerous-target forced confirmation in all modes + sanitization +
+audit log) — implementation tasks may be filed. **(2) Guide mode = OPTION A**
+(fail-closed, never acts) — the current committed behavior stands; no spec
+amendment; improvement noted: Guide rejection should explicitly say "Guide mode
+is read-only — switch to Drive to let me act". **(4) Coordinate-input
+Background policy = OK as is** (Drive-only coordinate path; keyboard fallback
+covers Background) — no change for V1.1. (3) FB-1..FB-9 list: user requested
+the consolidated list for review before final sign-off — shown 08:35.
