@@ -77,15 +77,23 @@ user-facing copy — "confirmation popup" / "countdown bar"; keep internal names
   button (reuses the FB-4 `/v1/models` query). Red light must show WHY
   (401/timeout/unreachable) — ties into FB-3 error surfacing.
 
-## FB-7 — Whisper belongs in install/uninstall (LOGGED)
+## FB-7 — Whisper belongs in install/uninstall (LOGGED; user refined 2026-12-22)
 Today whisper-server provisioning is runtime (P6-3/P6-9: download/provision at
-first use). User wants it part of setup:
-- **Bundle `whisper-server.exe` in the MSI** (small binary; the MODEL file is
-  the big one — decide: bundle model in MSI vs first-run download with visible
-  progress; orchestrator to check sizes before filing).
+first use; catalogs already define small + large-v3-turbo models with SHA-256).
+User requirements (refined):
+- **Bundle `whisper-server.exe` in the MSI.** LICENSING ANSWERED: whisper.cpp
+  and ggml are **MIT** (verified 2026-12-22) — bundling is legally clean; just
+  ship the MIT license text in the install (MSI LicenseFile / bundled LICENSE).
+  Models are MIT too (OpenAI Whisper weights) — no redistribution barrier.
+- **End of setup: user chooses which model(s) to download** (large vs small).
+- **Model management for flexibility:** download on demand, **switch between
+  large and small models**, and **delete unneeded models** (disk is the user's
+  call). Existing catalog + downloader is most of the machinery — needs UI +
+  wiring into settings.
 - **Probe for an existing whisper install** (ask for ip/port if present, per
-  user) else install/bundle.
-- **Uninstall removes** provisioned whisper artifacts.
+  user) else use the bundled server.
+- **Uninstall removes** provisioned whisper artifacts (server + model choice:
+  ask user or keep models; decide at task time).
 
 ## FB-8 — Window too large, empty space, minimize behavior (LOGGED)
 - Shrink the window; compact, logical layout (less empty space).
@@ -93,10 +101,33 @@ first use). User wants it part of setup:
   companion to computer use, should stay out of the way. Tray infrastructure
   exists (P0-1); wire minimize-to-tray + restore.
 
+## FB-9 — App does not exit cleanly; blocks uninstall (LOGGED; preliminary root cause)
+User: clicking the window "X" made the app go away, but Windows uninstall said
+the app was still running and had to be killed (without reboot). Needs a clean
+exit.
+
+**Preliminary root cause (orchestrator code read, 2026-12-22):**
+- `MainWindow.OnWindowClosed` (MainWindow.xaml.cs:1513) disposes components
+  but NEVER terminates the process — no `Application.Current.Shutdown()`, and
+  fire-and-forget `_voice.DisposeAsync()` (line 1535) races process exit.
+- The app spawns `whisper-server.exe` as a child process
+  (WhisperServerManager/DefaultProcessLauncher); nothing on the close path
+  kills/awaits the child, so it can linger after the window closes.
+- Background loops (VoiceSession, frame capture, MCP session, update timer)
+  have no join/cancel guarantee on close.
+NOTE: interacts with FB-8 — if X is rewired to minimize-to-tray, the REAL exit
+path (tray Exit menu) must still do a clean shutdown. Fix must cover both.
+
+**Fix scope (task at rollout time):** explicit shutdown sequence on real exit —
+cancel+join background loops with timeouts, kill/await whisper child, dispose
+composition/overlay, then `Application.Exit`/process exit; uninstaller path
+verified (install → run → X → uninstall WITHOUT Windows forced-kill prompt).
+
 ---
 
 ## Rollout plan (draft, pending user confirm as more feedback arrives)
 V1.1 = A+B (FB-2) + this batch: FB-1 (release cleanup), FB-3/4/6 (settings +
-keys + status + error surfacing), FB-5 (copy), FB-7 (whisper packaging),
-FB-8 (window UX). Then C/D resume ship order. File as worker tasks with
-file-ownership walls when the user confirms the final list.
+keys + status + error surfacing), FB-5 (copy), FB-7 (whisper packaging + model
+management), FB-8 (window UX), FB-9 (clean exit). Then C/D resume ship order.
+File as worker tasks with file-ownership walls when the user confirms the final
+list.
