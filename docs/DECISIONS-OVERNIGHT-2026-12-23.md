@@ -183,3 +183,38 @@ approved (D-09); corrections + lesson (cite committed HEAD, never the live
 tree while workers have uncommitted edits) recorded on the task. Proposal
 Revision 2 now COMMITTED — D2 design doc of record. D-phase2a `t_aa528392`
 (F2) and C-QA `t_6d767ae7` (F1) still running; F3 free, F4 idle.
+
+## D-15 (2026-12-23 08:00) — D-phase2a VERIFIED + COMMITTED `9360f24` (w/ orchestrator VIRTUALDESK fix); C-QA verdict SHIPPABLE accepted
+`t_aa528392` (F2) done 07:37 after 2 internal SDL rounds (4 findings, all fixed
+in run 251: record extended with SyntheticInputRecord semantic fields, sink
+derives flags via ComputeFlags, IsStopped test added, misleading comment fixed).
+D-03 line-by-line review: unfreeze strictly additive (zero changes to existing
+methods/signatures), zero diff Brain/Uia/Safety, zero edits Actions/FixtureApp,
+kill-switch CoordinateInputEnabled default FALSE (ctor + GeneralSettings +
+SafetyComposition.Create overload), all gates fail-closed (validate -> kill-switch
+-> Decide w/ IsStopped veto -> elevation -> ownership -> try/finally
+ForceReleaseAll -> sink). ONE deviation found + FIXED by orchestrator pre-commit:
+ComputeFlags omitted MOUSEEVENTF_VIRTUALDESK (0x4000) required by proposal
+§2.1-§2.3 — NormalizeAbsolute maps into virtual-desktop space, so without the
+flag SendInput interprets coords in primary-monitor space (multi-monitor
+mis-placement — exactly the risk the proposal claims to eliminate). Fixed all
+branches + pinning test AllKinds_CarryAbsoluteAndVirtualDeskFlags + record X/Y
+doc clarified (pixels in, normalized in sink). NOT a REDO: one-flag design-
+conformance fix inside the granted scope, verified by tests. Evidence: build
+0W/0E; Input.Tests 71/71; FULL SUITE 978/978 (13 assemblies). ADJUDICATIONS:
+(a) gated entry hardcodes Mode=InputMode.Drive => coordinate input is
+Drive-session-only under current Decide (Background vetoes drive-class input —
+fail-closed, architecturally consistent); Background coordinate policy added to
+USER-REVIEW list, not a defect. (b) No ledger hold for coordinate batches (grant
+forbade InputLedger changes) — truncated-batch button-hang risk is a D-phase2b
+design item. (c) HWheel factory emits MOUSEEVENTF_WHEEL (no axis field) —
+advisory. (d) SafetyComposition.Create(AppSettings,…) overload untested — wire
+in App composition during D-phase2b.
+`t_6d767ae7` (F1) C-QA ACCEPTED: 7/7 PASS, SHIPPABLE; advisory gaps -> F3
+hardening batch. Citation correction posted: Check-1 mis-attributes ADE scroll
+to f77dbda (it landed in 59d9d7e); verdicts unaffected.
+FOLLOW-UPS FILED: D-phase2b ADE wiring (F1, Drive-only coordinate path +
+Background keyboard fallback kept), Input.Tests boundary hardening (F3), D2a
+independent read-only QA (F4, light/cap-OK). V1.1 ship remains gated (D-02);
+user-review list now 4 items: (1) open-target tier, (2) Guide confirm-then-
+execute spec, (3) FB-1..FB-9 final list, (4) coordinate-input Background policy.
