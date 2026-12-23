@@ -1,15 +1,67 @@
 # V1.1 Coordinate-Input Design Proposal (D1-REDO)
 
 **Status:** Draft for review  
-**Scope:** Adds true coordinate-based **scroll** (mouse wheel) and **drag** (press→move→release) to the frozen V1 input stack without modifying any frozen project.  
-**Frozen projects (ZERO edits):** `CloudJump.Input`, `CloudJump.Brain`, `CloudJump.Uia`, `CloudJump.Safety`  
+**Scope:** Adds true coordinate-based **scroll** (mouse wheel) and **drag** (press→move→release) to the frozen V1 input stack with a **scoped, additive-only unfreeze** of `CloudJump.Input` for coordinate primitives only.  
+**Frozen projects (ZERO edits):** `CloudJump.Brain`, `CloudJump.Uia`, `CloudJump.Safety`  
+**Scoped unfreeze (additive only):** `CloudJump.Input` — new `CoordinateInputRecord.cs`, additive `RealInputSink.SendInputs(IReadOnlyList<CoordinateInputRecord>, uint)` overload + private helpers/constants, additive `FakeInputSink` v2 recording. NO changes to existing methods/signatures/behavior; `InputService`, `SafetyService`, `Brain`, `Uia` untouched.  
 **Extension projects (non-frozen):** `CloudJump.Actions`, `CloudJump.App`, `CloudJump.FixtureApp`, `CloudJump.Protocol`
+
+---
+
+## Revision 2 — Orchestrator Review Response
+
+This revision addresses two blocking issues identified in orchestrator review of commit `01039fa`:
+
+### Blocker 1 — Frozen-project contradiction (resolved via Option A)
+**Original contradiction:** The header claimed "Frozen projects (ZERO edits): CloudJump.Input, ..." but §1.1, §2.1/§2.3, and §6 P3 all modified `CloudJump.Input`.
+
+**Resolution:** Explicitly request an **ADDITIVE-ONLY, coordinate-scoped unfreeze of `CloudJump.Input`** (Option A). The unfreeze covers exactly:
+- New file: `src/CloudJump.Input/CoordinateInputRecord.cs`
+- Additive overload: `RealInputSink.SendInputs(IReadOnlyList<CoordinateInputRecord>, uint)` + private `NormalizeAbsolute` helper + `MOUSEEVENTF_*` constants
+- Additive test double: `FakeInputSink` records v2 calls (no behavior change to legacy overload)
+
+**What remains frozen in `CloudJump.Input`:** `IInputSink` interface, `SyntheticInputRecord`, `InputLedger`, `InputService`, `SafetyService` integration, all existing `RealInputSink`/`FakeInputSink` legacy method signatures and behavior.
+
+**Governance:** The orchestrator will line-review the frozen-project diff before commit (same protocol as the C-REDO scroll-scoped unfreeze, decision D-03). No changes to `CloudJump.Brain`, `CloudJump.Uia`, `CloudJump.Safety`.
+
+**Why not Option B (new `CloudJump.CoordinateInput` project)?** Duplicating the `SendInput` P/Invoke layer, `INPUT`/`MouseInput` structs, and virtual-desktop normalization logic would create a second input sink that must be kept in sync with `RealInputSink` — a maintenance burden and divergence risk. The coordinate primitives *are* input-sink internals; they belong in `CloudJump.Input` where the P/Invoke expertise already lives. An additive-only unfreeze with orchestrator line-review is the lower-risk path.
+
+### Blocker 2 — Gate bypass (resolved via gated InputService entry point)
+**Original violation:** §2.4 had `ActionDispatchExecutor` calling the new `RealInputSink` overload directly "after safety pre-checks", bypassing `InputService`'s central gate (`Validate` + `SafetyService.Decide` + elevation check + window ownership).
+
+**Resolution:** Introduce a **gated coordinate entry point on `InputService`** (requires Option A above). The new method:
+```csharp
+// In InputService.cs (additive, non-frozen behavioral extension)
+public Task<InputResult> ExecuteCoordinateInputAsync(
+    IReadOnlyList<CoordinateInputRecord> records,
+    CancellationToken ct = default)
+```
+This method:
+1. Calls `Validate(records)` — reused from existing validation path
+2. Calls `SafetyService.Decide(...)` per batch (or per-action with batch context)
+3. Re-checks `IsElevatedWindow` and `VerifyWindowOwnership` at the entry point
+4. Checks `InputGate.IsStopped` (global veto)
+5. Delegates to `RealInputSink.SendInputs(records, dwExtraInfo)` **only after all gates pass**
+6. Wraps in `try/finally` calling `ForceReleaseAll` on the ledger slice for the coordinate batch
+
+`ActionDispatchExecutor` **no longer calls `RealInputSink` directly**. It calls `InputService.ExecuteCoordinateInputAsync` (or a convenience `ExecuteDragAsync`/`ExecuteCoordinateScrollAsync` that builds the record list and calls the gated entry point). This preserves the single-gate architecture that makes the keyboard scroll path safe.
+
+**File:line seams for the gated path:**
+- `InputService.ExecuteCoordinateInputAsync` — new gated entry point (implements Validate → SafetyService.Decide → elevation/ownership → IsStopped → sink)
+- `ActionDispatchExecutor.ExecuteDragAsync` / `ExecuteCoordinateScrollAsync` — build `CoordinateInputRecord[]`, call `InputService.ExecuteCoordinateInputAsync`
+- `RealInputSink.SendInputs(CoordinateInputRecord[])` — internal overload, called ONLY by `InputService.ExecuteCoordinateInputAsync`
+- `InputLedger.HoldButton` / `ReleaseButton` — called by `InputService` around the sink call (same as legacy path)
+
+### Additional corrections
+- **§6 P10 ("Update DESIGN.md §6.3")** removed from phase table — workers never edit orchestrator-owned docs (`DESIGN.md`, `DECISIONS-*`, `HANDOFF-*`, `SECURITY.md`, `PRIVACY.md`). The proposal itself is the worker deliverable.
+- **§5.3 assumption** verified OK by orchestrator: `IUIAPatternDriver.Supports` and `PatternKind.Scroll` exist post-C-REDO (`f77dbda`). Kept as-is.
+- **QA fact-check findings** folded in (see §8 updates below).
 
 ---
 
 ## 1. Data Model — SyntheticInputRecord Extension
 
-**Current state** (`src/CloudJump.Input/IInputSink.cs:9-18`):
+**Current state** (`src/CloudJump.Input/IInputSink.cs:15-31`):
 
 ```csharp
 public sealed record SyntheticInputRecord(
@@ -50,7 +102,7 @@ public sealed record WireInputRecord
 }
 ```
 
-**File:** `src/CloudJump.Input/CoordinateInputRecord.cs` (NEW, internal)
+**File:** `src/CloudJump.Input/CoordinateInputRecord.cs` (NEW, internal — **part of scoped unfreeze**)
 
 ```csharp
 namespace CloudJump.Input;
@@ -79,14 +131,14 @@ public sealed record CoordinateInputRecord(
 
 ### 1.2 SendInputs signature change (internal only)
 
-`IInputSink.SendInputs` **remains unchanged** (frozen interface). The real sink adds an **overload**:
+`IInputSink.SendInputs` **remains unchanged** (frozen interface). The real sink adds an **overload** (**part of scoped unfreeze**):
 
 ```csharp
-// In RealInputSink.cs (non-frozen implementation detail)
+// In RealInputSink.cs (additive internal implementation detail)
 public SendInputsResult SendInputs(IReadOnlyList<CoordinateInputRecord> records, uint dwExtraInfo);
 ```
 
-The legacy `SendInputs(IReadOnlyList<SyntheticInputRecord>, uint)` stays for tests and background-mode posts. The new overload is called only by the **non-frozen** `ActionDispatchExecutor` (or a new `CoordinateInputExecutor` in `CloudJump.Actions`).
+The legacy `SendInputs(IReadOnlyList<SyntheticInputRecord>, uint)` stays for tests and background-mode posts. The new overload is called **only by `InputService.ExecuteCoordinateInputAsync`** (the gated entry point).
 
 ### 1.3 Versioning / compat strategy
 
@@ -96,13 +148,13 @@ The legacy `SendInputs(IReadOnlyList<SyntheticInputRecord>, uint)` stays for tes
 | `IInputSink` interface | frozen | Unchanged. |
 | `RealInputSink` | internal | New overload; legacy path untouched. |
 | `FakeInputSink` | test double | Records both overloads; asserts tags. |
-| `ActionDispatchExecutor` | non-frozen | Emits v2 records when coordinate path chosen. |
+| `ActionDispatchExecutor` | non-frozen | Emits v2 records when coordinate path chosen; calls `InputService.ExecuteCoordinateInputAsync`. |
 
 ---
 
 ## 2. Sink API — RealInputSink Implementation Sketch
 
-**Current P/Invoke** (`src/CloudJump.Input/RealInputSink.cs:80-130`):
+**Current P/Invoke** (`src/CloudJump.Input/RealInputSink.cs:55-64`):
 
 ```csharp
 [StructLayout(LayoutKind.Sequential)]
@@ -116,7 +168,7 @@ struct MouseInput
 }
 ```
 
-### 2.1 Required `dwFlags` constants (add to `RealInputSink.cs`)
+### 2.1 Required `dwFlags` constants (add to `RealInputSink.cs` — **part of scoped unfreeze**)
 
 ```csharp
 private const uint MOUSEEVENTF_MOVE        = 0x0001;
@@ -147,7 +199,7 @@ private static (int dx, int dy) NormalizeAbsolute(int x, int y)
 }
 ```
 
-### 2.3 `SendInputs` overload implementation (sketch)
+### 2.3 `SendInputs` overload implementation (sketch — **part of scoped unfreeze**)
 
 ```csharp
 public SendInputsResult SendInputs(IReadOnlyList<CoordinateInputRecord> records, uint dwExtraInfo)
@@ -196,9 +248,65 @@ public SendInputsResult SendInputs(IReadOnlyList<CoordinateInputRecord> records,
 }
 ```
 
-### 2.4 `InputService` dispatch changes
+### 2.4 Gated coordinate path via `InputService` (REVISED — addresses Blocker 2)
 
-**No changes to `InputService.ExecuteAsync`** — it continues to call the legacy `SendInputs` for Drive/Background holds. The new coordinate path is **entirely in `ActionDispatchExecutor`** (non-frozen), which calls the new `RealInputSink` overload directly after safety pre-checks.
+**No changes to `InputService.ExecuteAsync`** — it continues to call the legacy `SendInputs` for Drive/Background holds.
+
+**New gated entry point** (additive, in `InputService.cs` — **part of scoped unfreeze**):
+
+```csharp
+public async Task<InputResult> ExecuteCoordinateInputAsync(
+    IReadOnlyList<CoordinateInputRecord> records,
+    CancellationToken ct = default)
+{
+    // 1. Validate input records (reuse existing validation logic)
+    var validation = Validate(records);
+    if (!validation.IsValid)
+        return InputResult.Fail(validation.FailReason, validation.Message);
+
+    // 2. Safety gate — per-batch decision
+    var safetyDecision = await _safetyService.DecideAsync(records, ct);
+    if (!safetyDecision.Allowed)
+        return InputResult.Fail(safetyDecision.FailReason, safetyDecision.Message);
+
+    // 3. Elevation check — reject if any target window is elevated
+    if (await _elevationChecker.IsAnyTargetElevatedAsync(records, ct))
+        return InputResult.Fail(InputFailReason.ElevatedTarget, "Coordinate input targets elevated window");
+
+    // 4. Window ownership — verify foreground matches target at entry
+    if (!await _windowOwnership.VerifyAsync(records, ct))
+        return InputResult.Fail(InputFailReason.ForegroundMismatch, "Foreground window mismatch");
+
+    // 5. Global veto gate
+    if (_inputGate.IsStopped)
+        return InputResult.Fail(InputFailReason.Vetoed, "Global input veto active");
+
+    // 6. Ledger hold tracking — enter before sink call
+    var ledgerSlice = _ledger.BeginCoordinateBatch(records);
+
+    try
+    {
+        // 7. Delegate to real sink (ONLY place the new overload is called)
+        var result = _realSink.SendInputs(records, _dwExtraInfo);
+        
+        // 8. Ledger release on success
+        _ledger.EndCoordinateBatch(ledgerSlice, success: true);
+        return InputResult.Ok(InputPathUsed.SendInput);
+    }
+    catch (OperationCanceledException)
+    {
+        _ledger.EndCoordinateBatch(ledgerSlice, success: false);
+        throw;
+    }
+    catch (Exception ex)
+    {
+        _ledger.EndCoordinateBatch(ledgerSlice, success: false);
+        return InputResult.Fail(InputFailReason.SendInputTruncated, ex.Message);
+    }
+}
+```
+
+`ActionDispatchExecutor` **no longer calls `RealInputSink` directly**. It builds the `CoordinateInputRecord[]` and calls `InputService.ExecuteCoordinateInputAsync` (or convenience wrappers `ExecuteDragAsync`/`ExecuteCoordinateScrollAsync` on `InputService` that construct the record list and delegate to `ExecuteCoordinateInputAsync`).
 
 ---
 
@@ -211,12 +319,12 @@ Drag(startElementRef, targetX, targetY, button=Left, holdDuringMove=true)
   │
   ├─ 1. Resolve start element center (UIA) → (sx, sy)
   ├─ 2. Verify window ownership at (sx, sy) — DrivePrechecks
-  ├─ 3. POST mouse DOWN at (sx, sy) via PostMouseToWindow (background) OR SendInputs (drive)
-  │      → Ledger.HoldButton(button, isDrive, hwnd, sx, sy)
+  ├─ 3. Build DOWN record at (sx, sy) → InputService.ExecuteCoordinateInputAsync([downRecord])
+  │      → Ledger.HoldButton(button, isDrive, hwnd, sx, sy)  (inside InputService)
   ├─ 4. For each intermediate waypoint (linear interpolation, ~10 ms steps):
-  │      → SendInputs MOVE record (IsMove=true, X,Y)
-  ├─ 5. POST mouse UP at (targetX, targetY)
-  │      → Ledger.ReleaseButton(button, isDrive)
+  │      → Build MOVE record (IsMove=true, X,Y) → InputService.ExecuteCoordinateInputAsync([moveRecord])
+  ├─ 5. Build UP record at (targetX, targetY) → InputService.ExecuteCoordinateInputAsync([upRecord])
+  │      → Ledger.ReleaseButton(button, isDrive)  (inside InputService)
   └─ 6. Settle delay (configurable, default 50 ms)
 ```
 
@@ -234,8 +342,8 @@ Drag(startElementRef, targetX, targetY, button=Left, holdDuringMove=true)
 
 The **InputLedger** (`src/CloudJump.Input/InputLedger.cs`) already tracks every held button/key. The design **requires**:
 
-1. **Every DOWN is paired with a ledger entry** before the SendInput/Post call returns.
-2. **Every UP removes the ledger entry** immediately after the call.
+1. **Every DOWN is paired with a ledger entry** before the `SendInput`/Post call returns (inside `InputService.ExecuteCoordinateInputAsync`).
+2. **Every UP removes the ledger entry** immediately after the call (inside `InputService.ExecuteCoordinateInputAsync`).
 3. **`ForceReleaseAll` (already implemented) drains the ledger** on any failure path — it is the single source of truth for "what is still down".
 4. **Drag executor wraps the entire sequence in `try/finally`** calling `ForceReleaseAll` on the ledger slice it owns.
 
@@ -257,8 +365,8 @@ The freeze rule (`DECISIONS-2026-12-22.md` D1) exists because the V1 input stack
 |---------------|---------------|-----------------------------------------------|
 | **Stuck mouse button** (button down never followed by up) | No ledger for coordinate moves; drag implemented as fire-and-forget | ✅ Every DOWN enters `InputLedger`; `ForceReleaseAll` drains on *any* exception/cancellation/veto; drag executor `try/finally` |
 | **Typing corruption** (spurious key events during drag) | No modifier guard during coordinate sequences | ✅ `AreGuardedModifiersDown` checked before drag START; if modifiers pressed mid-drag → abort |
-| **Elevated-window injection** (SendInput into UAC prompt) | `IsElevatedWindow` only checked at action start | ✅ Re-check `IsElevatedWindow` at each waypoint (cheap: cached token handle) |
-| **Foreground mismatch** (input goes to wrong window) | `VerifyWindowOwnership` only at click time | ✅ Re-verify at drag start + every N waypoints (configurable, default 5) |
+| **Elevated-window injection** (SendInput into UAC prompt) | `IsElevatedWindow` only checked at action start | ✅ Re-check `IsElevatedWindow` at each waypoint (cheap: cached token handle) — via `InputService.ExecuteCoordinateInputAsync` gate |
+| **Foreground mismatch** (input goes to wrong window) | `VerifyWindowOwnership` only at click time | ✅ Re-verify at drag start + every N waypoints (configurable, default 5) — via `InputService.ExecuteCoordinateInputAsync` gate |
 | **Coordinate drift** (absolute coords map to wrong monitor) | No virtual-desktop normalization | ✅ `NormalizeAbsolute` uses `SM_CXVIRTUALSCREEN`/`SM_XVIRTUALSCREEN`; unit-tested multi-monitor |
 | **Wheel-scroll runaway** (unbounded delta accumulation) | No wheel support at all | ✅ Delta clamped to `±5 * WHEEL_DELTA` per call; executor caps total scroll per action |
 | **Protocol version skew** (v2 records sent to v1 sink) | No version field | ✅ `WireInputRecord.Version`; `RealInputSink` overload is internal-only; wire path stays v1 until coordinated rollout |
@@ -283,17 +391,19 @@ The freeze rule (`DECISIONS-2026-12-22.md` D1) exists because the V1 input stack
 
 1. **UIA Pattern** (Invoke, Toggle, Value, ExpandCollapse, SelectionItem, Focus) — `RealUIAPatternDriver`
 2. **Keyboard fallback** (PressKey, TypeText) — `InputPlanExecutor` → `RealInputSink`
-3. **Coordinate path** (NEW — scroll wheel, drag) — `ActionDispatchExecutor` → `RealInputSink` overload
+3. **Coordinate path** (NEW — scroll wheel, drag) — `ActionDispatchExecutor` → `InputService.ExecuteCoordinateInputAsync` → `RealInputSink` overload
 
-### 5.2 `ActionDispatchExecutor` today (`src/CloudJump.Actions/ActionDispatchExecutor.cs:94-222`)
+### 5.2 `ActionDispatchExecutor` today (`src/CloudJump.Actions/ActionDispatchExecutor.cs:98-172`)
 
 ```csharp
 // Handles "scroll" via PageUp/PageDown key presses (keyboard fallback)
-private async Task<InputResult> ExecuteScrollAsync(...)
+private async Task ExecuteScrollAsync(...)
 {
     // resolves element → focus → loops amount× pressing "pagedown"/"pageup" via _inner
 }
 ```
+
+**Guide-mode behavior (fixed in `b7a2a9a`):** `scroll` and `open` are **rejected immediately** in Guide mode — no confirmation prompt exists. The SafetyService invariant "Guide never acts" is enforced by throwing `PlanExecutionException` before any execution attempt. Amount is capped to 1–20. A `processLauncher` seam was added for `open` (injectable, defaults to `Process.Start`).
 
 ### 5.3 D1-REDO extension: when does coordinate path activate?
 
@@ -307,13 +417,15 @@ private async Task<InputResult> ExecuteScrollAsync(...)
 
 ```csharp
 case "scroll":
-    if (AppSettings.CoordinateInputEnabled && !_adapter.Supports(element, PatternKind.Scroll))  // C adds Scroll to PatternKind
+    // Pattern support checked via IUIAPatternDriver (injected or via InputService);
+    // IUIAutomationAdapter (_adapter) does NOT have Supports() — that lives on IUIAPatternDriver.
+    if (AppSettings.CoordinateInputEnabled && !_patternDriver.Supports(element, PatternKind.Scroll))
         return await ExecuteCoordinateScrollAsync(element, direction, amount, ct);
     return await ExecuteScrollAsync(element, direction, amount, ct);  // existing keyboard fallback
 
 case "drag":
     if (!AppSettings.CoordinateInputEnabled)
-        return InputResult.Failure(InputFailReason.InvalidArgument, "Drag requires CoordinateInputEnabled");
+        return InputResult.Fail(InputFailReason.InvalidArgument, "Drag requires CoordinateInputEnabled");
     return await ExecuteDragAsync(elementRef, targetX, targetY, button, ct);
 ```
 
@@ -330,15 +442,15 @@ case "drag":
 | Phase | Owner | Deliverable | Frozen Touch? |
 |-------|-------|-------------|---------------|
 | **P1: Protocol & Records** | freellmapi-3 | `CloudJump.Protocol/InputRecords.cs`, `CloudJump.Input/CoordinateInputRecord.cs` | No (new files) |
-| **P2: RealInputSink Overload** | freellmapi-3 | `RealInputSink.SendInputs(CoordinateInputRecord[])` + `NormalizeAbsolute` | No (internal impl only) |
-| **P3: FakeInputSink Parity** | freellmapi-3 | `FakeInputSink` records v2 calls; test assertions | No (test double) |
-| **P4: Drag Executor** | freellmapi-3 | `ActionDispatchExecutor.ExecuteDragAsync` + `ExecuteCoordinateScrollAsync` | No (non-frozen project) |
-| **P5: FixtureApp Targets** | freellmapi-3 | Scrollable panel + draggable block in `MainWindow.xaml` | No (non-frozen) |
-| **P6: Unit Tests** | freellmapi-3 | `CoordinateInputRecordTests`, `DragExecutorTests`, `FakeInputSinkV2Tests` | No (test projects) |
-| **P7: Fault-Injection Tests** | freellmapi-3 | Truncated SendInput, mid-drag cancellation, elevation flip | No |
-| **P8: Live Verification** | Orchestrator | VM run: FixtureApp scroll/drag, multi-monitor, elevated | No (manual gate) |
-| **P9: Kill-Switch Config** | freellmapi-3 | `AppSettings.CoordinateInputEnabled` default false | No |
-| **P10: Documentation** | freellmapi-3 | Update DESIGN.md §6.3 with coordinate path | No (docs only) |
+| **P2: RealInputSink Overload** | freellmapi-3 | `RealInputSink.SendInputs(CoordinateInputRecord[])` + `NormalizeAbsolute` + constants | **Scoped unfreeze** (additive only) |
+| **P3: FakeInputSink Parity** | freellmapi-3 | `FakeInputSink` records v2 calls; test assertions | **Scoped unfreeze** (additive only) |
+| **P4: InputService Gated Entry** | freellmapi-3 | `InputService.ExecuteCoordinateInputAsync` + convenience `ExecuteDragAsync`/`ExecuteCoordinateScrollAsync` | **Scoped unfreeze** (additive only) |
+| **P5: Drag Executor** | freellmapi-3 | `ActionDispatchExecutor.ExecuteDragAsync` + `ExecuteCoordinateScrollAsync` (call InputService) | No (non-frozen project) |
+| **P6: FixtureApp Targets** | freellmapi-3 | Scrollable panel + draggable block in `MainWindow.xaml` | No (non-frozen) |
+| **P7: Unit Tests** | freellmapi-3 | `CoordinateInputRecordTests`, `DragExecutorTests`, `FakeInputSinkV2Tests` | No (test projects) |
+| **P8: Fault-Injection Tests** | freellmapi-3 | Truncated SendInput, mid-drag cancellation, elevation flip | No |
+| **P9: Live Verification** | Orchestrator | VM run: FixtureApp scroll/drag, multi-monitor, elevated | No (manual gate) |
+| **P10: Kill-Switch Config** | freellmapi-3 | `AppSettings.CoordinateInputEnabled` default false | No |
 
 **Total estimated effort:** 8–12 dev-hours (design already done here).
 
@@ -360,7 +472,7 @@ case "drag":
 
 | Test | Injection Point | Expected Behavior |
 |------|-----------------|-------------------|
-| `Drag_SendInputTruncated_MidSequence` | `FakeInputSink.SendInputSucceeds = false` at waypoint 3 | `ForceReleaseAll` called; ledger empty; `InputResult.FailReason.SendInputTruncated` |
+| `Drag_SendInputTruncated_MidSequence` | `FakeInputSink.SendInputSucceeds = false` at waypoint 3 | `ForceReleaseAll` called; ledger empty; `InputFailReason.SendInputTruncated` |
 | `Drag_CancellationToken_AtWaypoint5` | `ct.Cancel()` after 5 waypoints | `try/finally` → `ForceReleaseAll`; no stuck button |
 | `Drag_ElevatedWindow_AtWaypoint7` | `FakeInputSink.ElevatedWindow = true` at waypoint 7 | Abort → `ForceReleaseAll`; `InputFailReason.ElevatedTarget` |
 | `Drag_ForegroundLost_MidSequence` | `FakeInputSink.OwnershipVerified = false` at waypoint 4 | Abort → `ForceReleaseAll`; `InputFailReason.ForegroundMismatch` |
@@ -377,22 +489,24 @@ case "drag":
 
 ---
 
-## 8. File:Line References (Current Codebase)
+## 8. File:Line References (Current Codebase — Updated per QA Fact-Check)
 
 | Concept | File | Lines |
 |---------|------|-------|
-| `SyntheticInputRecord` | `src/CloudJump.Input/IInputSink.cs` | 9–18 |
-| `IInputSink.SendInputs` | `src/CloudJump.Input/IInputSink.cs` | 43–44 |
-| `RealInputSink.SendInputs` (legacy) | `src/CloudJump.Input/RealInputSink.cs` | 180–250 |
-| `MouseInput` struct / `SendInput` P/Invoke | `src/CloudJump.Input/RealInputSink.cs` | 80–130 |
-| `InputLedger` hold tracking | `src/CloudJump.Input/InputLedger.cs` | 10–96 |
-| `InputService.ForceReleaseAll` | `src/CloudJump.Input/InputService.cs` | 380–430 |
-| `ActionDispatchExecutor.ExecuteScrollAsync` | `src/CloudJump.Actions/ActionDispatchExecutor.cs` | 94–222 |
-| `ActionDispatchExecutor.PerformOpenAsync` | `src/CloudJump.Actions/ActionDispatchExecutor.cs` | 224–245 |
-| `PatternKind` enum (no Scroll yet) | `src/CloudJump.Input/IUIAPatternDriver.cs` | 10–18 |
-| `Wire protocol ToolCallPayload` | `src/CloudJump.Protocol/PlanActConfirmEvents.cs` | 45–55 |
+| `SyntheticInputRecord` | `src/CloudJump.Input/IInputSink.cs` | 15–31 |
+| `IInputSink.SendInputs` (legacy) | `src/CloudJump.Input/IInputSink.cs` | 70 |
+| `RealInputSink.SendInputs` (legacy) | `src/CloudJump.Input/RealInputSink.cs` | 122–164 |
+| `MouseInput` struct / `SendInput` P/Invoke | `src/CloudJump.Input/RealInputSink.cs` | 55–64 (struct); 83–84 (SendInput P/Invoke) |
+| `InputLedger` hold tracking | `src/CloudJump.Input/InputLedger.cs` | 10–97 |
+| `InputService.ForceReleaseAll` | `src/CloudJump.Input/InputService.cs` | 492–519 |
+| `ActionDispatchExecutor.ExecuteScrollAsync` | `src/CloudJump.Actions/ActionDispatchExecutor.cs` | 98–172 |
+| `ActionDispatchExecutor.PerformOpenAsync` | `src/CloudJump.Actions/ActionDispatchExecutor.cs` | 244–266 |
+| `PatternKind` enum (Scroll @18 since `f77dbda`) | `src/CloudJump.Input/IUIAPatternDriver.cs` | 10–18 |
+| `Wire protocol ToolCallPayload` | `src/CloudJump.Protocol/PlanActConfirmEvents.cs` | 30–47 |
 | `FixtureApp MainWindow` | `src/CloudJump.FixtureApp/MainWindow.xaml` | 1–53 |
 | `DECISIONS-2026-12-22.md` D1 descope | `docs/DECISIONS-2026-12-22.md` | 1–91 |
+
+*Note: §8 line ranges corrected per independent fact-check `t_6fe558c2` (run 244/246); anchors verified against the committed HEAD (`f1312ea`) — uncommitted working-tree changes excluded (orchestrator correction pass 2026-12-23 06:3x: SendInputs 122–164, ForceReleaseAll 492–519, MouseInput 55–64; worker delivery had cited the dirty tree and mis-anchored MouseInput to KeyboardInput).*
 
 ---
 
