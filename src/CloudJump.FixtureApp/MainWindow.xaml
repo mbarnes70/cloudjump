@@ -44,6 +44,103 @@
       <ComboBoxItem>Gamma</ComboBoxItem>
     </ComboBox>
 
+    <!-- Scrollable region for coordinate-scroll tests (D1-REDO).
+         Tall content (2000px) inside a fixed-height ScrollViewer (200px).
+         AutomationId="FixtureScrollArea" on the ScrollViewer.
+         AutomationId="FixtureScrollContent" on the inner StackPanel.
+         AutomationId="FixtureScrollPosition" on a TextBlock showing current offset. -->
+    <Border BorderBrush="Gray" BorderThickness="1" Margin="0,16,0,0" Height="200">
+      <ScrollViewer x:Name="FixtureScrollViewer"
+                    AutomationProperties.AutomationId="FixtureScrollArea"
+                    AutomationProperties.Name="Fixture scroll area"
+                    VerticalScrollBarVisibility="Auto"
+                    HorizontalScrollBarVisibility="Disabled"
+                    ScrollChanged="OnScrollChanged">
+        <StackPanel x:Name="FixtureScrollContent"
+                    AutomationProperties.AutomationId="FixtureScrollContent"
+                    AutomationProperties.Name="Fixture scroll content">
+          <!-- 20 items × 100px = 2000px tall content -->
+          <ItemsControl ItemsSource="{Binding ScrollItems}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Border Background="{Binding Background}" Height="100" Margin="4">
+                  <TextBlock Text="{Binding Label}"
+                             VerticalAlignment="Center"
+                             HorizontalAlignment="Center"
+                             FontSize="16"
+                             Foreground="White" />
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </ScrollViewer>
+    </Border>
+
+    <TextBlock x:Name="FixtureScrollPosition"
+               AutomationProperties.AutomationId="FixtureScrollPosition"
+               AutomationProperties.Name="Fixture scroll position"
+               Margin="0,4,0,0"
+               Text="Scroll offset: 0"
+               FontSize="11"
+               Foreground="Gray" />
+
+    <!-- Draggable target for coordinate-drag tests (D1-REDO).
+         Canvas (300x200) with a draggable Border (50x50) and a drop zone.
+         AutomationId="FixtureDragCanvas" on the Canvas.
+         AutomationId="FixtureDragTarget" on the draggable Border.
+         AutomationId="FixtureDropZone" on the drop target Border. -->
+    <Border BorderBrush="Gray" BorderThickness="1" Margin="0,16,0,0" Height="220">
+      <Canvas x:Name="FixtureDragCanvas"
+              AutomationProperties.AutomationId="FixtureDragCanvas"
+              AutomationProperties.Name="Fixture drag canvas"
+              Width="380" Height="200"
+              Background="Transparent">
+        <!-- Drop zone (target) -->
+        <Border x:Name="FixtureDropZone"
+                AutomationProperties.AutomationId="FixtureDropZone"
+                AutomationProperties.Name="Fixture drop zone"
+                Width="100" Height="100"
+                BorderBrush="Green" BorderThickness="2"
+                Background="Transparent"
+                Canvas.Left="260" Canvas.Top="50">
+          <TextBlock Text="DROP HERE"
+                     HorizontalAlignment="Center"
+                     VerticalAlignment="Center"
+                     Foreground="Green"
+                     FontWeight="Bold" />
+        </Border>
+
+        <!-- Draggable block -->
+        <Border x:Name="FixtureDragTarget"
+                AutomationProperties.AutomationId="FixtureDragTarget"
+                AutomationProperties.Name="Fixture drag target"
+                Width="50" Height="50"
+                Background="Blue"
+                BorderBrush="DarkBlue" BorderThickness="1"
+                Canvas.Left="20" Canvas.Top="75"
+                MouseLeftButtonDown="OnDragTargetMouseDown"
+                MouseMove="OnDragTargetMouseMove"
+                MouseLeftButtonUp="OnDragTargetMouseUp"
+                MouseLeave="OnDragTargetMouseLeave">
+          <TextBlock Text="DRAG"
+                     HorizontalAlignment="Center"
+                     VerticalAlignment="Center"
+                     Foreground="White"
+                     FontWeight="Bold"
+                     FontSize="10" />
+        </Border>
+      </Canvas>
+    </Border>
+
+    <TextBlock x:Name="FixtureDragStatus"
+               AutomationProperties.AutomationId="FixtureDragStatus"
+               AutomationProperties.Name="Fixture drag status"
+               Margin="0,4,0,0"
+               Text="Drag: idle at (20, 75)"
+               FontSize="11"
+               Foreground="Gray" />
+
     <TextBlock x:Name="FixtureStatus"
                AutomationProperties.AutomationId="FixtureStatus"
                AutomationProperties.Name="Fixture status"
