@@ -229,3 +229,24 @@ is read-only — switch to Drive to let me act". **(4) Coordinate-input
 Background policy = OK as is** (Drive-only coordinate path; keyboard fallback
 covers Background) — no change for V1.1. (3) FB-1..FB-9 list: user requested
 the consolidated list for review before final sign-off — shown 08:35.
+
+## D-17 (2026-12-23 08:50) — FB batch FILED (user: "put all of this in queue")
+User confirmed: no new feedback items; FB-9 exit behavior = **minimize to tray
++ show a tray tooltip**. Batch filed with file-ownership walls:
+- **T1 `t_31e06aca`** (F1): Settings redesign + API key (DPAPI) + model
+  dropdown + connection status lights + error surfacing (FB-3/4/6). Queued
+  behind F1's running D-phase2b `t_05e9f38c` (cap 1/profile).
+- **T2 `t_00253bd8`** (F2): Open-target Tier 2 (user-approved) — RUNNING.
+- **T3 `t_ee3a9377`** (F3): copy de-jargon ("pill") + whisper setup proposal
+  doc. Queued behind F3's C-hardening `t_946159d0`.
+- **T4 `t_a78c4924`** (F4): whisper packaging evidence probe (read-only).
+  Queued behind F4's D2a QA `t_56246417`.
+- **T5 (batch QA + VM smoke)** NOT filed yet — fires when a worker frees
+  (no-idle principle: queue slot held, not a task).
+FB-8 (window/tray UX) and FB-9 (clean exit + whisper child kill) are NOT yet
+separately filed: FB-9's fix touches App shutdown path which overlaps T1's
+file ownership — will file after T1 lands, OR fold into T1 if orchestrator
+deems the wall clean. FB-8 likewise pairs with FB-9. Decision deferred to
+T1 delivery review (next beat).
+Decision log + handoff updated; batch commit gated on verification per
+protocol (worker done ≠ evidence).
