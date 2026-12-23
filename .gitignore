@@ -31,3 +31,6 @@ build/
 
 # Update signing keys (NEVER commit)
 packaging/updater-key/
+
+# Git worktrees used by kanban workers (orchestrator hygiene)
+.worktrees/
