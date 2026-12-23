@@ -44,3 +44,22 @@ freellmapi-4 (shares orchestrator's Qwen4 inference box): max ONE concurrent
 light task. Currently `t_34a4aad9` (QA, read-only). If orchestrator
 responsiveness degrades, pause F4. No new F4 tasks tonight unless QA completes
 and a genuinely light follow-up exists.
+
+## D-06 (2026-12-23 01:55) — C-REDO test gap: commit impl + file scoped follow-up, not full REDO
+C-REDO `t_25319b46` passed implementation verification (frozen diff strictly
+scroll-scoped, line-by-line; build+suite green) but did NOT deliver the
+acceptance-criteria unit tests for the ScrollPattern path. Decision: commit the
+verified implementation (`f77dbda`) and file **C-TESTS `t_84ae3ae9`** (F2, tests
+only, src edits forbidden without prior orchestrator OK) instead of a full
+task REDO. Rationale: the implementation is sound and independently verified;
+a REDO would risk re-touching verified frozen code overnight; the gap is
+additive (missing tests), so a scoped follow-up closes it with less blast
+radius. The done task got an evidence comment noting the gap + follow-up id.
+
+## D-07 (2026-12-23 01:58) — Push V1.1 commits to public origin/main
+Repo is already PUBLIC and prior V1 commits were pushed; pushing the three
+verified V1.1 commits (`59d9d7e`, `f77dbda`, `01039fa`) matches established
+practice. This is NOT a release — no tag, no release assets, no announcement
+(D-02 gate intact). Worker probe junk (.inspect/, InspectTypes.cs — F2's
+reflection probes for the ScrollPattern interop types, run finished) deleted
+from the tree root to keep git status clean.
