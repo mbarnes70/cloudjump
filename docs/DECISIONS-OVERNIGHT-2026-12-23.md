@@ -250,3 +250,33 @@ deems the wall clean. FB-8 likewise pairs with FB-9. Decision deferred to
 T1 delivery review (next beat).
 Decision log + handoff updated; batch commit gated on verification per
 protocol (worker done ≠ evidence).
+
+## D-18 (2026-12-23 ~10:35) — t_bbe6883d VERIFIED + committed 083b0e1; tree-interference findings
+- **t_bbe6883d (F2, D-phase2b App-side kill-switch) verified + committed
+  `083b0e1`** (4 files, +61/-2): MainWindow stores AppSettings + calls the
+  settings-aware `SafetyComposition.Create` overload; ConfigStore adopts
+  `General.CoordinateInputEnabled` in the merge path; RoundTripTests pins the
+  round-trip; 3 wiring tests pin switch->InputService. Isolated worktree at
+  a1360f0 + ONLY the task files: **App.Tests 47/47, Core.Tests 76/76** —
+  matches the completion note exactly. Frozen paths untouched by these files.
+- **TREE INTERFERENCE (investigated, unresolved culprit):** F2's
+  `tests/CloudJump.App.Tests/SafetyCompositionTests.cs` (created 09:09,
+  confirmed present by TWO independent sessions at 09:43 (F2's own git status)
+  and 10:03 (F3's git status)) was DELETED between 10:03 and 10:26 — never
+  committed. F2's delivery was genuine (post-completion existence confirmed);
+  orchestrator REBUILT the 3 tests from the committed seam and included them
+  in 083b0e1. No REDO filed. Candidate actors: a parallel orchestrator session
+  (committed a1360f0 at 10:13) or a worker cleanup — NOT F2's run (ended 09:23).
+- **Frozen-wall echo:** `src/CloudJump.Input/InputTypes.cs` carried
+  `InputActionKind.Drag` + `DragStartRef/DragEndRef` additions at 10:03
+  (FROZEN project; F1's task wall says zero Input edits, no new grants).
+  Reverted by 10:26 — frozen Input diff now EMPTY. F1's current ADE diff uses
+  only committed `CoordinateInputRecord` types. WATCH: if F1's delivery
+  re-adds Drag types to InputTypes.cs => wall violation at verification.
+- **COLLISION WARNING:** `t_05e9f38c` (F1, D-phase2b scroll/drag) and
+  `t_00253bd8` (F2/T2, Tier 2 open-target) BOTH own `src/CloudJump.Actions/**`
+  and run concurrently on the shared tree (different regions of
+  ActionDispatchExecutor.cs). Commit attribution must be line-by-line at both
+  deliveries. T2's Safety edits (RiskModel/SafetyConfig/RiskClassifier, +221
+  in tree) are task-granted (T2 body owns src/CloudJump.Safety/**, per
+  user-approved D-16 Tier 2) — scoped unfreeze, line-by-line review at delivery.
