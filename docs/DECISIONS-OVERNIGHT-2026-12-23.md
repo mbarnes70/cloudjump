@@ -393,3 +393,31 @@ reference it — F1 is actively running (run 262) and owns that fix.
 - **Next:** F3 greens the Actions file (unblocks T1 App build + T2 Actions tests + whole-repo build).
   If F3's attempt crashes again (systemic 'owner admission settled failed'), orchestrator fixes
   ActionDispatchExecutor.cs directly next tick (preserve F2 Tier-2). Contingency from D-20.
+
+## D-23 (2026-12-23 ~16:05) — No-idle diversions filed: T2 independent QA (F2) + whisper proposal fact-check (F4); F1/F3 both alive
+
+Tick state: only two tasks running — t_05e9f38c (F3 run 3, 1.4h, actively editing ADE @ 15:46;
+ZERO UiaElementState refs; prior crash window ~1.9-2.0h — watching) and t_31e06aca (F1 T1 run 1,
+3.4h, ALIVE: repo-file edits paused since 13:44 but tool activity @ 15:48; F1 reverted its own
+MainWindow.xaml.cs experiment to HEAD between 15:18-15:54). Tree RED (F1-owned Core `.Provider`
+breakage + F3 in-flight ADE edits). Frozen Uia/Brain/Input/Safety diffs: CLEAN. All prior
+deliveries integrated; origin/main in sync (fetched, 0/0 ahead).
+
+Decisions:
+1. F2 + F4 idle -> filed two READ-ONLY tasks (zero collision with F1/F3 in-flight edits):
+   - `t_3ab9f270` T2 independent QA (F2): line-by-line review of `de4f20c` + spec fidelity vs
+     D-16/t_00253bd8 + fail-closed audit (config defaults, throwing-sink safety, Guide rejection,
+     forced confirmation) + hand-rebuilt seam check (`config` local, `_sessionIdProvider`) +
+     contamination check. Closes the D-18 "line-by-line review at delivery" requirement that the
+     14:55 extraction left open. Test re-runs ONLY in an isolated worktree of de4f20c (shared
+     tree is RED — worker must not touch it; no stash/checkout/restore).
+   - `t_f5ecc5a9` PROPOSAL-whisper-setup.md fact-check (F4): same protocol as t_6fe558c2 (which
+     found 6/12 bad citations + a false claim in the coordinate proposal). Gates the FB-7
+     implementation task; corrections (if any) become a separate follow-up.
+2. T5 batch QA stays HELD (needs T1 delivered). FB-8/FB-9 filing stays deferred to T1 delivery
+   review (App shutdown-path overlap). FB-1 stays orchestrator-at-ship-time (release-pipeline
+   territory; live feed untouched until user review per D-02).
+3. No orchestrator code edits this tick: F1 owns the Core breakage fix (alive) and F3 owns the
+   ADE (actively working) — touching either would collide. Contingency unchanged (D-20/D-21):
+   if F3's run crashes again, orchestrator fixes ActionDispatchExecutor.cs directly next tick,
+   preserving Tier 2.
