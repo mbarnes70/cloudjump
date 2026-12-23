@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -86,10 +87,24 @@ public class ActionDispatchExecutorTests
             => Task.FromResult(_fn(intent));
     }
 
-    private (ActionDispatchExecutor executor, StubAdvisor advisor) CreateExecutor(
+    private sealed class RecordingLauncher
+    {
+        public ProcessStartInfo? LastStartInfo { get; private set; }
+        public int CallCount { get; private set; }
+
+        public Process? Launch(ProcessStartInfo psi)
+        {
+            LastStartInfo = psi;
+            CallCount++;
+            return null; // Never actually launch
+        }
+    }
+
+    private (ActionDispatchExecutor executor, StubAdvisor advisor, RecordingLauncher launcher) CreateExecutor(
         SessionMode mode = SessionMode.Background,
         RiskAssessment? forcedAssessment = null,
-        ConfirmationGate? gate = null)
+        ConfirmationGate? gate = null,
+        RecordingLauncher? launcher = null)
     {
         var actualGate = gate ?? new ConfirmationGate(new SafetyConfig(), FastDelay);
         var advisor = new StubAdvisor(_ => forcedAssessment ?? new RiskAssessment
@@ -104,13 +119,15 @@ public class ActionDispatchExecutorTests
             confirmationGate: actualGate,
             riskAdvisor: advisor);
 
+        var actualLauncher = launcher ?? new RecordingLauncher();
         var executor = new ActionDispatchExecutor(
             _mockInnerExecutor.Object,
             safety,
             _mockAdapter.Object,
-            () => _rootWindow);
+            () => _rootWindow,
+            actualLauncher.Launch);
 
-        return (executor, advisor);
+        return (executor, advisor, actualLauncher);
     }
 
     // ===== Scroll dispatch =====
@@ -118,7 +135,7 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Scroll_Down_DelegatesToInnerExecutorPressPageDown()
     {
-        var (executor, _) = CreateExecutor(SessionMode.Background);
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
         var args = Args(("direction", "down"), ("amount", 3), ("element", "#1"));
 
         // Setup: inner executor should receive "press" calls with "pagedown"
@@ -160,7 +177,7 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Scroll_Up_DelegatesToInnerExecutorPressPageUp()
     {
-        var (executor, _) = CreateExecutor(SessionMode.Background);
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
         var args = Args(("direction", "up"), ("amount", 2));
 
         var callCount = 0;
@@ -201,7 +218,7 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Scroll_DefaultAmount_UsesThree()
     {
-        var (executor, _) = CreateExecutor(SessionMode.Background);
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
         var args = Args(("direction", "down")); // no amount
 
         var callCount = 0;
@@ -235,7 +252,7 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Scroll_InvalidDirection_ThrowsPlanExecutionException()
     {
-        var (executor, _) = CreateExecutor(SessionMode.Background);
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
         var args = Args(("direction", "sideways"));
 
         await executor.Invoking(e => e.ExecuteAsync(1, "call-1", "scroll", args, null, CancellationToken.None))
@@ -246,42 +263,30 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Scroll_ZeroAmount_ThrowsPlanExecutionException()
     {
-        var (executor, _) = CreateExecutor(SessionMode.Background);
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
         var args = Args(("direction", "down"), ("amount", 0));
 
         await executor.Invoking(e => e.ExecuteAsync(1, "call-1", "scroll", args, null, CancellationToken.None))
             .Should().ThrowAsync<PlanExecutionException>()
-            .WithMessage("*scroll amount must be > 0*");
+            .WithMessage("*scroll amount must be between 1 and 20*");
     }
 
     [Fact]
-    public async Task Scroll_DryRunMode_RecordsWithoutExecuting()
+    public async Task Scroll_AmountTwentyOne_ThrowsPlanExecutionException()
     {
-        var (executor, _) = CreateExecutor(SessionMode.DryRun);
-        var args = Args(("direction", "down"), ("amount", 3));
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
+        var args = Args(("direction", "down"), ("amount", 21));
 
-        var result = await executor.ExecuteAsync(1, "call-1", "scroll", args, "#1", CancellationToken.None);
-
-        AssertActionEquals(result, "scroll", args, "#1");
-        _mockInnerExecutor.Verify(e => e.ExecuteAsync(It.IsAny<int>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<JsonObject>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        await executor.Invoking(e => e.ExecuteAsync(1, "call-1", "scroll", args, null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>()
+            .WithMessage("*scroll amount must be between 1 and 20*");
     }
 
     [Fact]
-    public async Task Scroll_GuideModeWithConfirmation_ConfirmsBeforeExecuting()
+    public async Task Scroll_AmountTwenty_Succeeds()
     {
-        // Setup: attach event handler BEFORE calling ExecuteAsync to catch the request
-        var gate = new ConfirmationGate(new SafetyConfig(), InfiniteDelay);
-        var advisor = new StubAdvisor(_ => new RiskAssessment { Category = RiskCategory.None, NeedsConfirmation = true });
-        var safety = new SafetyService(
-            config: new SafetyConfig(),
-            initialMode: SessionMode.Guide,
-            confirmationGate: gate,
-            riskAdvisor: advisor);
-        var executor = new ActionDispatchExecutor(
-            _mockInnerExecutor.Object,
-            safety,
-            _mockAdapter.Object,
-            () => _rootWindow);
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
+        var args = Args(("direction", "down"), ("amount", 20));
 
         var callCount = 0;
         _mockInnerExecutor.Setup(e => e.ExecuteAsync(
@@ -305,61 +310,52 @@ public class ActionDispatchExecutorTests
                 };
             });
 
-        var args = Args(("direction", "down"), ("amount", 1));
-
-        // Set up TCS to capture the confirmation request
-        var requestCapture = new TaskCompletionSource<ConfirmationRequest>();
-        ConfirmationRequest? capturedRequest = null;
-        gate.Requested += r => { capturedRequest = r; requestCapture.TrySetResult(r); };
-
-        // Now start execution - it will call ConfirmIfNeededAsync, which calls RequestAsync,
-        // which fires the Requested event. The event handler will capture the request.
-        var execTask = executor.ExecuteAsync(1, "call-1", "scroll", args, null, CancellationToken.None);
-
-        // Wait for the request to be captured (with timeout to fail fast if event never fires)
-        await requestCapture.Task.WaitAsync(TimeSpan.FromSeconds(2));
-
-        // Resolve confirmation to allow
-        capturedRequest.Should().NotBeNull();
-        gate.Resolve(capturedRequest!.ConfirmId, ConfirmationOutcome.Allowed);
-
-        var result = await execTask;
+        var result = await executor.ExecuteAsync(1, "call-1", "scroll", args, null, CancellationToken.None);
 
         AssertActionEquals(result, "scroll", args);
-        callCount.Should().Be(1);
+        callCount.Should().Be(20);
+    }
+
+    [Fact]
+    public async Task Scroll_DryRunMode_RecordsWithoutExecuting()
+    {
+        var (executor, _, _) = CreateExecutor(SessionMode.DryRun);
+        var args = Args(("direction", "down"), ("amount", 3));
+
+        var result = await executor.ExecuteAsync(1, "call-1", "scroll", args, "#1", CancellationToken.None);
+
+        AssertActionEquals(result, "scroll", args, "#1");
+        _mockInnerExecutor.Verify(e => e.ExecuteAsync(It.IsAny<int>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<JsonObject>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Scroll_GuideMode_RejectedBeforeConfirmation_NoGateRequest()
+    {
+        // Guide mode should reject scroll immediately WITHOUT raising a ConfirmationGate request
+        var gate = new ConfirmationGate(new SafetyConfig(), InfiniteDelay);
+        var (executor, _, _) = CreateExecutor(SessionMode.Guide, gate: gate);
+
+        var args = Args(("direction", "down"), ("amount", 1));
+        bool gateRequested = false;
+        gate.Requested += _ => gateRequested = true;
+
+        await executor.Invoking(e => e.ExecuteAsync(1, "call-1", "scroll", args, null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>()
+            .WithMessage("*scroll not available in guide mode*");
+
+        gateRequested.Should().BeFalse("Guide mode must not raise a confirmation request");
     }
 
     [Fact]
     public async Task Scroll_GuideModeVetoed_ThrowsPlanExecutionException()
     {
-        var gate = new ConfirmationGate(new SafetyConfig(), InfiniteDelay);
-        var advisor = new StubAdvisor(_ => new RiskAssessment { Category = RiskCategory.None, NeedsConfirmation = true });
-        var safety = new SafetyService(
-            config: new SafetyConfig(),
-            initialMode: SessionMode.Guide,
-            confirmationGate: gate,
-            riskAdvisor: advisor);
-        var executor = new ActionDispatchExecutor(
-            _mockInnerExecutor.Object,
-            safety,
-            _mockAdapter.Object,
-            () => _rootWindow);
-
+        // This test now verifies the reject behavior (no confirmation flow exists anymore)
+        var (executor, _, _) = CreateExecutor(SessionMode.Guide);
         var args = Args(("direction", "down"), ("amount", 1));
 
-        var requestCapture = new TaskCompletionSource<ConfirmationRequest>();
-        ConfirmationRequest? capturedRequest = null;
-        gate.Requested += r => { capturedRequest = r; requestCapture.TrySetResult(r); };
-
-        var execTask = executor.ExecuteAsync(1, "call-1", "scroll", args, null, CancellationToken.None);
-
-        await requestCapture.Task.WaitAsync(TimeSpan.FromSeconds(2));
-
-        capturedRequest.Should().NotBeNull();
-        gate.Resolve(capturedRequest!.ConfirmId, ConfirmationOutcome.Denied);
-
-        await execTask.Invoking(t => t).Should().ThrowAsync<PlanExecutionException>()
-            .WithMessage("*scroll vetoed by user (guide mode)*");
+        await executor.Invoking(e => e.ExecuteAsync(1, "call-1", "scroll", args, null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>()
+            .WithMessage("*scroll not available in guide mode*");
     }
 
     // ===== Gate blocking tests =====
@@ -368,25 +364,27 @@ public class ActionDispatchExecutorTests
     public async Task Scroll_StoppedSession_ThrowsPlanExecutionException()
     {
         var gate = new ConfirmationGate(new SafetyConfig(), FastDelay);
-        var advisor = new StubAdvisor(_ => new RiskAssessment { Category = RiskCategory.None, NeedsConfirmation = false });
+        var (executor, _, _) = CreateExecutor(SessionMode.Background, gate: gate);
+
+        // Stop the session
         var safety = new SafetyService(
             config: new SafetyConfig(),
             initialMode: SessionMode.Background,
             confirmationGate: gate,
-            riskAdvisor: advisor);
-        var executor = new ActionDispatchExecutor(
+            riskAdvisor: new StubAdvisor(_ => new RiskAssessment { Category = RiskCategory.None, NeedsConfirmation = false }));
+        safety.Stop(StopReason.KillSwitch);
+        safety.IsStopped.Should().BeTrue();
+
+        // Need to recreate executor with stopped safety
+        var stoppedExecutor = new ActionDispatchExecutor(
             _mockInnerExecutor.Object,
             safety,
             _mockAdapter.Object,
             () => _rootWindow);
 
-        // Stop the session
-        safety.Stop(StopReason.KillSwitch);
-        safety.IsStopped.Should().BeTrue();
-
         var args = Args(("direction", "down"), ("amount", 1));
 
-        await executor.Invoking(e => e.ExecuteAsync(1, "call-1", "scroll", args, null, CancellationToken.None))
+        await stoppedExecutor.Invoking(e => e.ExecuteAsync(1, "call-1", "scroll", args, null, CancellationToken.None))
             .Should().ThrowAsync<PlanExecutionException>()
             .WithMessage("*safety gate vetoed scroll: session stopped*");
 
@@ -397,19 +395,18 @@ public class ActionDispatchExecutorTests
     public async Task Open_StoppedSession_ThrowsPlanExecutionException()
     {
         var gate = new ConfirmationGate(new SafetyConfig(), FastDelay);
-        var advisor = new StubAdvisor(_ => new RiskAssessment { Category = RiskCategory.None, NeedsConfirmation = false });
         var safety = new SafetyService(
             config: new SafetyConfig(),
             initialMode: SessionMode.Background,
             confirmationGate: gate,
-            riskAdvisor: advisor);
+            riskAdvisor: new StubAdvisor(_ => new RiskAssessment { Category = RiskCategory.None, NeedsConfirmation = false }));
         var executor = new ActionDispatchExecutor(
             _mockInnerExecutor.Object,
             safety,
             _mockAdapter.Object,
-            () => _rootWindow);
+            () => _rootWindow,
+            new RecordingLauncher().Launch);
 
-        // Stop the session
         safety.Stop(StopReason.UserCancel);
         safety.IsStopped.Should().BeTrue();
 
@@ -424,7 +421,7 @@ public class ActionDispatchExecutorTests
     public async Task Scroll_DryRunMode_VetoedByGate_RecordsWithoutExecuting()
     {
         // In DryRun mode, the synchronous gate also vetoes (mode check)
-        var (executor, _) = CreateExecutor(SessionMode.DryRun);
+        var (executor, _, _) = CreateExecutor(SessionMode.DryRun);
         var args = Args(("direction", "down"), ("amount", 1));
 
         var result = await executor.ExecuteAsync(1, "call-1", "scroll", args, "#1", CancellationToken.None);
@@ -435,13 +432,12 @@ public class ActionDispatchExecutorTests
 
     // ===== Open dispatch =====
     // Note: These tests verify parameter parsing and recording behavior.
-    // Open in Background mode actually calls Process.Start which has side effects.
-    // DryRun mode tests verify the dispatch logic without launching anything.
+    // All tests use a RecordingLauncher stub - NO test launches a real process.
 
     [Fact]
     public async Task Open_WithUrl_RecordsCorrectly()
     {
-        var (executor, _) = CreateExecutor(SessionMode.DryRun);
+        var (executor, _, _) = CreateExecutor(SessionMode.DryRun);
         var args = Args(("target", "https://example.com"));
 
         var result = await executor.ExecuteAsync(1, "call-1", "open", args, null, CancellationToken.None);
@@ -452,7 +448,7 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Open_WithMailto_RecordsCorrectly()
     {
-        var (executor, _) = CreateExecutor(SessionMode.DryRun);
+        var (executor, _, _) = CreateExecutor(SessionMode.DryRun);
         var args = Args(("target", "mailto:test@example.com"));
 
         var result = await executor.ExecuteAsync(1, "call-1", "open", args, null, CancellationToken.None);
@@ -463,7 +459,7 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Open_WithAppName_RecordsCorrectly()
     {
-        var (executor, _) = CreateExecutor(SessionMode.DryRun);
+        var (executor, _, _) = CreateExecutor(SessionMode.DryRun);
         var args = Args(("target", "notepad"));
 
         var result = await executor.ExecuteAsync(1, "call-1", "open", args, null, CancellationToken.None);
@@ -474,7 +470,7 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Open_MissingTarget_ThrowsPlanExecutionException()
     {
-        var (executor, _) = CreateExecutor(SessionMode.Background);
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
         var args = Args(("target", ""));
 
         await executor.Invoking(e => e.ExecuteAsync(1, "call-1", "open", args, null, CancellationToken.None))
@@ -485,7 +481,7 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Open_DryRunMode_RecordsWithoutExecuting()
     {
-        var (executor, _) = CreateExecutor(SessionMode.DryRun);
+        var (executor, _, _) = CreateExecutor(SessionMode.DryRun);
         var args = Args(("target", "https://example.com"));
 
         var result = await executor.ExecuteAsync(1, "call-1", "open", args, null, CancellationToken.None);
@@ -494,70 +490,52 @@ public class ActionDispatchExecutorTests
     }
 
     [Fact]
-    public async Task Open_GuideModeWithConfirmation_ConfirmsBeforeExecuting()
+    public async Task Open_GuideMode_RejectedBeforeConfirmation_NoGateRequest()
     {
+        // Guide mode should reject open immediately WITHOUT raising a ConfirmationGate request
         var gate = new ConfirmationGate(new SafetyConfig(), InfiniteDelay);
-        var advisor = new StubAdvisor(_ => new RiskAssessment { Category = RiskCategory.None, NeedsConfirmation = true });
-        var safety = new SafetyService(
-            config: new SafetyConfig(),
-            initialMode: SessionMode.Guide,
-            confirmationGate: gate,
-            riskAdvisor: advisor);
-        var executor = new ActionDispatchExecutor(
-            _mockInnerExecutor.Object,
-            safety,
-            _mockAdapter.Object,
-            () => _rootWindow);
+        var (executor, _, _) = CreateExecutor(SessionMode.Guide, gate: gate);
 
         var args = Args(("target", "https://example.com"));
+        bool gateRequested = false;
+        gate.Requested += _ => gateRequested = true;
 
-        var requestCapture = new TaskCompletionSource<ConfirmationRequest>();
-        ConfirmationRequest? capturedRequest = null;
-        gate.Requested += r => { capturedRequest = r; requestCapture.TrySetResult(r); };
+        await executor.Invoking(e => e.ExecuteAsync(1, "call-1", "open", args, null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>()
+            .WithMessage("*open not available in guide mode*");
 
-        var execTask = executor.ExecuteAsync(1, "call-1", "open", args, null, CancellationToken.None);
-
-        await requestCapture.Task.WaitAsync(TimeSpan.FromSeconds(2));
-
-        capturedRequest.Should().NotBeNull();
-        gate.Resolve(capturedRequest!.ConfirmId, ConfirmationOutcome.Allowed);
-
-        var result = await execTask;
-
-        AssertActionEquals(result, "open", args);
+        gateRequested.Should().BeFalse("Guide mode must not raise a confirmation request");
     }
 
     [Fact]
     public async Task Open_GuideModeVetoed_ThrowsPlanExecutionException()
     {
-        var gate = new ConfirmationGate(new SafetyConfig(), InfiniteDelay);
-        var advisor = new StubAdvisor(_ => new RiskAssessment { Category = RiskCategory.None, NeedsConfirmation = true });
-        var safety = new SafetyService(
-            config: new SafetyConfig(),
-            initialMode: SessionMode.Guide,
-            confirmationGate: gate,
-            riskAdvisor: advisor);
-        var executor = new ActionDispatchExecutor(
-            _mockInnerExecutor.Object,
-            safety,
-            _mockAdapter.Object,
-            () => _rootWindow);
-
+        // This test now verifies the reject behavior (no confirmation flow exists anymore)
+        var (executor, _, _) = CreateExecutor(SessionMode.Guide);
         var args = Args(("target", "https://example.com"));
 
-        var requestCapture = new TaskCompletionSource<ConfirmationRequest>();
-        ConfirmationRequest? capturedRequest = null;
-        gate.Requested += r => { capturedRequest = r; requestCapture.TrySetResult(r); };
+        await executor.Invoking(e => e.ExecuteAsync(1, "call-1", "open", args, null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>()
+            .WithMessage("*open not available in guide mode*");
+    }
 
-        var execTask = executor.ExecuteAsync(1, "call-1", "open", args, null, CancellationToken.None);
+    [Fact]
+    public async Task Open_BackgroundMode_LauncherSeamReceivesCorrectProcessStartInfo()
+    {
+        // Background mode should call the launcher seam with correct ProcessStartInfo
+        // but NOT actually launch anything (stub returns null)
+        var launcher = new RecordingLauncher();
+        var (executor, _, _) = CreateExecutor(SessionMode.Background, launcher: launcher);
+        var args = Args(("target", "https://example.com"));
 
-        await requestCapture.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var result = await executor.ExecuteAsync(1, "call-1", "open", args, null, CancellationToken.None);
 
-        capturedRequest.Should().NotBeNull();
-        gate.Resolve(capturedRequest!.ConfirmId, ConfirmationOutcome.Denied);
-
-        await execTask.Invoking(t => t).Should().ThrowAsync<PlanExecutionException>()
-            .WithMessage("*open vetoed by user (guide mode)*");
+        AssertActionEquals(result, "open", args);
+        launcher.CallCount.Should().Be(1);
+        launcher.LastStartInfo.Should().NotBeNull();
+        launcher.LastStartInfo!.FileName.Should().Be("https://example.com");
+        launcher.LastStartInfo.UseShellExecute.Should().BeTrue();
+        launcher.LastStartInfo.Verb.Should().Be("open");
     }
 
     // ===== Delegation to the frozen executor =====
@@ -565,7 +543,7 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Click_DelegatesToInnerExecutor()
     {
-        var (executor, _) = CreateExecutor(SessionMode.Background);
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
         var expectedArgs = Args(("element", "#1"));
         var expectedAction = new DryRunAction
         {
@@ -588,7 +566,7 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Type_DelegatesToInnerExecutor()
     {
-        var (executor, _) = CreateExecutor(SessionMode.Background);
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
         var expectedArgs = Args(("text", "hello"));
         var expectedAction = new DryRunAction
         {
@@ -610,7 +588,7 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Press_DelegatesToInnerExecutor()
     {
-        var (executor, _) = CreateExecutor(SessionMode.Background);
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
         var expectedArgs = Args(("key", "Enter"));
         var expectedAction = new DryRunAction
         {
@@ -632,7 +610,7 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Wait_DelegatesToInnerExecutor()
     {
-        var (executor, _) = CreateExecutor(SessionMode.Background);
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
         var expectedArgs = Args(("ms", 500));
         var expectedAction = new DryRunAction
         {
@@ -654,7 +632,7 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Inspect_DelegatesToInnerExecutor()
     {
-        var (executor, _) = CreateExecutor(SessionMode.Background);
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
         var expectedArgs = Args(("query", "button"));
         var expectedAction = new DryRunAction
         {
@@ -676,7 +654,7 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Done_DelegatesToInnerExecutor()
     {
-        var (executor, _) = CreateExecutor(SessionMode.Background);
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
         var expectedArgs = new JsonObject();
         var expectedAction = new DryRunAction
         {
@@ -700,7 +678,7 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Scroll_DoesNotCallInnerExecutorForScrollTool()
     {
-        var (executor, _) = CreateExecutor(SessionMode.Background);
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
         var args = Args(("direction", "down"), ("amount", 1));
 
         // Scroll should call inner executor for "press" but NOT for "scroll"
@@ -712,7 +690,8 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Open_DoesNotCallInnerExecutor()
     {
-        var (executor, _) = CreateExecutor(SessionMode.DryRun);
+        var launcher = new RecordingLauncher();
+        var (executor, _, _) = CreateExecutor(SessionMode.DryRun, launcher: launcher);
         var args = Args(("target", "https://example.com"));
 
         await executor.ExecuteAsync(1, "call-1", "open", args, null, CancellationToken.None);
@@ -725,7 +704,8 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task GetRecordedActions_ReturnsActions()
     {
-        var (executor, _) = CreateExecutor(SessionMode.Background);
+        var launcher = new RecordingLauncher();
+        var (executor, _, _) = CreateExecutor(SessionMode.Background, launcher: launcher);
 
         _mockInnerExecutor.Setup(e => e.ExecuteAsync(It.IsAny<int>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<JsonObject>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((int t, string c, string tool, JsonObject a, string? e, CancellationToken ct) => new DryRunAction
@@ -753,7 +733,8 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Clear_ClearsRecordedActions()
     {
-        var (executor, _) = CreateExecutor(SessionMode.Background);
+        var launcher = new RecordingLauncher();
+        var (executor, _, _) = CreateExecutor(SessionMode.Background, launcher: launcher);
 
         await executor.ExecuteAsync(1, "call-1", "scroll", Args(("direction", "down")), null, CancellationToken.None);
         executor.GetRecordedActions().Should().HaveCount(1);
@@ -761,5 +742,131 @@ public class ActionDispatchExecutorTests
         executor.Clear();
 
         executor.GetRecordedActions().Should().BeEmpty();
+    }
+
+    // ===== Fix 3: Validation errors are recorded =====
+
+    [Fact]
+    public async Task Scroll_NonIntegerAmount_ThrowsRecordedPlanExecutionException()
+    {
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
+        var args = Args(("direction", "down"), ("amount", "not-a-number")); // string instead of int
+
+        await executor.Invoking(e => e.ExecuteAsync(1, "call-1", "scroll", args, null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>()
+            .WithMessage("*scroll amount must be an integer*");
+
+        // The action should be recorded even on validation failure
+        var actions = executor.GetRecordedActions();
+        actions.Should().HaveCount(1);
+        actions[0].ActionType.Should().Be("scroll");
+    }
+
+    [Fact]
+    public async Task Scroll_NegativeAmount_ThrowsRecordedPlanExecutionException()
+    {
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
+        var args = Args(("direction", "down"), ("amount", -5));
+
+        await executor.Invoking(e => e.ExecuteAsync(1, "call-1", "scroll", args, null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>()
+            .WithMessage("*scroll amount must be between 1 and 20*");
+
+        var actions = executor.GetRecordedActions();
+        actions.Should().HaveCount(1);
+        actions[0].ActionType.Should().Be("scroll");
+    }
+
+    [Fact]
+    public async Task Scroll_AmountZero_ThrowsRecordedPlanExecutionException()
+    {
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
+        var args = Args(("direction", "down"), ("amount", 0));
+
+        await executor.Invoking(e => e.ExecuteAsync(1, "call-1", "scroll", args, null, CancellationToken.None))
+            .Should().ThrowAsync<PlanExecutionException>()
+            .WithMessage("*scroll amount must be between 1 and 20*");
+
+        var actions = executor.GetRecordedActions();
+        actions.Should().HaveCount(1);
+        actions[0].ActionType.Should().Be("scroll");
+    }
+
+    // ===== Fix 4: Recording hygiene - turn number pass-through + double-recording shape =====
+
+    [Fact]
+    public async Task Scroll_PassThroughTurnNumber_InnerRecordsWithRealTurnNumber()
+    {
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
+        var args = Args(("direction", "down"), ("amount", 2), ("element", "#42"));
+
+        var innerCalls = new List<(int TurnNumber, string CallId)>();
+        _mockInnerExecutor.Setup(e => e.ExecuteAsync(
+                It.IsAny<int>(),
+                It.IsAny<string>(),
+                "press",
+                It.IsAny<JsonObject>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((int t, string c, string tool, JsonObject a, string? e, CancellationToken ct) =>
+            {
+                innerCalls.Add((t, c));
+                return new DryRunAction
+                {
+                    TurnNumber = t,
+                    ActionType = tool,
+                    Parameters = a,
+                    ElementRef = e,
+                    TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    CallId = c
+                };
+            });
+
+        // Execute with turnNumber = 5
+        var result = await executor.ExecuteAsync(5, "call-scroll-1", "scroll", args, "#42", CancellationToken.None);
+
+        // Outer (decorator) records the composite scroll action with turnNumber = 5
+        result.TurnNumber.Should().Be(5);
+        result.ActionType.Should().Be("scroll");
+        result.CallId.Should().Be("call-scroll-1");
+
+        var recorded = executor.GetRecordedActions();
+        recorded.Should().HaveCount(1);
+        recorded[0].TurnNumber.Should().Be(5);
+        recorded[0].ActionType.Should().Be("scroll");
+
+        // Inner executor received the REAL turnNumber (5) for each synthetic press
+        innerCalls.Should().HaveCount(2);
+        innerCalls[0].TurnNumber.Should().Be(5);
+        innerCalls[1].TurnNumber.Should().Be(5);
+
+        // Inner callIds have the -scroll-{i} suffix
+        innerCalls[0].CallId.Should().Be("#42-scroll-0");
+        innerCalls[1].CallId.Should().Be("#42-scroll-1");
+    }
+
+    [Fact]
+    public async Task Scroll_DirectionCasing_UP_Down_AcceptedViaToLowerInvariant()
+    {
+        var (executor, _, _) = CreateExecutor(SessionMode.Background);
+
+        // "UP" (uppercase) should be accepted
+        var argsUpper = Args(("direction", "UP"), ("amount", 1));
+        var resultUpper = await executor.ExecuteAsync(1, "call-1", "scroll", argsUpper, null, CancellationToken.None);
+        resultUpper.ActionType.Should().Be("scroll");
+
+        // "Down" (mixed case) should be accepted
+        var argsMixed = Args(("direction", "Down"), ("amount", 1));
+        var resultMixed = await executor.ExecuteAsync(2, "call-2", "scroll", argsMixed, null, CancellationToken.None);
+        resultMixed.ActionType.Should().Be("scroll");
+
+        // "down" (lowercase) should be accepted
+        var argsLower = Args(("direction", "down"), ("amount", 1));
+        var resultLower = await executor.ExecuteAsync(3, "call-3", "scroll", argsLower, null, CancellationToken.None);
+        resultLower.ActionType.Should().Be("scroll");
+
+        // All three recorded
+        var actions = executor.GetRecordedActions();
+        actions.Should().HaveCount(3);
     }
 }

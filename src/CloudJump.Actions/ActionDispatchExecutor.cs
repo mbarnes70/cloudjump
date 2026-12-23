@@ -20,6 +20,7 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
     private readonly SafetyService _safety;
     private readonly Func<IntPtr>? _rootWindowProvider;
     private readonly IUIAutomationAdapter _adapter;
+    private readonly Func<ProcessStartInfo, Process?>? _processLauncher;
 
     private readonly List<DryRunAction> _actions = [];
 
@@ -27,12 +28,14 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
         IDryRunExecutor inner,
         SafetyService safety,
         IUIAutomationAdapter adapter,
-        Func<IntPtr>? rootWindowProvider = null)
+        Func<IntPtr>? rootWindowProvider = null,
+        Func<ProcessStartInfo, Process?>? processLauncher = null)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _safety = safety ?? throw new ArgumentNullException(nameof(safety));
         _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
         _rootWindowProvider = rootWindowProvider;
+        _processLauncher = processLauncher ?? Process.Start;
     }
 
     public async Task<DryRunAction> ExecuteAsync(
@@ -62,7 +65,7 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
             switch (toolName)
             {
                 case "scroll":
-                    await ExecuteScrollAsync(arguments, elementRef, ct);
+                    await ExecuteScrollAsync(turnNumber, arguments, elementRef, ct);
                     break;
                 case "open":
                     await ExecuteOpenAsync(arguments, ct);
@@ -80,6 +83,7 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            // Wrap validation/parse failures as recorded PlanExecutionException
             throw new PlanExecutionException($"{toolName} failed: {ex.Message}", ex);
         }
 
@@ -91,17 +95,35 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
 
     public void Clear() => _actions.Clear();
 
-    private async Task ExecuteScrollAsync(JsonObject args, string? elementRef, CancellationToken ct)
+    private async Task ExecuteScrollAsync(int turnNumber, JsonObject args, string? elementRef, CancellationToken ct)
     {
         // Parse arguments: direction (up/down), element (#N), amount (optional)
         string direction = args["direction"]?.ToString()?.ToLowerInvariant() ?? "down";
-        int amount = args["amount"]?.GetValue<int?>() ?? 3; // default 3 key presses
+        int amount;
+
+        // Parse amount with validation - non-integer values throw recorded PlanExecutionException
+        if (args["amount"] is not null)
+        {
+            try
+            {
+                amount = args["amount"]!.GetValue<int>();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or FormatException or OverflowException)
+            {
+                throw new PlanExecutionException($"scroll amount must be an integer (got '{args["amount"]}')", ex);
+            }
+        }
+        else
+        {
+            amount = 3; // default 3 key presses
+        }
 
         if (direction is not ("up" or "down"))
             throw new PlanExecutionException($"scroll direction must be 'up' or 'down' (got '{direction}')");
 
-        if (amount <= 0)
-            throw new PlanExecutionException($"scroll amount must be > 0 (got {amount})");
+        // Cap amount to 1-20, matching InputPlanExecutor + InputService Validate
+        if (amount < 1 || amount > 20)
+            throw new PlanExecutionException($"scroll amount must be between 1 and 20 (got {amount})");
 
         // Check safety gate with ActionIntent for scroll
         var intent = new ActionIntent("scroll", Target: elementRef ?? "viewport", Detail: $"direction={direction}, amount={amount}");
@@ -115,19 +137,15 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
             return;
         }
 
-        if (mode == SessionMode.Guide && assessment.NeedsConfirmation)
+        // FIX 1: Guide mode - reject BEFORE any confirmation prompt
+        // Guide mode never acts (frozen safety invariant). The confirmation branch was dead code
+        // because SafetyService.Decide vetoes ALL Guide input ("guide mode never acts").
+        if (mode == SessionMode.Guide)
         {
-            bool confirmed = await _safety.ConfirmIfNeededAsync(intent, ct: ct);
-            if (!confirmed)
-                throw new PlanExecutionException("scroll vetoed by user (guide mode)");
+            throw new PlanExecutionException("scroll not available in guide mode — guide mode never acts (use Background or Drive)");
         }
 
         // Synchronous safety gate veto for stopped session (critical for all modes)
-        // Note: SafetyService.Decide also checks mode and vetoes Guide/DryRun, but:
-        // - DryRun returns early above
-        // - Guide mode uses async confirmation flow; Decide would veto "guide mode never acts"
-        // So only call Decide for Background/Drive where it checks stopped/password-field without mode veto.
-        // For Guide mode, manually check stopped state since async confirmation already happened.
         if (_safety.IsStopped)
             throw new PlanExecutionException($"safety gate vetoed scroll: session stopped ({_safety.CurrentStopReason})");
 
@@ -150,7 +168,7 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
         }
 
         // Execute the scroll via keyboard keys (PageDown/PageUp) through inner executor's press path
-        await PerformScrollAsync(direction, amount, elementRef, ct);
+        await PerformScrollAsync(turnNumber, direction, amount, elementRef, ct);
     }
 
     private async Task ExecuteOpenAsync(JsonObject args, CancellationToken ct)
@@ -172,11 +190,12 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
             return;
         }
 
-        if (mode == SessionMode.Guide && assessment.NeedsConfirmation)
+        // FIX 1: Guide mode - reject BEFORE any confirmation prompt
+        // Guide mode never acts (frozen safety invariant). Open was the ONLY place in the system
+        // that executed in Guide mode (Process.Start), violating the invariant.
+        if (mode == SessionMode.Guide)
         {
-            bool confirmed = await _safety.ConfirmIfNeededAsync(intent, ct: ct);
-            if (!confirmed)
-                throw new PlanExecutionException("open vetoed by user (guide mode)");
+            throw new PlanExecutionException("open not available in guide mode — guide mode never acts (use Background or Drive)");
         }
 
         // Synchronous safety gate veto for stopped session (critical for all modes)
@@ -203,7 +222,7 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
         await PerformOpenAsync(target, ct);
     }
 
-    private async Task PerformScrollAsync(string direction, int amount, string? elementRef, CancellationToken ct)
+    private async Task PerformScrollAsync(int turnNumber, string direction, int amount, string? elementRef, CancellationToken ct)
     {
         // Translate scroll to keyboard PageDown/PageUp key presses via the inner executor's "press" action
         // This uses the existing gated keyboard input path (InputService -> SafetyService.Decide -> InputService.BackgroundRawKeyAsync)
@@ -214,8 +233,9 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
             ct.ThrowIfCancellationRequested();
 
             // Delegate each key press to the frozen inner executor (which routes through InputService)
+            // FIX 4: Pass the real turnNumber through (was 0), keep the -scroll-{i} callId suffix
             var pressArgs = new JsonObject { ["keys"] = JsonValue.Create(key) };
-            await _inner.ExecuteAsync(0, $"{elementRef ?? "viewport"}-scroll-{i}", "press", pressArgs, elementRef, ct);
+            await _inner.ExecuteAsync(turnNumber, $"{elementRef ?? "viewport"}-scroll-{i}", "press", pressArgs, elementRef, ct);
 
             await Task.Delay(10, ct); // Small delay between key presses
         }
@@ -233,7 +253,8 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
 
         try
         {
-            Process.Start(psi);
+            // FIX 2: Use injectable launcher seam (defaults to Process.Start)
+            _processLauncher!(psi);
         }
         catch (Exception ex)
         {
