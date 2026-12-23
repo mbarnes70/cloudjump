@@ -251,6 +251,27 @@ T1 delivery review (next beat).
 Decision log + handoff updated; batch commit gated on verification per
 protocol (worker done ≠ evidence).
 
+## D-22 (2026-12-23 ~14:55) — T2 UNBLOCKED + committed; drag contamination quarantined
+User asked for a status update; investigation found T2 blocked on shared-tree
+build breakage. Root cause chain: F1's crashed D-phase2b drag work left
+`ActionDispatchExecutor.cs` referencing `UiaElementState` — a type that was
+**never defined anywhere** (HEAD or tree) — blocking every build. F2's Tier 2
+diff had been contaminated with that same drag work (both edited the shared
+ADE file).
+**Resolution (orchestrator):**
+1. Extracted pure Tier 2 (Safety files + open-path hunks + F2's 35 tests)
+   into an isolated worktree; rebuilt two missing seams (`config` local,
+   `_sessionIdProvider`) by hand.
+2. **Verified: build GREEN, 920/920 tests pass (Release).**
+3. Committed as `de4f20c` on main; T2 marked complete with credit to F2.
+4. Restored ADE to the clean version (drag code quarantined to
+   `scratch/ade-contaminated-backup.patch`); F3 (3rd attempt at drag wiring,
+   run 263) notified with re-implementation requirements incl. "define
+   UiaElementState / use existing element types, keep Tier 2 block intact."
+**Remaining known breakage (NOT T2):** F1's in-flight T1 removed
+`AppSettings.Provider` while `ConfigStore.cs`/`SettingsValidator.cs` still
+reference it — F1 is actively running (run 262) and owns that fix.
+
 ## D-18 (2026-12-23 ~10:35) — t_bbe6883d VERIFIED + committed 083b0e1; tree-interference findings
 - **t_bbe6883d (F2, D-phase2b App-side kill-switch) verified + committed
   `083b0e1`** (4 files, +61/-2): MainWindow stores AppSettings + calls the
