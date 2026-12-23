@@ -280,3 +280,44 @@ protocol (worker done ≠ evidence).
   deliveries. T2's Safety edits (RiskModel/SafetyConfig/RiskClassifier, +221
   in tree) are task-granted (T2 body owns src/CloudJump.Safety/**, per
   user-approved D-16 Tier 2) — scoped unfreeze, line-by-line review at delivery.
+
+## D-19 (2026-12-23 ~11:35) — F3 hardening committed `687fd50`; T2 serialization plan; F2 dependency-wait; F4 QA + probe delivered
+
+- **F3 C-hardening VERIFIED + committed `687fd50`:** t_946159d0 (F3) scroll-amount
+  1/20 boundary tests. Orchestrator re-ran: Input.Tests **73/73**, Brain.Tests
+  **197/197** (matches worker note). Selective commit = F3's two test files only.
+  DEVIATION: task wall required ADDITIVE-only, but F3 restructured 3 existing tests
+  (`Scroll_Fails_WhenPatternNotSupported`, `Scroll_Fails_WhenDriverCallFails`,
+  `Scroll_StaleRef_FailsStepWithClearReason`). No coverage lost (all names present in
+  HEAD + working tree); suites green. Deviation ACCEPTED + flagged for user review;
+  no REDO.
+- **T2 (t_00253bd8) state + serialization:** F2's Tier 2 is fully in the shared tree —
+  `src/CloudJump.Safety/**` (+221: RiskClassifier/RiskModel/SafetyConfig; task-granted
+  scoped unfreeze per D-16), `ActionDispatchExecutor.cs` (14 Tier-2 symbols),
+  `ActionDispatchExecutorTests.cs` (+425). T2 remains BLOCKED: F1's t_05e9f38c drag work
+  references undefined `UiaElementState` (ActionDispatchExecutor.cs:609/612, uncommitted),
+  breaking the merged build, and both tasks own `src/CloudJump.Actions/**` (collision
+  warned D-18). Plan: SERIALIZE — wait for F1 to land + fix the tree, then verify/commit
+  T2 (Safety+Actions) and F1 drag together with line-by-line attribution. Do NOT commit
+  T2's half now (Actions tests can't build while `UiaElementState` unresolved).
+- **F2 dependency-wait (no-idle logged):** F2 has no buildable work — T2 blocked, and T1
+  (App Settings, t_31e06aca) can't build because `CloudJump.App` references the broken
+  `CloudJump.Actions`. Forcing T1 onto F2 now would yield unverifiable edits. F2 waits on
+  the F1 dependency; resume T2 the moment the tree is green.
+- **F4 delivered both light tasks:** t_56246417 (D2a QA) review round 1 APPROVED — verdict
+  "conditionally shippable" (artifact lens; re-verified vs `9360f24`, 0W/0E, 71/71).
+  t_a78c4924 (whisper packaging probe) = high-quality READ-ONLY delivery (5-section note,
+  cited against `a1360f0`; external claims live-re-verified: whisper-bin-x64 SHA-pin
+  `ecca07b2…`, HF model LFS-oid match, whisper.cpp+ggml MIT). Zero repo edits (wall
+  honored). F4 flagged stale tooltips claiming "app never auto-launches" whisper
+  (MainWindow.xaml:172, VoiceSettings.cs:36) contradict the P2-38 launch path — code wins;
+  cleanup candidate.
+- **Ownership note (minor):** `src/CloudJump.App/MainWindow.xaml` carries a 2-line de-jargon
+  edit ("pill" → "confirmation popup") consistent with FB-5 (T3's mission) but OUTSIDE T3's
+  stated wall (theme resources + whisper proposal) and INSIDE T1's App territory. Harmless;
+  left in flight; flagged for ownership hygiene (T1/T3 merge friction on MainWindow.xaml).
+- **Root cause of red tree:** F1's in-progress drag work (undefined `UiaElementState`) in
+  `src/CloudJump.Actions/ActionDispatchExecutor.cs`. F1 run 2 active (~1.9h). Cannot fix
+  (F1 owns Actions). WAIT for F1; if F1 crashes/stalls again, reset/reassign. Whole-repo
+  build RED until then; Input/Brain/Safety tests remain independently verifiable (no
+  Actions reference).
