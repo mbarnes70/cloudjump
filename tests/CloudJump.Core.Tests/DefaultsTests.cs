@@ -10,11 +10,11 @@ public class DefaultsTests
     {
         AppSettings s = AppSettings.CreateDefault();
 
-        Assert.Equal("http://192.168.5.70:8096/v1", s.Provider.BaseUrl);
-        Assert.Equal("qwen4-35b", s.Provider.Model);
-        Assert.Equal("CLOUDJUMP_API_KEY", s.Provider.ApiKeyEnvVar);
-        Assert.Equal("none", s.Provider.ReasoningEffort);
-        Assert.True(s.Provider.TimeoutSeconds > 0);
+        Assert.Equal("http://192.168.5.70:8096/v1", s.Connections.LlmEndpoint);
+        Assert.Equal("qwen4-35b", s.Connections.LlmModel);
+        Assert.Equal("CLOUDJUMP_API_KEY", s.Connections.ApiKeyEnvVar);
+        Assert.Equal("none", s.Connections.ReasoningEffort);
+        Assert.True(s.Connections.TimeoutSeconds > 0);
 
         Assert.Equal(SessionMode.DryRun, s.Mode.DefaultMode);
 
@@ -37,7 +37,7 @@ public class DefaultsTests
 
         Assert.Equal(ConfigLoadStatus.Defaults, result.Status);
         AppSettings expected = AppSettings.CreateDefault();
-        Assert.Equal(expected.Provider.BaseUrl, result.Settings.Provider.BaseUrl);
+        Assert.Equal(expected.Connections.LlmEndpoint, result.Settings.Connections.LlmEndpoint);
         Assert.Equal(expected.Mode.DefaultMode, result.Settings.Mode.DefaultMode);
         Assert.Equal(expected.Voice.Model, result.Settings.Voice.Model);
         Assert.Equal(expected.General.LogLevel, result.Settings.General.LogLevel);
@@ -55,7 +55,7 @@ public class DefaultsTests
 
         Assert.Equal(ConfigLoadStatus.Loaded, result.Status);
         AppSettings d = AppSettings.CreateDefault();
-        Assert.Equal(d.Provider.BaseUrl, result.Settings.Provider.BaseUrl);
+        Assert.Equal(d.Connections.LlmEndpoint, result.Settings.Connections.LlmEndpoint);
         Assert.Equal(d.Mode.DefaultMode, result.Settings.Mode.DefaultMode);
         Assert.Equal(d.Voice.Model, result.Settings.Voice.Model);
         Assert.Equal(d.Voice.SttEndpoint, result.Settings.Voice.SttEndpoint);
@@ -68,7 +68,7 @@ public class DefaultsTests
         string settingsPath = Path.Combine(dir.Path, "settings.json");
         // Only a couple of fields set; everything else must come from defaults.
         File.WriteAllText(settingsPath,
-            """{"Mode":{"DefaultMode":"Drive"},"General":{"StartWithWindows":true}}""");
+            "{\"Mode\":{\"DefaultMode\":\"Drive\"},\"General\":{\"StartWithWindows\":true}}");
         ConfigStore store = new(dir.Path);
 
         ConfigLoadResult result = store.Load();
@@ -77,7 +77,7 @@ public class DefaultsTests
         Assert.Equal(SessionMode.Drive, result.Settings.Mode.DefaultMode);
         Assert.True(result.Settings.General.StartWithWindows);
         AppSettings d = AppSettings.CreateDefault();
-        Assert.Equal(d.Provider.BaseUrl, result.Settings.Provider.BaseUrl);
+        Assert.Equal(d.Connections.LlmEndpoint, result.Settings.Connections.LlmEndpoint);
         Assert.Equal(d.Voice.Model, result.Settings.Voice.Model);
     }
 }

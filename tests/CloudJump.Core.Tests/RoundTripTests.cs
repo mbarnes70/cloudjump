@@ -12,11 +12,11 @@ public class RoundTripTests
         ConfigStore store = new(dir.Path);
 
         AppSettings original = AppSettings.CreateDefault();
-        original.Provider.BaseUrl = "http://10.0.0.5:11434/v1";
-        original.Provider.Model = "qwen3-8b";
-        original.Provider.ApiKeyEnvVar = "MY_LLM_KEY";
-        original.Provider.ReasoningEffort = "low";
-        original.Provider.TimeoutSeconds = 120;
+        original.Connections.LlmEndpoint = "http://10.0.0.5:11434/v1";
+        original.Connections.LlmModel = "qwen3-8b";
+        original.Connections.ApiKeyEnvVar = "MY_LLM_KEY";
+        original.Connections.ReasoningEffort = "low";
+        original.Connections.TimeoutSeconds = 120;
         original.Mode.DefaultMode = SessionMode.Background;
         original.Voice.Model = WhisperModel.Turbo;
         original.Voice.PttHotkey = "Ctrl+Alt+M";
@@ -35,11 +35,11 @@ public class RoundTripTests
         Assert.Equal(ConfigLoadStatus.Loaded, loaded.Status);
 
         AppSettings r = loaded.Settings;
-        Assert.Equal("http://10.0.0.5:11434/v1", r.Provider.BaseUrl);
-        Assert.Equal("qwen3-8b", r.Provider.Model);
-        Assert.Equal("MY_LLM_KEY", r.Provider.ApiKeyEnvVar);
-        Assert.Equal("low", r.Provider.ReasoningEffort);
-        Assert.Equal(120, r.Provider.TimeoutSeconds);
+        Assert.Equal("http://10.0.0.5:11434/v1", r.Connections.LlmEndpoint);
+        Assert.Equal("qwen3-8b", r.Connections.LlmModel);
+        Assert.Equal("MY_LLM_KEY", r.Connections.ApiKeyEnvVar);
+        Assert.Equal("low", r.Connections.ReasoningEffort);
+        Assert.Equal(120, r.Connections.TimeoutSeconds);
         Assert.Equal(SessionMode.Background, r.Mode.DefaultMode);
         Assert.Equal(WhisperModel.Turbo, r.Voice.Model);
         Assert.Equal("Ctrl+Alt+M", r.Voice.PttHotkey);
@@ -63,7 +63,7 @@ public class RoundTripTests
 
         ConfigLoadResult result = store.Load();
         Assert.Equal(ConfigLoadStatus.Loaded, result.Status);
-        Assert.Equal(d.Provider.BaseUrl, result.Settings.Provider.BaseUrl);
+        Assert.Equal(d.Connections.LlmEndpoint, result.Settings.Connections.LlmEndpoint);
         Assert.Equal(d.Mode.DefaultMode, result.Settings.Mode.DefaultMode);
         Assert.Equal(d.Voice.SttEndpoint, result.Settings.Voice.SttEndpoint);
     }
@@ -75,15 +75,15 @@ public class RoundTripTests
         ConfigStore store = new(dir.Path);
 
         AppSettings first = AppSettings.CreateDefault();
-        first.Provider.Model = "model-a";
+        first.Connections.LlmModel = "model-a";
         Assert.True(store.Save(first).Success);
 
         AppSettings second = AppSettings.CreateDefault();
-        second.Provider.Model = "model-b";
+        second.Connections.LlmModel = "model-b";
         Assert.True(store.Save(second).Success);
 
         ConfigLoadResult result = store.Load();
-        Assert.Equal("model-b", result.Settings.Provider.Model);
+        Assert.Equal("model-b", result.Settings.Connections.LlmModel);
     }
 
     [Fact]

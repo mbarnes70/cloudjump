@@ -28,7 +28,7 @@ public class AtomicSaveTests
         using TempDir dir = TempDir.Create();
         ConfigStore store = new(dir.Path);
         AppSettings good = AppSettings.CreateDefault();
-        good.Provider.Model = "model-good";
+        good.Connections.LlmModel = "model-good";
         Assert.True(store.Save(good).Success);
 
         // Make the save fail: a directory already occupies the target path,
@@ -90,6 +90,6 @@ public class AtomicSaveTests
         };
         AppSettings? parsed = JsonSerializer.Deserialize<AppSettings>(content, opts);
         Assert.NotNull(parsed);
-        Assert.Equal(s.Provider.BaseUrl, parsed!.Provider.BaseUrl);
+        Assert.Equal(s.Connections.LlmEndpoint, parsed!.Connections.LlmEndpoint);
     }
 }

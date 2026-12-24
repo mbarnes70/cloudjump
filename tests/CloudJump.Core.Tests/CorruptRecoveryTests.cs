@@ -27,7 +27,7 @@ public class CorruptRecoveryTests
 
         // Returned settings are the defaults.
         AppSettings d = AppSettings.CreateDefault();
-        Assert.Equal(d.Provider.BaseUrl, result.Settings.Provider.BaseUrl);
+        Assert.Equal(d.Connections.LlmEndpoint, result.Settings.Connections.LlmEndpoint);
         Assert.Equal(d.Mode.DefaultMode, result.Settings.Mode.DefaultMode);
     }
 
@@ -71,13 +71,13 @@ public class CorruptRecoveryTests
         _ = store.Load(); // recovers, leaves a .corrupt snapshot
 
         AppSettings s = AppSettings.CreateDefault();
-        s.Provider.Model = "recovered";
+        s.Connections.LlmModel = "recovered";
         ConfigSaveResult saved = store.Save(s);
         Assert.True(saved.Success, saved.Error);
 
         ConfigLoadResult reloaded = store.Load();
         Assert.Equal(ConfigLoadStatus.Loaded, reloaded.Status);
-        Assert.Equal("recovered", reloaded.Settings.Provider.Model);
+        Assert.Equal("recovered", reloaded.Settings.Connections.LlmModel);
     }
 
     [Fact]
