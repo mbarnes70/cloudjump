@@ -664,3 +664,28 @@ prep — 4/4 busy, zero idle.
   for D-02 user review with E1 disclosed.
 - Board: F1 T6a + F2 regression re-run running; F3/F4 free pending T6a
   delivery (T6b FB-8 filed then) and regression verdict QA.
+
+## D-32 — 2026-12-24 ~03:30: stash-rescue of two lost deliveries; regression
+## verdict accepted pending re-run; three filings
+
+- **Rescue over REDO** for the stashed artifacts: both were verified sound
+  in isolation (external API + anchor checks for the proposal; parse + both
+  live-feed legs for the script). Rescue cost ~= verification cost; a REDO
+  cycle would cost a full worker run + re-review for identical content.
+  Backup patch preserved (scratch/stash0-backup-rescued-0305.patch) before
+  the stash was dropped.
+- **gave_up != work failure**: t_701900c4's dispatcher give-up was caused by
+  two infra crashes ("owner admission settled failed"), not delivery
+  quality. Closed with a result citing the integrated commit ed3589b.
+  Lesson logged: a crashed run's cleanup can STASH the shared tree — check
+  `git stash list` before declaring any artifact destroyed.
+- **Regression verdict t_b6951a2d accepted structurally** (pinned SHA is an
+  ancestor of HEAD + zero code diff since), with an independent full-suite
+  re-run at HEAD in flight as ship-gate certification. The count gap (972
+  vs earlier 978/1011) is attributed to dirty-tree measurements per D-28;
+  the re-run will confirm.
+- **Dispatch**: F2 -> RELEASE-PLAN-v1.1.md consistency audit (ship-critical:
+  the plan predates 268b44d/d7d93bc/ed3589b); F3 -> coordinate-input test
+  surface design phase 1 (future-scope per the no-idle policy; docs-only);
+  F4 -> light E1-commit QA with a full-doc staleness sweep (user-review
+  packet input). T6b (FB-8) stays gated on T6a delivery.
