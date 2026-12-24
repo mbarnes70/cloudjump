@@ -3,7 +3,7 @@
     Code-signing step for the CloudJump MSI (test-cert path today, real-cert path later).
 
 .DESCRIPTION
-    Signs packaging/out/CloudJump-0.1.0-x64.msi with Set-AuthenticodeSignature
+    Signs the MSI given via -MsiPath (REQUIRED) with Set-AuthenticodeSignature
     (no signtool / Windows SDK dependency). Never mutates the input MSI: by
     default it writes <input-name>.signed.msi NEXT TO the input.
 
@@ -21,16 +21,17 @@
     Only a real (OV/EV) certificate yields Status 'Valid' on other machines.
 
 .EXAMPLE
-    # Test-cert path (default)
-    powershell -NoProfile -ExecutionPolicy Bypass -File packaging\sign-installer.ps1
+    # Test-cert path (default cert resolution)
+    powershell -NoProfile -ExecutionPolicy Bypass -File packaging\sign-installer.ps1 -MsiPath packaging\out\CloudJump-0.1.1-x64.msi
 
 .EXAMPLE
     # Real cert by thumbprint, with RFC-3161 timestamping
-    .\sign-installer.ps1 -CertThumbprint ABCDEF... -TimestampServer http://timestamp.digicert.com
+    .\sign-installer.ps1 -MsiPath packaging\out\CloudJump-0.1.1-x64.msi -CertThumbprint ABCDEF... -TimestampServer http://timestamp.digicert.com
 #>
 [CmdletBinding()]
 param(
-    [string]$MsiPath = "packaging/out/CloudJump-0.1.0-x64.msi",
+    [Parameter(Mandatory = $true)]
+    [string]$MsiPath,
     [string]$CertThumbprint,
     [string]$PfxPath,
     [string]$PfxPasswordEnv,

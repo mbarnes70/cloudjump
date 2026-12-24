@@ -2,7 +2,7 @@
 
 ## Current State
 
-The production installer (`packaging/out/CloudJump-0.1.0-x64.msi`) is **unsigned**.
+The production installer (`packaging/out/CloudJump-0.1.1-x64.msi`) is **unsigned**.
 This document describes the signing infrastructure added in Phase 5.
 
 ---
@@ -19,7 +19,7 @@ output path is `<input-name>.signed.msi` beside the input).
 
 | Parameter | Required | Default | Description |
 |---|---|---|---|
-| `-MsiPath` | No | `packaging/out/CloudJump-0.1.0-x64.msi` | Path to the MSI to sign |
+| `-MsiPath` | **Yes** | — (no default; bare invocation fails with a MissingParameter error) | Path to the MSI to sign |
 | `-CertThumbprint` | Conditional | — | Thumbprint of an existing cert in `Cert:\CurrentUser\My` |
 | `-PfxPath` | Conditional | — | File path to a PFX file containing a real certificate |
 | `-PfxPasswordEnv` | Conditional with PfxPath | — | Name of the env var holding the PFX password (read at runtime) |
@@ -64,10 +64,12 @@ After signing, `Get-AuthenticodeSignature` is called on the output:
 
 ```powershell
 cd C:\Users\mbarn\cloudjump
-powershell -NoProfile -ExecutionPolicy Bypass -File packaging\sign-installer.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging\sign-installer.ps1 -MsiPath packaging\out\CloudJump-0.1.1-x64.msi
 ```
 
-No parameters are needed — it falls through to the test-cert path automatically.
+`-MsiPath` is **required** — a bare invocation (no args) fails immediately with a
+PowerShell MissingParameter error and signs nothing. Certificate resolution
+falls through to the test-cert path automatically when no cert parameters are given.
 
 ### What "Success" Means
 
@@ -81,7 +83,7 @@ With the untrusted test cert, **do not expect `Status == Valid`**. Success means
 To inspect further:
 
 ```powershell
-Get-AuthenticodeSignature .\packaging\out\CloudJump-0.1.0-x64.signed.msi
+Get-AuthenticodeSignature .\packaging\out\CloudJump-0.1.1-x64.signed.msi
 ```
 
 ### Where the Cert Lives
@@ -122,6 +124,7 @@ $pfxPasswordPlain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pfxPassw
 [System.Environment]::SetEnvironmentVariable("CJ_PFX_PASS", $pfxPasswordPlain, "User")
 
 .\packaging\sign-installer.ps1 `
+    -MsiPath packaging\out\CloudJump-0.1.1-x64.msi `
     -PfxPath ".\cloudjump-release.pfx" `
     -PfxPasswordEnv "CJ_PFX_PASS"
 ```
@@ -133,7 +136,7 @@ $pfxPasswordPlain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pfxPassw
 certutil -user -p <vendor-pass> -importpfx ".\cloudjump-release.pfx"
 
 # Then sign
-.\packaging\sign-installer.ps1 -CertThumbprint ABCDEF0123456789...
+.\packaging\sign-installer.ps1 -MsiPath packaging\out\CloudJump-0.1.1-x64.msi -CertThumbprint ABCDEF0123456789...
 ```
 
 ### Timestamp Server
@@ -154,7 +157,7 @@ trust-valid in production.
 Example:
 
 ```powershell
-.\packaging\sign-installer.ps1 -CertThumbprint ... -TimestampServer http://timestamp.digicert.com
+.\packaging\sign-installer.ps1 -MsiPath packaging\out\CloudJump-0.1.1-x64.msi -CertThumbprint ... -TimestampServer http://timestamp.digicert.com
 ```
 
 ### Why Timestamping Matters
@@ -191,9 +194,9 @@ After the installer build, the signing step slots between
 `build-installer.ps1` and artifact upload/staging:
 
 ```
-packaging/build-installer.ps1         # produces CloudJump-0.1.0-x64.msi
+packaging/build-installer.ps1         # produces CloudJump-0.1.1-x64.msi
       ↓
-packaging/sign-installer.ps1          # signs it → CloudJump-0.1.0-x64.signed.msi
+packaging/sign-installer.ps1          # signs it → CloudJump-0.1.1-x64.signed.msi
       ↓
 artifact upload / staging publish
 ```
@@ -240,7 +243,7 @@ in the repository.
     echo "$PFX_SECRET_PATH" > /tmp/cj-release.pfx.b64
     base64 -d /tmp/cj-release.pfx.b64 > /tmp/cj-release.pfx
     export CJ_PFX_PASS="$PFX_PASSWORD"
-    ./packaging/sign-installer.ps1 -PfxPath /tmp/cj-release.pfx -PfxPasswordEnv CJ_PFX_PASS
+    ./packaging/sign-installer.ps1 -MsiPath packaging/out/CloudJump-0.1.1-x64.msi -PfxPath /tmp/cj-release.pfx -PfxPasswordEnv CJ_PFX_PASS
     rm -f /tmp/cj-release.pfx
 ```
 
@@ -253,21 +256,21 @@ The same principle applies here: password is in an env var, never inline.
 ### Test cert (today)
 
 ```powershell
-.\packaging\sign-installer.ps1
-# Output: .\packaging\out\CloudJump-0.1.0-x64.signed.msi
+.\packaging\sign-installer.ps1 -MsiPath packaging\out\CloudJump-0.1.1-x64.msi
+# Output: .\packaging\out\CloudJump-0.1.1-x64.signed.msi
 ```
 
 ### Re-run (idempotent — reuses test cert)
 
 ```powershell
-.\packaging\sign-installer.ps1
+.\packaging\sign-installer.ps1 -MsiPath packaging\out\CloudJump-0.1.1-x64.msi
 # Uses the existing CloudJump Test Signing cert. No duplicate created.
 ```
 
 ### Verify signature
 
 ```powershell
-Get-AuthenticodeSignature .\packaging\out\CloudJump-0.1.0-x64.signed.msi
+Get-AuthenticodeSignature .\packaging\out\CloudJump-0.1.1-x64.signed.msi
 ```
 
 ### Clean up test cert
