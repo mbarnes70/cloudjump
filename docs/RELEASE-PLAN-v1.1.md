@@ -1,7 +1,7 @@
 # RELEASE-PLAN-v1.1 — signed-MSI-first distribution (FB-1)
 
-Status: PLAN/DRAFT — docs only; no code, no builds run for this plan.
-Evidence baseline: HEAD `e2b548e`; `packaging/` + `tools/` clean vs HEAD (tree dirty only in two other workers' docs files). Cites verified 2026-12-23 on disk, incl. re-hashed artifacts and an openssl Ed25519 re-verify.
+Status: PLAN — remediated 2026-12-24; docs only, no builds run for this plan. The §2 sign-update.ps1 code edits already landed (`268b44d`); remaining V1.1 work is the runbook + release execution.
+Evidence baseline: original plan written at HEAD `e2b548e` (cites verified 2026-12-23 on disk, incl. re-hashed artifacts and an openssl Ed25519 re-verify). REMEDIATED 2026-12-24 against audit base `a8d48fd` / HEAD `eddc24e`: every file:line cite re-verified against the live tree (trial-smoke.ps1 lines shifted after `50cfa10`; sign-update.ps1 after `268b44d`).
 
 ## 1. Current state — how v0.1.0 was built / signed / published
 
@@ -11,9 +11,9 @@ Evidence baseline: HEAD `e2b548e`; `packaging/` + `tools/` clean vs HEAD (tree d
 
 **Sign** — `packaging/sign-installer.ps1`: default input = unsigned x64 :33; output `<name>.signed.msi`, input never mutated :54-58, :134-137; cert resolution thumbprint → PFX → self-signed `CN=CloudJump Test Signing` :69-131; `Set-AuthenticodeSignature` :148; post-sign verify + hash printout :167-197. Emits **no** `.sha256` for the signed output (confirmed: none exists in `packaging/out/`).
 
-**Manifest generation** — `tools/updater/sign-update.ps1`: default `-MsiPath` = UNSIGNED x64 :73-77 (line :74); hashes whatever file is passed :90-92; **URL hardcoded to the unsigned filename** :95; fields version/url/sha256/minVersion(`"0.1.0"` hardcoded :101)/notes :97-103; Ed25519 sign via `openssl pkeyutl` :126 (key `packaging/updater-key/private.pk8`, git-ignored `.gitignore:33`); flat write `update-manifest.json`/`.sig` :139-147; self-verify :163-172.
+**Manifest generation** — `tools/updater/sign-update.ps1`: default `-MsiPath` = UNSIGNED x64 :73-77 (line :74); hashes whatever file is passed :90-92; **URL hardcoded to the unsigned filename** :95; fields version/url/sha256/minVersion(`"0.1.0"` hardcoded :101)/notes :97-103; Ed25519 sign via `openssl pkeyutl` :126 (key `packaging/updater-key/private.pk8`, git-ignored `.gitignore:33`); flat write `update-manifest.json`/`.sig` :139-147; self-verify :163-172. **(SUPERSEDED — all four §2 edits implemented in `268b44d`: signed-first default :89-93, fail-fast :100-104, URL derived from the hashed filename :118-120, post-write guard :174-199; hash printout :212.)**
 
-**Feed publish** — MANUAL gh CLI; no release script in the repo (grep: no `gh release` in docs/scripts/packaging). V1 precedent: release `v0.1.0` with 6 assets (x64+arm64 plain & signed + manifest.json/.sig), feed verified end-to-end unauthenticated (`docs/HANDOFF-2026-12-22.md:74-83`; hashes :104-111). Feed the app consumes: `src/CloudJump.App/UpdateService.cs:42-44` (`releases/latest/download/update-manifest.json`); `.sig` URL derived by filename substitution :79.
+**Feed publish** — MANUAL gh CLI; no release script in the repo (grep: no `gh release` in docs/scripts/packaging). V1 precedent: release `v0.1.0` with 6 assets (x64+arm64 plain & signed + manifest.json/.sig), feed verified end-to-end unauthenticated (`docs/HANDOFF-2026-12-22.md:74-83`; hashes :104-111). **V1.1 asset decision (orchestrator, 2026-12-24): publish `.sha256` sidecars for the two SIGNED MSIs → 8 assets** (x64+arm64 plain & signed, 2× `.sha256`, manifest.json/.sig). Rationale: §3 tells users to verify against `.sha256` files 'published beside' the installers, but `sign-update.ps1` only prints the hash (:212) and never writes one — the §2 runbook adds the explicit write step. The V1 6-asset release had no sidecars; V1.1 closes that gap. Feed the app consumes: `src/CloudJump.App/UpdateService.cs:42-44` (`releases/latest/download/update-manifest.json`); `.sig` URL derived by filename substitution :79.
 
 **App-side consumption** — `UpdateService.cs`: mandatory Ed25519, fail-closed :78-99 + :133-144 (embedded public key :40); required fields :105-131; schema is a SINGLE url/sha256, no platform field (`src/CloudJump.App/UpdateManifest.cs:8-16`); minVersion gate :153-163; update only if newer :165; download + SHA-256 gate :304-354 (local filename from URL :318); install `msiexec /i "<msi>" /passive /norestart` :253-259, exit codes 0/1641/3010 :273; silent failure → `null` :190-194.
 
@@ -21,7 +21,7 @@ Evidence baseline: HEAD `e2b548e`; `packaging/` + `tools/` clean vs HEAD (tree d
 
 **Stale artifact:** `packaging/out/updates/0.1.0.manifest.json` (old versioned-layout leftover; hash `d8ec29a6…` SUPERSEDED, HANDOFF:111); the app never fetches it (UpdateService.cs:44,79). Do not upload.
 
-**Identity today:** x64 ProductCode pinned `{C830BB12-8D2E-4C73-9080-8610026D47FB}` (`Product.wxs:40`, commit `fb0860d`), UpgradeCode `{70C47237-…}` (:44); arm64 `{7A385FDE-…}`/`{BEE150EC-…}`. Stale comment: `Product.arm64.wxs:26` still claims x64 pins no ProductCode — fix opportunistically in V1.1.
+**Identity today:** x64 ProductCode pinned `{C830BB12-8D2E-4C73-9080-8610026D47FB}` (`Product.wxs:40`, commit `fb0860d`), UpgradeCode `{70C47237-…}` (:44); arm64 `{7A385FDE-…}`/`{BEE150EC-…}`. Stale comment RESOLVED (`50cfa10`): `Product.arm64.wxs:26-28` now correctly states x64 ALSO pins its ProductCode (`{C830BB12-…}` in `Product.wxs`, commit `fb0860d`) — no V1.1 action needed.
 
 ## 2. Manifest pinning change spec (V1.1)
 
@@ -32,7 +32,9 @@ Goal: manifest pins the SIGNED MSI (one file per platform; as in V1 the manifest
 3. :101 — keep `minVersion = "0.1.0"` (any V1 install may receive V1.1).
 4. NEW post-write guard: re-hash the MSI, assert equality with the manifest `sha256`, assert `url` ends with the hashed file's name — then run the existing Ed25519 verify (:163-172).
 
-**Runbook** (orchestrator; version bump 0.1.0→0.1.1 at `CloudJump.App.csproj:21` is a src edit, orchestrator-owned): build x64 → build arm64 → sign both → write signed `.sha256` files (new step; sign-installer prints but never writes one) → `sign-update.ps1 -MsiPath <signed x64>` → verification gate → gh release `v0.1.1` with 6 assets → unauthenticated feed re-verify (HANDOFF:78-83 pattern).
+**STATUS (2026-12-24): edits 1-4 are IMPLEMENTED and verified in `268b44d`** — signed-first default + fail-fast (`sign-update.ps1:89-105`), URL derived from the hashed filename (:118-120), `minVersion` kept `"0.1.0"` (:126), post-write guard re-hash → URL-assert → Ed25519 (:174-199). Verified at commit time: manifest parse 0E; dummy signed-MSI dry-run rc=0 (URL ends with the signed name, sha256 == file hash, full guard chain OK); unsigned input fail-fast non-zero. What remains for V1.1 is the RUNBOOK below (build/sign/sidecar/manifest/publish/feed-gate), not code.
+
+**Runbook** (orchestrator; version bump 0.1.0→0.1.1 at `CloudJump.App.csproj:21` is a src edit, orchestrator-owned): build x64 → build arm64 → sign both → **write the two signed `.sha256` sidecars explicitly** (new step; `sign-installer.ps1` prints but never writes one, and `sign-update.ps1` only prints the hash at :212 — write lowercase hex digest, certutil-compatible `<hash>  <filename>`) → `sign-update.ps1 -MsiPath <signed x64>` → verification gate (below) → **feed gate: `packaging/feed-smoke.ps1`** — downloads the manifest, verifies the Ed25519 signature, validates schema/required fields, downloads the pinned MSI and matches SHA-256; run it (including `-SelfTest`; tamper detection hash-agnostic since `ed3589b`) against the staged feed after manifest generation, and again against the live feed post-publish → gh release `v0.1.1` with **8 assets** (§1 asset decision) → unauthenticated feed re-verify (HANDOFF:78-83 pattern; `feed-smoke.ps1` against the live feed is the scripted form).
 
 **Verification gate** (proves manifest ↔ signed artifact before publish):
 
@@ -75,6 +77,6 @@ Verify before installing (optional): compare the file's SHA-256 with the `.sha25
 
 ## 5. Smoke-tool impact
 
-- `packaging/trial-smoke.ps1` installs the **file directly, not the manifest**: mandatory `-MsiPath` param :5-8, WinRM copy :49-55, `msiexec /i … /qn /norestart` :67-73. No manifest download, no hash verification. V1.1 action: pass `-MsiPath …\CloudJump-0.1.1-x64.signed.msi`. No code change required — the V1 smoke already ran on the signed MSI (HANDOFF:156-159, "9/9 PASS on v0.1.0 signed MSI").
-- Optional hardening (future task, NOT this one): pre-install SHA-256 check of the staged file against the manifest; a second leg exercising the real feed path (download → Ed25519 → SHA-256 → msiexec), which trial-smoke bypasses.
+- `packaging/trial-smoke.ps1` installs the **file directly, not the manifest**: mandatory `-MsiPath` param :7, WinRM copy :57, `msiexec /i … /qn /norestart` :85. It does NOT download the manifest — but as of `50cfa10` it DOES verify hashes pre-install: optional `-ExpectedSha256` (param :16; session scriptblock param :61; verification :71-79 — hashes the staged file and ABORTS before msiexec on mismatch). V1.1 action: pass `-MsiPath …\CloudJump-0.1.1-x64.signed.msi -ExpectedSha256 <sha256 of the signed MSI>`. The V1 smoke already ran on the signed MSI (HANDOFF:156-159, "9/9 PASS on v0.1.0 signed MSI").
+- Hardening status (updated 2026-12-24): the pre-install SHA-256 check is NO LONGER a future task — it shipped in `50cfa10` (above). The real-feed leg (download → Ed25519 → SHA-256, which trial-smoke bypasses) now exists as `packaging/feed-smoke.ps1` (`d7d93bc`, accepted `c8446bc`; SelfTest tamper detection hash-agnostic since `ed3589b`) — see the §2 runbook feed-gate step. Its optional VM-install leg (`-InstallOnVm` :32, :257) stays orchestrator-only.
 - `tools/CloudJump.SmokeCheck/smoke-check.ps1`: app boot + memory regression guard on the locally built exe (header :1-16) — not MSI/manifest-based; no change needed.
