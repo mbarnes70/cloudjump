@@ -763,3 +763,26 @@ prep — 4/4 busy, zero idle.
   written to scratch and supersession was proven (both stashes parented on
   b6b5fce; worktree files predate rescue commit 0dc5da3). SHAs recorded here
   and in HANDOFF item 35 for reflog recoverability.
+
+## D-37 (2026-12-24 ~23:30) — v0.1.1 PUBLISHED to the public feed; all ship gates green
+Per D-35 (user authorization), v0.1.1 is live at
+https://github.com/mbarnes70/cloudjump/releases/tag/v0.1.1 with all 8 assets
+(x64+arm64 plain & signed, 2x .sha256 sidecars, update-manifest.json/.sig).
+Gate evidence:
+- Build + suite: 0 errors; App.Tests 93/93 (incl. the new updater F2 regression
+  test); full suite green at the shipped commit 7bc9917 (== origin/main).
+- Updater audit F1 (HIGH, dialog off UI thread) + F2 (MEDIUM, up-to-date-as-
+  update) fixed pre-ship in 4a29f97; F3-F5 deferred post-ship per audit.
+- Verification gate: manifest sha256 == signed x64 MSI hash; Ed25519 sig
+  verifies against the embedded public key (fail-closed chain re-checked).
+- Feed gate: staged local feed PASS + SelfTest tamper-detect PASS; then the
+  LIVE feed re-ran PASS post-publish (anonymous download -> Ed25519 verify ->
+  SHA-256 match on the signed x64 MSI).
+- VM smoke (trial-smoke.ps1, signed MSI + ExpectedSha256): 9/9 — clean install,
+  interactive launch (OnLaunched: complete), and CLEAN UNINSTALL via the pinned
+  ProductCode {C830BB12-...} (FB-9 regression confirmed: no "app still running"
+  block, install dir removed).
+Notes: sign-update.ps1 BOM fix committed alongside (manifest now BOM-free; the
+v0.1.0 manifest carried a BOM harmlessly — sig covers raw bytes, JsonDocument
+skips it). Release uploaded as draft then published; the 4 large MSI uploads
+retried after a timeout. Next: user test spin -> feedback round.
