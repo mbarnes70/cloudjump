@@ -34,3 +34,4 @@ packaging/updater-key/
 
 # Git worktrees used by kanban workers (orchestrator hygiene)
 .worktrees/
+wt/
