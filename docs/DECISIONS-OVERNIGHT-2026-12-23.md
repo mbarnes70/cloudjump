@@ -689,3 +689,7 @@ prep — 4/4 busy, zero idle.
   surface design phase 1 (future-scope per the no-idle policy; docs-only);
   F4 -> light E1-commit QA with a full-doc staleness sweep (user-review
   packet input). T6b (FB-8) stays gated on T6a delivery.
+- **Addendum (04:00)**: independent re-run COMPLETE — 1041/1041 GREEN at
+  c8446bc, 13/13 projects, 0 failed/0 skipped; regression gate CERTIFIED.
+  F2's 972 total omitted the Actions.Tests row (69 tests); verdict itself
+  (zero failures) confirmed. Worktree cleaned up post-run.
