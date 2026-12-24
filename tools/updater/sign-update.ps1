@@ -137,7 +137,7 @@ $sigOutput = Join-Path $env:TEMP "manifest.sig.tmp"
 
 # Write manifest to temp file for signing
 $manifestTemp = Join-Path $env:TEMP "manifest.json.tmp"
-[System.IO.File]::WriteAllText($manifestTemp, $manifestJson, [System.Text.Encoding]::UTF8)
+[System.IO.File]::WriteAllText($manifestTemp, $manifestJson, [System.Text.UTF8Encoding]::new($false))
 
 # Sign using openssl: ed25519 private key, sign the manifest file
 $signResult = & openssl pkey -in $privateKeyPath -pubin -text 2>$null
@@ -166,7 +166,7 @@ $manifestPath = Join-Path $outDir "update-manifest.json"
 $sigPath = Join-Path $outDir "update-manifest.sig"
 
 # Write manifest as UTF-8 text
-[System.IO.File]::WriteAllText($manifestPath, $manifestJson, [System.Text.Encoding]::UTF8)
+[System.IO.File]::WriteAllText($manifestPath, $manifestJson, [System.Text.UTF8Encoding]::new($false))
 
 # Write signature as raw bytes
 [System.IO.File]::WriteAllBytes($sigPath, $signatureBytes)
