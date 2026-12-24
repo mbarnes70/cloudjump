@@ -540,3 +540,42 @@ docs/RELEASE-PLAN-v1.1.md). This closes the last unfiled item of the FB
 batch — FB-1 was the only feedback item without a task. Board: F1 T6
 (FB-8/9 tray+clean-exit), F2 T5 batch QA, F3 FB-7 proposal revision, F4 FB-1
 prep — 4/4 busy, zero idle.
+
+## D-28 (2026-12-23 ~22:45) — T5 QA accepted; REGRESSION root-caused to T1
+(2fc23ad); fix in flight by F1; F3 unblocked with guidance
+- **T5 batch QA (t_f5e329d4, F2) ACCEPTED.** Independent spot-check vs the
+  COMMITS: DPAPI entropy + per-service scoping + CurrentUser (DpapiKeyStore.cs
+  @2fc23ad) OK; 'confirmation popup' tooltips OK; exactly 23 [Fact]s +
+  loopback-only OK (SettingsPlumbingTests @bdd23bc); Scrubbed
+  ConnectionTestResult + status-dot mapping OK (substance). CAVEAT: the
+  report's MainWindow.xaml.cs line citations (135, 280-297) do not match
+  2fc23ad (actual ~1203, ~1267-1275) — worker cited the live tree mid-F1-edit.
+  Substance accepted, citations unreliable. Both kanban attachments corrupted;
+  clean copy preserved as docs/QA-REPORT-T5-T1-T3-2026-12-23.md. T1+T3 QA
+  gate CLOSED.
+- **Regression gate (t_d332470f, filed this tick) found a REAL break — and
+  root-caused it.** Orchestrator reproduced in clean detached worktrees: at
+  4688260 the ONLY failing assembly is CloudJump.Core.Tests (82 CS1061
+  errors, 'AppSettings' has no 'Provider'); all other projects incl. the app
+  build green. F2's '2 assemblies failed' claim wrong; its diagnosis blaming
+  bdd23bc/48fbba4 also wrong. GIT ARCHAEOLOGY: T1 (2fc23ad) replaced
+  AppSettings.Provider with Connections but the Core.Tests updates were left
+  UNCOMMITTED — the committed tree has been broken since 2fc23ad (Core.Tests
+  fails to build AT 2fc23ad too). The 'full suite 1011/1011 green' at T1 was
+  measured against the shared tree including those uncommitted fixes.
+  LESSON: verify the COMMITTED state (isolated worktree at the sha), never
+  the live tree — recurring theme (cf. cite-committed-HEAD lessons).
+- **Fix in flight:** F1 applying it in T6 worktree wt/t_72149383 (5 files:
+  Defaults/RoundTrip/Validation/AtomicSave/CorruptRecoveryTests,
+  Provider->Connections; 3 already in the shared tree). Insurance snapshots:
+  scratch/core-tests-fix-backup-2026-12-23.patch (shared-tree 3-file,
+  INCOMPLETE) + scratch/core-tests-fix-F1-wt-snapshot-2026-12-23.patch
+  (282 lines, all 5 files, authoritative). Full-suite gate re-runs at F1
+  delivery; ship-gate note: app projects green at 4688260 (MSI rebuild not
+  tree-blocked).
+- **F3 (t_7d246f84, FB-7 revision) unblocked** after 2 systemic infra crashes
+  ('owner admission settled failed', gave_up 2/2) — GUIDANCE comment + unblock
+  (item-18 precedent). F3's key finding carried into guidance: the committed
+  proposal contains FABRICATED FB-5 sections (Part 1/Part 2) to REMOVE.
+- F2 idle pending the fix commit (re-run task filed at delivery; no
+  make-work runs against a soon-superseded tree state).
