@@ -86,11 +86,31 @@ if ($SelfTest) {
     Write-Host "[SELFTEST] Creating tampered manifest copy..."
     $TamperedPath = Join-Path $WorkDir "update-manifest-tampered.json"
     Copy-Item $ManifestPath $TamperedPath
-    # Flip one character in sha256 (flip first hex char: d -> e)
-    # This will cause the SHA-256 hash verification to fail when comparing
-    # the manifest's declared hash against the downloaded MSI
-    $tamperedContent = (Get-Content $TamperedPath -Raw) -replace '"sha256":"d7', '"sha256":"e7'
-    Set-Content -Path $TamperedPath -Value $tamperedContent -NoNewline
+    # Hash-agnostic tamper: flip the FIRST hex char of the sha256 value to a
+    # DIFFERENT hex char so the manifest genuinely changes, regardless of what
+    # the live hash prefix happens to be (v0.1.0 "d7...", v0.1.1 unknown).
+    $ManifestContent = Get-Content $TamperedPath -Raw
+    if ($ManifestContent -match '"sha256":"([0-9a-fA-F])([0-9a-fA-F]+)"') {
+        $FirstChar = $Matches[1]
+        $RestChars = $Matches[2]
+        $FirstLower = $FirstChar.ToLower()
+        # Flip target: prefer 'e', but if that equals the first char (hash already
+        # starts with 'e') fall back to 'd' so the flip ALWAYS changes the value.
+        $FlippedChar = 'e'
+        if ($FirstLower -eq 'e') { $FlippedChar = 'd' }
+        $OriginalHash = $FirstChar + $RestChars
+        $TamperedHash = $FlippedChar + $RestChars
+        $TamperedContent = $ManifestContent -replace ('"sha256":"' + $OriginalHash + '"'), ('"sha256":"' + $TamperedHash + '"')
+        if ($TamperedContent -ceq $ManifestContent) {
+            # A genuine tamper must change the bytes; if it didn't the replace was a no-op.
+            Write-Host "FAIL: Self-test tamper was a no-op (sha256 flip did not change manifest)"
+            exit 1
+        }
+    } else {
+        Write-Host "FAIL: Could not find sha256 field in manifest for tamper test"
+        exit 1
+    }
+    Set-Content -Path $TamperedPath -Value $TamperedContent -NoNewline
     # Use tampered manifest for subsequent checks
     $WorkingManifest = $TamperedPath
     $WorkingManifestBytes = [System.IO.File]::ReadAllBytes($WorkingManifest)
@@ -212,7 +232,7 @@ $ActualSha256Norm = $ActualSha256.ToLower()
 
 # Step 6: Final gate result
 if ($SelfTest) {
-    # Self-test: we flipped sha256 from d7... to e7..., so hashes should NOT match
+    # Self-test: we flipped the sha256 value's first hex char, so hashes should NOT match
     if ($ActualSha256Norm -ne $ExpectedSha256) {
         Write-Host "FEED-GATE: FAIL (self-test correctly caught tampered manifest)"
         Write-Host "GATE: PASS (self-test verified tampering detection works)"
