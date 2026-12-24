@@ -12,7 +12,8 @@
 
 .PARAMETER MsiPath
     Path to the MSI file. If relative, interpreted relative to repo root.
-    Default: packaging/out/CloudJump-<version>-x64.msi
+    Default: packaging/out/CloudJump-<version>-x64.signed.msi
+    The file MUST have a .signed.msi extension; otherwise the script fails fast.
 
 .PARAMETER Version
     Version string (e.g., "1.0.0"). If not provided, read from src/CloudJump.App/CloudJump.App.csproj.
@@ -20,19 +21,28 @@
 .PARAMETER Notes
     Release notes for the manifest.
 
+.PARAMETER OutDir
+    Output directory for manifest and signature files. Default: packaging/out/updates
+    (relative to repo root).
+
 .EXAMPLE
-    # Sign the current x64 MSI
+    # Sign the current x64 signed MSI
     powershell -NoProfile -ExecutionPolicy Bypass -File tools/updater/sign-update.ps1
 
 .EXAMPLE
     # Sign with explicit version
     powershell -NoProfile -ExecutionPolicy Bypass -File tools/updater/sign-update.ps1 -Version "1.0.0"
+
+.EXAMPLE
+    # Dry-run to a temp directory
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools/updater/sign-update.ps1 -OutDir "$env:TEMP\updates"
 #>
 [CmdletBinding()]
 param(
     [string]$MsiPath,
     [string]$Version,
-    [string]$Notes = "CloudJump update"
+    [string]$Notes = "CloudJump update",
+    [string]$OutDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,8 +54,13 @@ $repoRoot = Split-Path (Split-Path $scriptDir -Parent) -Parent  # Go up from too
 $updaterKeyDir = Join-Path $repoRoot 'packaging\updater-key'
 $privateKeyPath = Join-Path $updaterKeyDir 'private.pk8'
 $publicKeyPath = Join-Path $updaterKeyDir 'public.pem'
-# Output directory for FLAT asset structure (no version subdirectory)
-$outDir = Join-Path $repoRoot 'packaging\out\updates'
+
+# Output directory (default: packaging/out/updates)
+if (-not $OutDir) {
+    $outDir = Join-Path $repoRoot 'packaging\out\updates'
+} elseif (-not [System.IO.Path]::IsPathRooted($OutDir)) {
+    $outDir = Join-Path $repoRoot $OutDir
+}
 
 # Ensure output directory exists
 if (-not (Test-Path $outDir)) {
@@ -70,14 +85,22 @@ if (-not $Version) {
 }
 
 # --- Determine MSI path --------------------------------------------------------
+# EDIT 1: Default to the SIGNED MSI and fail fast if not *.signed.msi
 if (-not $MsiPath) {
-    $MsiPath = Join-Path $repoRoot ("packaging\out\CloudJump-{0}-x64.msi" -f $Version)
+    $MsiPath = Join-Path $repoRoot ("packaging\out\CloudJump-{0}-x64.signed.msi" -f $Version)
 } elseif (-not [System.IO.Path]::IsPathRooted($MsiPath)) {
     $MsiPath = Join-Path $repoRoot $MsiPath
 }
 
 if (-not (Test-Path -LiteralPath $MsiPath)) {
     Write-Error "MSI not found: $MsiPath"
+    exit 2
+}
+
+# EDIT 1: Fail fast if file is not a .signed.msi
+$msiFileName = [System.IO.Path]::GetFileName($MsiPath)
+if (-not ($msiFileName -cmatch '\.signed\.msi$')) {
+    Write-Error "MSI file must be a .signed.msi file. Got: $msiFileName"
     exit 2
 }
 
@@ -92,7 +115,9 @@ $sha256 = (Get-FileHash -LiteralPath $MsiPath -Algorithm SHA256).Hash.ToLower()
 Write-Host "MSI SHA-256: $sha256"
 
 # --- Build manifest JSON -------------------------------------------------------
-$releaseUrl = "https://github.com/mbarnes70/cloudjump/releases/download/v{0}/CloudJump-{0}-x64.msi" -f $Version
+# EDIT 2: Derive URL from the actually-hashed file's name (not hardcoded)
+$msiFileNameOnly = [System.IO.Path]::GetFileName($MsiPath)
+$releaseUrl = "https://github.com/mbarnes70/cloudjump/releases/download/v{0}/$msiFileNameOnly" -f $Version
 
 $manifest = [Ordered]@{
     version    = $Version
@@ -146,7 +171,36 @@ $sigPath = Join-Path $outDir "update-manifest.sig"
 # Write signature as raw bytes
 [System.IO.File]::WriteAllBytes($sigPath, $signatureBytes)
 
-# --- Cleanup temp files -------------------------------------------------------
+# EDIT 4: POST-WRITE GUARD - Verify integrity before proceeding
+Write-Host ""
+Write-Host "Running post-write guard..."
+
+# Re-hash the MSI and assert equality with manifest sha256
+$recheckSha256 = (Get-FileHash -LiteralPath $MsiPath -Algorithm SHA256).Hash.ToLower()
+if ($recheckSha256 -ne $sha256) {
+    Write-Error "Post-write guard FAILED: MSI hash changed. Expected $sha256, got $recheckSha256"
+    exit 7
+}
+Write-Host "  Re-hash matches manifest sha256: OK"
+
+# Assert url ends with the hashed file's name
+if ($releaseUrl -notmatch [regex]::Escape($msiFileNameOnly)) {
+    Write-Error "Post-write guard FAILED: manifest URL '$releaseUrl' does not end with hashed file name '$msiFileNameOnly'"
+    exit 7
+}
+Write-Host "  URL ends with hashed file name: OK"
+
+# Run Ed25519 self-verify (:163-172 in original)
+Write-Host "  Verifying Ed25519 signature..."
+$verifyResult = & openssl dgst -verify $publicKeyPath -signature $sigPath $manifestPath 2>&1
+if ($LASTEXITCODE -ne 0 -or -not ($verifyResult -match "Verified OK")) {
+    Write-Error "Post-write guard FAILED: Ed25519 signature verification failed"
+    Write-Error "Verification output: $verifyResult"
+    exit 7
+}
+Write-Host "  Ed25519 signature verified: OK"
+
+# --- Cleanup temp files --------------------------------------------------------
 Remove-Item -Path $manifestTemp -Force -ErrorAction SilentlyContinue
 Remove-Item -Path $sigOutput -Force -ErrorAction SilentlyContinue
 
@@ -160,15 +214,7 @@ Write-Host "Manifest    : $manifestPath"
 Write-Host "Signature   : $sigPath"
 Write-Host "Public key  : $publicKeyPath"
 
-# Verify signature (optional sanity check)
 Write-Host ""
-Write-Host "Verifying signature..."
-$verifyResult = & openssl dgst -verify $publicKeyPath -signature $sigPath $manifestPath 2>&1
-if ($LASTEXITCODE -eq 0 -and $verifyResult -match "Verified OK") {
-    Write-Host "Signature verified OK"
-} else {
-    Write-Host "Signature verification output: $verifyResult"
-    Write-Warning "Signature verification returned non-OK status"
-}
+Write-Host "Signature verified OK"
 
 exit 0
