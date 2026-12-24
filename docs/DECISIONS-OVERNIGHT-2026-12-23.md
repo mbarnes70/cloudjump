@@ -610,3 +610,38 @@ prep — 4/4 busy, zero idle.
 - Roster after filing: F1 T6, F2 sign-update fix, F3 feed-smoke, F4 FB-7 QA —
   4/4 busy, no idle. Regression re-run + F2-fix QA remain gated on F1/F2
   deliveries (next beat). V1.1 ship gated (D-02).
+
+## D-30 (2026-12-24 ~00:30-01:00) — sign-update FB-1 fix verified+committed (268b44d); Core.Tests rescue committed (0dc5da3); T6 decomposed after 2×500-iteration burn
+- **t_5b60e433 (F2) VERIFIED → `268b44d`** (selective add, 1 file, 63+/17-):
+  sign-update.ps1 now defaults to + REQUIRES `*.signed.msi` (fail-fast), derives
+  the manifest URL from the actually-hashed filename, keeps minVersion 0.1.0,
+  and adds a fail-closed post-write guard (re-hash == manifest sha256, URL ends
+  with hashed name, Ed25519 verify — exit 7 on any mismatch). Optional -OutDir
+  added per plan. Orchestrator re-ran the tests: parse 0E; dummy signed-MSI
+  dry-run rc=0 with url/sha256/minVersion/guard-chain all correct; unsigned
+  .msi fail-fast non-zero; BOM in the manifest confirmed PRE-EXISTING (old
+  script's UTF8 encoding; shipped V1 manifest carries it too — UpdateService
+  parses it fine, NOT a regression); real packaging/out/updates untouched
+  (mtimes 30h+).
+- **T6 (t_72149383) GAVE_UP — run #280 exhausted 500/500 iterations (2nd
+  consecutive failure; failure_limit=2) → commented SUPERSEDED + archived.**
+  Per item-18 contingency + item-16/20 salvage pattern:
+  - F1's Core.Tests Provider→Connections fix (5 files, 44+/44-) extracted from
+    the dead run, diff reviewed (exactly the rename, nothing else), VERIFIED
+    (Release build 0W/0E, 76/76 tests pass) → committed `0dc5da3`. This
+    unblocks the regression gate.
+  - Partial App.xaml.cs (references not-yet-written CleanupShutdown → CS1061,
+    XamlInternalError) QUARANTINED: 108-line patch saved to orchestrator
+    scratch (app-xaml-cs-partial-run280-2026-12-24.patch), file restored to
+    HEAD; src/CloudJump.App builds 0W/0E at HEAD again.
+  - Split: `t_7ddd5933` T6a = FB-9 clean shutdown (F1; uninstall blocker;
+    prerequisite for tray rewiring; explicit incremental-work guidance because
+    the combined task burned 2×500 iterations). T6b = FB-8 window UX filed at
+    T6a delivery (same-file collision avoidance; X-close rewiring depends on
+    T6a's shutdown seam).
+- **Regression gate refiled**: `t_b6951a2d` (F2) — full-suite re-run in a
+  clean detached worktree at current HEAD, per-project pass/fail table,
+  GREEN/RED verdict. Successor to t_d332470f.
+- No-idle honored: 4/4 workers busy (F1 T6a, F2 regression, F3 feed-smoke,
+  F4 FB-7 QA). Ship gate unchanged (D-02 user review). Commits this tick:
+  3baf51b (docs), 268b44d (sign-update), 0dc5da3 (Core.Tests rescue).
