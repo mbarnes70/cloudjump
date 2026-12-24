@@ -22,8 +22,11 @@ Version bumped 0.1.0 → **0.1.1** at `src/CloudJump.App/CloudJump.App.csproj:21
 2. **Build arm64 MSI (unsigned):**
    `pwsh packaging/build-arm64-installer.ps1`
    → `packaging/out/CloudJump-0.1.1-arm64.msi` + `.sha256`.
-3. **Sign both:**
-   `pwsh packaging/sign-installer.ps1` (x64, self-signed `CN=CloudJump Test Signing`)
+3. **Sign both — ALWAYS pass `-MsiPath` explicitly.** The script default is the
+   STALE `packaging/out/CloudJump-0.1.0-x64.msi` (sign-installer.ps1:33) and that
+   file exists in `out/` — omitting the flag silently signs the wrong (0.1.0) MSI
+   (dry-run finding P1, t_bce1e3bc, verified 2026-12-24):
+   `pwsh packaging/sign-installer.ps1 -MsiPath packaging/out/CloudJump-0.1.1-x64.msi` (x64, self-signed `CN=CloudJump Test Signing`)
    → `CloudJump-0.1.1-x64.signed.msi`
    `pwsh packaging/sign-installer.ps1 -MsiPath packaging/out/CloudJump-0.1.1-arm64.msi`
    → `CloudJump-0.1.1-arm64.signed.msi`
@@ -40,8 +43,22 @@ Version bumped 0.1.0 → **0.1.1** at `src/CloudJump.App/CloudJump.App.csproj:21
    URL ends `.signed.msi`; `openssl dgst -verify` on the `.sig`;
    `Get-AuthenticodeSignature` shows `CN=CloudJump Test Signing` (trust-failure
    Status is EXPECTED — self-signed, `docs/SIGNING.md:48-54`).
-7. **Feed gate (staged):** `pwsh packaging/feed-smoke.ps1` (incl. `-SelfTest`)
-   against the staged feed.
+7. **Feed gate (staged, pre-publish):**
+   `pwsh packaging/feed-smoke.ps1 -FeedBase "file:///<ABS-PATH-TO-STAGING-DIR>" -SelfTest`
+   - NEVER run with default args pre-publish: `-FeedBase` defaults to the LIVE
+     v0.1.0 feed URL (feed-smoke.ps1:20) → would validate the wrong feed →
+     false PASS (dry-run finding P2, t_bce1e3bc, verified 2026-12-24).
+   - Staging dir must hold the exact step-5 bytes: `update-manifest.json` +
+     `update-manifest.sig`.
+   - `-SelfTest` is the ONLY mode that can pass pre-publish: it expects the
+     Ed25519 check to fail against its tampered manifest copy (real tamper
+     detection) and expects the MSI hash mismatch. Its MSI leg downloads
+     `$Manifest.url` — an ABSOLUTE live URL (sign-update.ps1:119) — which 404s
+     until v0.1.1 is published, so that leg is vacuous pre-publish; the
+     manifest↔signed-MSI binding is proven locally by step 6 instead.
+   - Post-publish (step 10): plain `feed-smoke.ps1` against the live feed runs
+     the full chain (download → Ed25519 → MSI hash) — the first fully green
+     MSI-leg run.
 8. **Assemble 8 assets** (plan §1): x64+arm64 plain & signed (4) + 2× signed
    `.sha256` + `update-manifest.json` + `update-manifest.sig`.
 9. **VM smoke (orchestrator-only):** install the SIGNED x64 MSI on VM
