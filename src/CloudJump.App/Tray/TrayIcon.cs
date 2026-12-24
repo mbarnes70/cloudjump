@@ -122,7 +122,9 @@ public class TrayIcon : IDisposable
             uFlags = NotifyIconFlags.NIF_MESSAGE | NotifyIconFlags.NIF_ICON | NotifyIconFlags.NIF_TIP,
             uCallbackMessage = (uint)TrayCallbackMessageId,
             hIcon = _hIcon,
-            szTip = "CloudJump",
+            // FB-8: explicit tooltip (user decision); em dash via unicode escape
+            // keeps this source file pure ASCII.
+            szTip = "CloudJump \u2014 running",
         };
 
         BootLog.Info("Tray: calling Shell_NotifyIcon NIM_ADD");
@@ -317,6 +319,39 @@ public class TrayIcon : IDisposable
                 ExitRequested?.Invoke();
                 break;
         }
+    }
+
+    // ---- FB-8: Balloon tip -----------------------------------------------
+
+    private const uint NIIF_INFO = 0x00000001;
+
+    /// <summary>
+    /// FB-8: Shows a balloon tip over the tray icon (NIM_MODIFY + NIF_INFO).
+    /// Used for the one-time "minimized to tray" hint so the user discovers
+    /// that the tray Exit item is the only real exit path. No-op when not
+    /// registered or already disposed. Inputs are truncated to the
+    /// NOTIFYICONDATA buffer limits (message 255, title 63 chars).
+    /// </summary>
+    public void ShowBalloonTip(string title, string message)
+    {
+        if (_disposed || _callbackHwnd == IntPtr.Zero) return;
+
+        if (message.Length > 255) message = message.Substring(0, 255);
+        if (title.Length > 63) title = title.Substring(0, 63);
+
+        var nid = new NotifyIconData
+        {
+            cbSize = (uint)Marshal.SizeOf<NotifyIconData>(),
+            hWnd = _callbackHwnd,
+            uID = _iconId,
+            uFlags = NotifyIconFlags.NIF_INFO,
+            szInfo = message,
+            szInfoTitle = title,
+            uTimeout = 5000,
+            dwInfoFlags = NIIF_INFO,
+        };
+        Shell32.Shell_NotifyIcon(NimAddDeleteModify.NIM_MODIFY, ref nid);
+        System.Diagnostics.Debug.WriteLine("[CloudJump.Tray] balloon tip shown: " + title);
     }
 
     public void Dispose()

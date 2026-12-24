@@ -10,6 +10,14 @@ public partial class App : Application
     private SingleInstanceGuard? _singleInstance;
     private TrayIcon? _tray;
     private MainWindow? _mainWindow;
+    private TrayLifecycle? _trayLifecycle;
+    private MinimizeInterceptor? _minimizeInterceptor;
+
+    // FB-8: compact default window size in DIPs (PROPOSAL-window-ux.md §3.6).
+    // Replaces the old 1200x600 default and the hardcoded 1800x600
+    // physical-pixel enforcement (which assumed 150% display scaling).
+    private const int CompactWidthDip = 960;
+    private const int CompactHeightDip = 560;
 
     public App()
     {
@@ -26,7 +34,9 @@ public partial class App : Application
         _mainWindow = new MainWindow();
         BootLog.Info("OnLaunched: MainWindow created");
 
-        if (!_singleInstance.TryAcquire(_mainWindow))
+        // FB-8 §3.4: a second-instance relaunch now routes through the same
+        // centralized restore path (RestoreFromTray) as tray click / menu Open.
+        if (!_singleInstance.TryAcquire(_mainWindow, RestoreFromTray))
         {
             // Another instance owns the app; it has been signaled to activate.
             BootLog.Info("OnLaunched: second instance, exiting");
@@ -42,13 +52,33 @@ public partial class App : Application
         BootLog.Info("OnLaunched: window activated");
 
         var appWindow = AppWindow.GetFromWindowId(windowId);
+
+        // --- FB-8: tray lifecycle state machine -------------------------
+        // Every close/minimize/activate/exit transition flows through
+        // TrayLifecycle (headless-testable decision logic); the methods
+        // wired below are thin WinUI/Win32 shells. Decision rules and the
+        // exit-ordering guarantee are pinned by
+        // tests/CloudJump.App.Tests/TrayLifecycleTests.cs.
+        _trayLifecycle = new TrayLifecycle(
+            hideToTray: HideToTray,
+            showFromTray: ShowWindowFromTray,
+            disposeTrayIcon: DisposeTrayIcon,
+            invokeShutdownSequence: InvokeShutdownSequence,
+            showFirstMinimizeTip: ShowFirstMinimizeTip,
+            log: BootLog.Info);
+
+        // FB-8 §3.3: route the title bar minimize button to the tray instead
+        // of minimizing to the taskbar (Win32 subclass intercept of
+        // WM_SYSCOMMAND/SC_MINIMIZE on the main window HWND).
+        _minimizeInterceptor = new MinimizeInterceptor(windowHandle, () => _trayLifecycle?.OnMinimizeRequested());
+
         if (appWindow != null)
         {
             try
             {
                 appWindow.Title = "CloudJump";
-                // Use 1200 effective pixels width to accommodate settings row at all DPI scalings
-                appWindow.Resize(new Windows.Graphics.SizeInt32(1200, 600));
+                // FB-8: compact default size (was 1200x600).
+                appWindow.Resize(new Windows.Graphics.SizeInt32(CompactWidthDip, CompactHeightDip));
                 BootLog.Info("OnLaunched: title+resize applied");
             }
             catch (Exception ex)
@@ -59,30 +89,29 @@ public partial class App : Application
 
         // AppWindow.Resize is unreliable during OnLaunched in WinUI 3; enforce
         // the size once via Win32 as well (idempotent if Resize already worked).
-        // Use physical pixels: at 150% scaling, 1200 DIPs = 1800 physical pixels.
-        // We use 1800 to handle 150% scaling; 1200 DIPs should be visible.
-        SetWindowPos(windowHandle, IntPtr.Zero, 0, 0, 1800, 600,
+        // FB-8 §3.6: scale the DIP size by the window's actual DPI instead of
+        // hardcoding physical pixels for a 150%-scaling assumption (was a
+        // fixed 1800x600, which overshot on 100%-scaling displays).
+        uint dpi = GetDpiForWindow(windowHandle);
+        if (dpi == 0) dpi = 96; // pre-Win10-1607 or query failure: assume 100%
+        int physW = CompactWidthDip * (int)dpi / 96;
+        int physH = CompactHeightDip * (int)dpi / 96;
+        SetWindowPos(windowHandle, IntPtr.Zero, 0, 0, physW, physH,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        BootLog.Info("OnLaunched: SetWindowPos(1800x600) done");
+        BootLog.Info("OnLaunched: SetWindowPos(" + physW + "x" + physH + " @ " + dpi + "dpi) done");
 
-        // Closing the window hides it to the tray instead of exiting.
+        // FB-9 override (T6b): closing the window (X) hides it to the tray and
+        // keeps the process alive; the tray Exit menu item is the ONLY real
+        // exit path (it runs T6a's clean shutdown sequence).
         _mainWindow.AppWindow.Closing += OnWindowClosing;
 
         // --- Tray icon ---------------------------------------------------
         _tray = new TrayIcon();
-        _tray.OpenRequested += () =>
-        {
-            _mainWindow.AppWindow.Show();
-            _mainWindow.Activate();
-        };
-        _tray.ExitRequested += () =>
-        {
-            _tray?.Dispose();
-            _tray = null;
-            // FB-9: Run the clean shutdown sequence (cancels background loops,
-            // kills whisper child process, disposes components, then exits).
-            _mainWindow?.ShutdownAsync();
-        };
+        // Tray left/double-click or context-menu "Open" -> restore from tray.
+        _tray.OpenRequested += RestoreFromTray;
+        // Tray "Exit" -> dispose the icon, then run T6a's clean shutdown
+        // sequence via the lifecycle guard (exactly-once).
+        _tray.ExitRequested += () => _trayLifecycle?.OnExitRequested();
 
         if (!_tray.Register(_mainWindow))
         {
@@ -95,11 +124,97 @@ public partial class App : Application
         BootLog.Info("OnLaunched: complete");
     }
 
+    // --- FB-8: lifecycle entry points ------------------------------------
+
     private void OnWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        // Minimize to tray instead of exiting.
+        // X button: minimize to tray instead of exiting (FB-9 override).
         args.Cancel = true;
-        sender.Hide();
+        if (_trayLifecycle != null)
+        {
+            _trayLifecycle.OnCloseRequested();
+        }
+        else
+        {
+            sender.Hide(); // Defensive fallback; the lifecycle is always wired in practice.
+        }
+    }
+
+    /// <summary>
+    /// The single restore path shared by tray click, tray menu "Open", and
+    /// second-instance relaunch (PROPOSAL-window-ux.md §3.4). When the window
+    /// is hidden this routes through the lifecycle state machine; when it is
+    /// already visible it just brings the window to the front (old behavior).
+    /// </summary>
+    private void RestoreFromTray()
+    {
+        if (_trayLifecycle != null && _trayLifecycle.State == TrayState.HiddenToTray)
+        {
+            _trayLifecycle.OnActivateRequested();
+        }
+        else
+        {
+            ShowWindowFromTray();
+        }
+    }
+
+    // --- FB-8: lifecycle effects (thin WinUI/Win32 shells) ----------------
+
+    private void HideToTray()
+    {
+        var window = _mainWindow;
+        if (window == null) return;
+
+        // Taskbar hiding (FB-8 "not the taskbar"): mark the window as a tool
+        // window while hidden so no taskbar button (or Alt+Tab entry) lingers
+        // for the hidden window. AppWindow.Hide() alone does not guarantee
+        // taskbar-button removal (PROPOSAL-window-ux.md §3.2).
+        SetExtendedStyle(WinRT.Interop.WindowNative.GetWindowHandle(window), addToolWindow: true);
+        window.AppWindow.Hide();
+        BootLog.Info("[tray] window hidden to tray (tool-window style set)");
+    }
+
+    private void ShowWindowFromTray()
+    {
+        var window = _mainWindow;
+        if (window == null) return;
+
+        // Clear the tool-window style BEFORE showing so the taskbar button returns.
+        SetExtendedStyle(WinRT.Interop.WindowNative.GetWindowHandle(window), addToolWindow: false);
+        window.AppWindow.Show();
+        window.Activate();
+        BootLog.Info("[tray] window restored from tray");
+    }
+
+    private void DisposeTrayIcon()
+    {
+        _tray?.Dispose();
+        _tray = null;
+    }
+
+    private void InvokeShutdownSequence()
+    {
+        // Stop intercepting minimize messages before teardown begins.
+        _minimizeInterceptor?.Dispose();
+
+        // FB-9 seam (T6a): reuse MainWindow.ShutdownAsync — do NOT reimplement.
+        // It is idempotent inside MainWindow (Interlocked guard), so the second
+        // call coming from Window.Closed when the sequence terminates the app
+        // is a harmless no-op (PROPOSAL-window-ux.md §4.2 re-entrancy note).
+        var window = _mainWindow;
+        if (window != null)
+        {
+            _ = window.ShutdownAsync();
+        }
+    }
+
+    private void ShowFirstMinimizeTip()
+    {
+        // User decision (T6b): one-time balloon tip on the first minimize so
+        // the user discovers that the tray Exit item is the only real exit.
+        _tray?.ShowBalloonTip(
+            "CloudJump",
+            "Minimized to tray. Right-click the tray icon: Open to restore, Exit to quit.");
     }
 
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
@@ -108,10 +223,42 @@ public partial class App : Application
         e.Handled = true; // keep the app alive in Phase 0
     }
 
+    // --- FB-8: Win32 helpers ----------------------------------------------
+
+    private const int GWL_EXSTYLE = -20;
+    private const long WS_EX_TOOLWINDOW = 0x00000080L;
+
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
     private const uint SWP_NOMOVE = 0x0002;
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern IntPtr GetWindowLongPtrW(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    private static extern IntPtr SetWindowLongPtrW(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    /// <summary>
+    /// Adds or clears WS_EX_TOOLWINDOW on a window's extended style. Tool
+    /// windows do not appear in the taskbar or Alt+Tab — used to keep the
+    /// hidden (tray-minimized) window out of the taskbar.
+    /// </summary>
+    private static void SetExtendedStyle(IntPtr hWnd, bool addToolWindow)
+    {
+        if (hWnd == IntPtr.Zero) return;
+        IntPtr ex = GetWindowLongPtrW(hWnd, GWL_EXSTYLE);
+        IntPtr updated = addToolWindow
+            ? new IntPtr(ex.ToInt64() | WS_EX_TOOLWINDOW)
+            : new IntPtr(ex.ToInt64() & ~WS_EX_TOOLWINDOW);
+        if (updated != ex)
+        {
+            SetWindowLongPtrW(hWnd, GWL_EXSTYLE, updated);
+        }
+    }
 }

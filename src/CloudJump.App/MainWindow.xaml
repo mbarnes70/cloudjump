@@ -14,10 +14,13 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- Row 0: Connections settings (LLM + TTS) -->
+        <!-- Row 0: Connections settings (LLM + TTS).
+             FB-8: wrapped in a collapsible Expander (default expanded) so the
+             card shrinks once configured; inner markup unchanged, no settings
+             persistence added in T6b (PROPOSAL-window-ux.md §3.6). -->
         <Border Grid.Row="0" Background="#FF252525" CornerRadius="8" Padding="12" BorderBrush="#FF444444" BorderThickness="1" Margin="0,0,0,4">
+            <Expander Header="Connections" IsExpanded="True" Foreground="#FFCCCCCC">
             <StackPanel Spacing="10">
-                <TextBlock Text="Connections" Foreground="#FF6FD3FF" FontSize="14" FontWeight="SemiBold" />
 
                 <!-- LLM Section -->
                 <Border BorderBrush="#FF444444" BorderThickness="0,0,0,1" Padding="0,0,0,8" Margin="0,0,0,8">
@@ -79,6 +82,7 @@
                     </StackPanel>
                 </StackPanel>
             </StackPanel>
+            </Expander>
         </Border>
 
         <!-- Row 1: task input (Enter runs, Shift+Enter newline) + Run / Stop + Test confirm. -->
@@ -296,15 +300,19 @@
                 </ListView>
 
                 <!-- P2-33: six-clock timing log (DESIGN.md §4.2 item 4, §6.4).
-                     Additive: the legacy Steps ListView above is untouched. -->
-                <Grid Margin="0,12,0,0">
+                     Additive: the legacy Steps ListView above is untouched.
+                     FB-8: collapsed by default inside an Expander (was an
+                     always-visible ~210px block); the title moved into the
+                     Expander header, Refresh + status stay inside. Inner grid
+                     markup is unchanged. -->
+                <Expander Header="Timing (6 clocks)" IsExpanded="False" Foreground="#FFCCCCCC" Margin="0,12,0,0">
+                <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8">
-                        <TextBlock Text="Timing (6 clocks)" Foreground="#FF6FD3FF" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
                         <Button x:Name="RefreshTimelineButton" Content="Refresh" MinWidth="72"
                                 Click="OnRefreshTimelineClicked" VerticalAlignment="Center"
                                 ToolTipService.ToolTip="Reload the most recent timing log from %LOCALAPPDATA%\CloudJump\runs\." />
@@ -370,13 +378,16 @@
                     <TextBlock x:Name="RunTimelineEmptyText" Grid.Row="2" Text="no timing log yet"
                                Foreground="#FF888888" Margin="0,4,0,0" Visibility="Visible" />
                 </Grid>
+                </Expander>
             </StackPanel>
 
             <!-- Right: Task Panel -->
             <Border Grid.Column="1" Background="#FF252525" CornerRadius="8" Padding="8" BorderBrush="#FF444444" BorderThickness="1">
                 <StackPanel>
                     <TextBlock Text="Task Panel" Foreground="#FF6FD3FF" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,8" />
-                    <ListView x:Name="TaskListView" Height="350" SelectionMode="Single"
+                    <!-- FB-8: 350 -> 160 so the panel fits the compact default window
+                         height; the ListView already scrolls internally. -->
+                    <ListView x:Name="TaskListView" Height="160" SelectionMode="Single"
                               ItemsSource="{x:Bind Tasks, Mode=OneWay}">
                         <ListView.ItemTemplate>
                             <DataTemplate>

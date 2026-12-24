@@ -81,11 +81,22 @@ internal sealed class ShutdownSequence
             var joined = ReferenceEquals(completed, _runningTask);
             _log($"[shutdown] background task {(joined ? "joined" : "timed out after " + _timeoutMs + "ms")}");
 
-            // Observe any exceptions from the running task so they don't go unobserved
+            // Observe any exceptions from the running task so they can never
+            // surface as an unobserved-task-exception crash:
+            // - already faulted at join time: await observes it synchronously;
+            // - still healthy (e.g. join timed out and it faults later): a
+            //   fault-only continuation registered up front observes it.
             if (_runningTask.IsFaulted)
             {
                 try { await _runningTask.ConfigureAwait(false); }
                 catch (Exception ex) { _log("[shutdown] background task faulted: " + ex.Message); }
+            }
+            else
+            {
+                _ = _runningTask.ContinueWith(
+                    t => _log("[shutdown] background task faulted: " +
+                              t.Exception!.GetBaseException().Message),
+                    TaskContinuationOptions.OnlyOnFaulted);
             }
         }
 
@@ -93,12 +104,23 @@ internal sealed class ShutdownSequence
         try
         {
             var voiceTask = _disposeVoice();
-            await Task.WhenAny(voiceTask, Task.Delay(_timeoutMs)).ConfigureAwait(false);
             if (voiceTask.IsFaulted)
             {
+                // Already faulted: await observes it synchronously.
                 try { await voiceTask.ConfigureAwait(false); }
                 catch (Exception ex) { _log("[shutdown] voice disposal failed: " + ex.Message); }
             }
+            else
+            {
+                // Still healthy (e.g. join timed out and it faults later):
+                // a fault-only continuation observes it so it can never go
+                // unobserved.
+                _ = voiceTask.ContinueWith(
+                    t => _log("[shutdown] voice disposal faulted: " +
+                              t.Exception!.GetBaseException().Message),
+                    TaskContinuationOptions.OnlyOnFaulted);
+            }
+            await Task.WhenAny(voiceTask, Task.Delay(_timeoutMs)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

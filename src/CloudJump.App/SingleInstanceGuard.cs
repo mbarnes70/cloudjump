@@ -33,7 +33,15 @@ internal sealed class SingleInstanceGuard : IDisposable
     /// the first one (and should continue startup); false if another instance
     /// owns it (the caller has already signaled it and should exit).
     /// </summary>
-    public bool TryAcquire(Window window)
+    /// <param name="window">The first instance's main window.</param>
+    /// <param name="onActivate">
+    /// FB-8 §3.4 (PROPOSAL-window-ux.md): optional callback invoked on the UI
+    /// thread when a later launch signals this instance, so the first instance
+    /// restores its window through the same centralized path as a tray click.
+    /// When null, the guard keeps its legacy inline Show+Activate behavior
+    /// (standalone use stays behavior-identical).
+    /// </param>
+    public bool TryAcquire(Window window, Action? onActivate = null)
     {
         _mutex = new Mutex(true, MutexName, out _ownsMutex);
         BootLog.Info("Guard: mutex owned=" + _ownsMutex);
@@ -46,7 +54,7 @@ internal sealed class SingleInstanceGuard : IDisposable
         // We are first: host the pipe server so future launches can reach us.
         _cts = new CancellationTokenSource();
         BootLog.Info("Guard: listener started");
-        _ = ListenLoopAsync(_cts.Token, window);
+        _ = ListenLoopAsync(_cts.Token, window, onActivate);
 
         return true;
     }
@@ -70,7 +78,7 @@ internal sealed class SingleInstanceGuard : IDisposable
         }
     }
 
-    private static async Task ListenLoopAsync(CancellationToken token, Window window)
+    private static async Task ListenLoopAsync(CancellationToken token, Window window, Action? onActivate)
     {
         var dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
 
@@ -95,8 +103,17 @@ internal sealed class SingleInstanceGuard : IDisposable
 
                 dispatcher?.TryEnqueue(() =>
                 {
-                    window.AppWindow.Show();
-                    window.Activate();
+                    if (onActivate != null)
+                    {
+                        // FB-8 §3.4: centralized restore path (tray lifecycle).
+                        onActivate();
+                    }
+                    else
+                    {
+                        // Legacy inline behavior (standalone use, no callback).
+                        window.AppWindow.Show();
+                        window.Activate();
+                    }
                 });
             }
             catch (OperationCanceledException)

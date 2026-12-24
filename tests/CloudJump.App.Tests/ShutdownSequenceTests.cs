@@ -145,4 +145,47 @@ public sealed class ShutdownSequenceTests
 
         Assert.Equal("exit", r.Core().Last());
     }
+
+    [Fact]
+    public async Task ExecuteAsync_RunningTaskFaultsAfterTimeout_ExceptionObserved()
+    {
+        // The QA finding: a running task that faults AFTER the join timeout must
+        // have its exception observed (via the fault-only continuation registered
+        // up front) — it must never surface as an unobserved-task-exception.
+        var r = new Recorder();
+        var lateFault = Task.Run(async () =>
+        {
+            await Task.Delay(200);
+            throw new InvalidOperationException("late boom");
+        });
+        var seq = Build(r, runningTask: lateFault, timeoutMs: 20);
+        await seq.ExecuteAsync();
+
+        Assert.Contains(r.Logs(), l => l.Contains("timed out"));
+        Assert.Equal("exit", r.Core().Last());
+        // The continuation fires on the thread pool after the fault lands; give
+        // it ample time.
+        await Task.Delay(1000);
+        Assert.Contains(r.Logs(), l => l.Contains("faulted") && l.Contains("late boom"));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_VoiceDisposalFaultsAfterTimeout_ExceptionObserved()
+    {
+        // Same guarantee for the voice-disposal task: a fault that lands after
+        // the bounded join must be observed, not unobserved.
+        var r = new Recorder();
+        var seq = Build(r,
+            disposeVoice: () => Task.Run(async () =>
+            {
+                await Task.Delay(200);
+                throw new InvalidOperationException("late mic boom");
+            }),
+            timeoutMs: 20);
+        await seq.ExecuteAsync();
+
+        Assert.Equal("exit", r.Core().Last());
+        await Task.Delay(1000);
+        Assert.Contains(r.Logs(), l => l.Contains("voice disposal faulted") && l.Contains("late mic boom"));
+    }
 }
