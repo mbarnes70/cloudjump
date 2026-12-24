@@ -530,6 +530,26 @@ Follow-ups filed this tick (zero collision with F1's in-flight T6 App edits):
 Board after tick: F1 T6 (t_72149383) running; F2/F3/F4 freshly assigned; no
 idle workers. Commits: bdd23bc (T1-tests), 48fbba4 (D-phase2b), docs below.
 
+## D-34 (2026-12-24 ~10:30) — T6a verified+shipped (349cfca); T6b filed for F4; RELEASE-PLAN remediation confirmed on disk
+- **T6a (FB-9 clean exit)**: F1 crashed 4/4 on the recurring infra error
+  (`owner admission settled failed`) at the test-writing step, but its
+  implementation was complete in-tree. Orchestrator verified + completed:
+  `ShutdownSequence.cs` (idempotent, bounded waits, whisper child-tree kill
+  via `DisposeAsync`→`Kill(entireProcessTree)`), `MainWindow.ShutdownAsync`
+  replacing the old `OnWindowClosed` teardown, tray Exit rewired to the
+  sequence, 9 headless tests in `ShutdownSequenceTests.cs`. **Full suite
+  645/645 green, zero build errors.** Committed `349cfca`, pushed, task done.
+- **RELEASE-PLAN remediation** (`t_ba9609db`): found already landed on disk as
+  `285e3e4` (all 5 verified findings present: feed-smoke gate, ExpectedSha256,
+  8-asset decision, arm64 comment resolved, baseline updated) — F2's crashes
+  were post-write infra failures. Task closed.
+- **T6b (FB-8 window UX)**: unblocked by T6a landing. Filed `t_3162266a` for
+  F4 (idle after T6b design proposal `eddc24e`): implement minimize-to-tray +
+  compact layout per F4's own proposal, with user overrides (X → tray-minimize,
+  tray tooltip, real exit = tray Exit → ShutdownAsync). Board: F4 T6b; F1/F2/F3
+  between tasks (no ready work left for them this tick — T6b is the only
+  unblocked implementation item).
+
 ## D-27 (2026-12-23 ~20:55) — No-idle diversion: F4 -> FB-1 release prep
 User: "keep the agents working." D-phase2b independent QA (t_1dacaca7, F4)
 returned **SHIPPABLE** (7/7 scope items with file:line evidence, suite 69/69
