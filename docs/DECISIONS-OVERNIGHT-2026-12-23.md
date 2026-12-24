@@ -530,6 +530,14 @@ Follow-ups filed this tick (zero collision with F1's in-flight T6 App edits):
 Board after tick: F1 T6 (t_72149383) running; F2/F3/F4 freshly assigned; no
 idle workers. Commits: bdd23bc (T1-tests), 48fbba4 (D-phase2b), docs below.
 
+## D-35 (2026-12-24 ~11:00) — User authorizes v0.1.1 public-feed publish
+User: "right now it is ok to just publish to the public feed for this version.
+even though the repo is 'public' no one knows about it yet." → D-02 ship-gate
+satisfied for v0.1.1: once T6b lands + runbook gates pass + VM smoke is clean,
+publish `v0.1.1` to the public feed (8 assets, signed-MSI-first) WITHOUT a
+further confirm. User expects a post-test feedback list; treat the test spin as
+the next feedback round.
+
 ## D-34 (2026-12-24 ~10:30) — T6a verified+shipped (349cfca); T6b filed for F4; RELEASE-PLAN remediation confirmed on disk
 - **T6a (FB-9 clean exit)**: F1 crashed 4/4 on the recurring infra error
   (`owner admission settled failed`) at the test-writing step, but its
