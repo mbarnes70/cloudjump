@@ -485,3 +485,47 @@ Facts:
 - Board after tick: t_05e9f38c run #4 (F3, REDO guidance comment posted);
   t_f5ecc5a9 (F4 whisper fact-check, running); t_5c621463 (F2 T1-tests, ready).
   No idle workers.
+
+## D-26: D-phase2b orchestrator-completed; T1-tests committed; FB-7 gated on proposal revision (2026-12-23 ~19:50)
+
+Decision: (1) Completed t_05e9f38c (D-phase2b) as orchestrator per item-18
+contingency ("if the retry crashes again, decompose or orchestrator-fix next
+tick"). Runs 4-5 (F3) both crashed on the infra error 'owner admission settled
+failed' (pids 12080, 26324); failure limit 2/2 reached -> blocked. The tree
+held run-5's ActionDispatchExecutor.cs edit (+246/-3), which the orchestrator
+reviewed as structurally sound: compensating button-up on EVERY drag failure
+path (rejection/truncation/cancellation/throw), release sent with
+CancellationToken.None so a cancelled token cannot veto it, kill-switch-gated
+Drive scroll preference with keyboard fallback, fail-closed element
+resolution. Orchestrator fixed the indentation run-5 died mid-way through
+(build 0W/0E), wrote the 7 required headless tests
+(tests/CloudJump.Actions.Tests/CoordinateInputDispatchTests.cs — real
+InputService over FakeInputSink + mocked UIA, no live UIA/VM/launches), and
+verified in an isolated worktree at 257d4e4 + the delivery: Actions.Tests
+69/69 Release incl. 7/7 new. Frozen walls empty. Committed 48fbba4; task
+completed with evidence.
+
+(2) T1-tests (t_5c621463, F2) verified + committed bdd23bc: SettingsPlumbingTests
+23/23 + App.Tests 70/70 Release in isolated worktree; loopback-only (the
+.invalid-host test is the spec-required unreachable-host case; reserved TLD
+never resolves); zero src edits.
+
+(3) F4 whisper fact-check (t_f5ecc5a9, run 271, 19:45) verdict: the proposal is
+NOT safe to gate FB-7 implementation on as written — 70 claims checked, 30
+FALSE, 32 TRUE, 8 partial (server-pin table, model list, MinGW note all wrong
+vs WhisperServerCatalog.cs). FB-7 implementation stays gated; a revision pass
+is filed instead (F3).
+
+Follow-ups filed this tick (zero collision with F1's in-flight T6 App edits):
+- FB-7 proposal revision (F3): fix the 30 FALSE claims per the attached
+  fact-check report, re-verify all citations vs current HEAD; docs-only wall.
+- T5 batch QA (F2): independent read-only QA of T1 (2fc23ad + bdd23bc) and T3
+  de-jargon (38f4132) vs FB-3/4/6 requirements — the "needs T1" gate is now
+  satisfied. T2 already independently QA'd (t_3ab9f270); whisper proposal
+  excluded (revision in flight).
+- D-phase2b independent read-only QA (F4, light): closes the self-review gap
+  for the orchestrator-completed 48fbba4 (precedent: t_3ab9f270 QA'd the
+  hand-extracted T2 commit).
+
+Board after tick: F1 T6 (t_72149383) running; F2/F3/F4 freshly assigned; no
+idle workers. Commits: bdd23bc (T1-tests), 48fbba4 (D-phase2b), docs below.
