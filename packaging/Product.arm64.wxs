@@ -23,12 +23,13 @@
        SHA256("cloudjump-arm64-productcode"). Set via the Package ProductCode
      attribute below, which WiX v5 (5.0.2, verified 2026-12-21 on this
      machine) honors at build time: the value lands verbatim in the MSI
-     Property table. The x64 package pins no ProductCode, so WiX
-     auto-generates a random one per x64 build (verified by decompiling an
-     x64 MSI out of out/CloudJump-0.1.0-x64.msi). Pinning the arm64 value:
+     Property table. The x64 package also pins its ProductCode
+     ({C830BB12-8D2E-4C73-9080-8610026D47FB} in Product.wxs, commit
+     fb0860d), so both architecture lines now have stable, explicitly
+     pinned identities. Pinning the arm64 value:
        * makes the arm64 MSI's identity stable across rebuilds, and
-       * is provably distinct from every x64 build — a collision would
-         require a random x64 build to generate exactly this GUID.
+       * is distinct from the x64 pin by construction (two different
+         fixed GUIDs, so no collision is possible).
      build-arm64-installer.ps1 verifies the pin post-build (its step 7) and
      fails the build if it is not present.
      Note: passing -d ProductCode=... on the CLI is IGNORED by the WiX v5

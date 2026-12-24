@@ -1,5 +1,5 @@
 # trial-smoke.ps1 - VM smoke test for CloudJump installer
-# Parameters: -MsiPath <path>, -Vm <ip>, -WorkDir <staging dir>
+# Parameters: -MsiPath <path>, -Vm <ip>, -WorkDir <staging dir>, -ExpectedSha256 <optional hex>
 # Credentials read from Windows Credential Manager (TERMSRV/<ip>) or prompted at runtime.
 
 param(
@@ -10,7 +10,10 @@ param(
     [string]$Vm = "192.168.5.79",
 
     [Parameter()]
-    [string]$WorkDir = "C:\Temp\CloudJumpTrial"
+    [string]$WorkDir = "C:\Temp\CloudJumpTrial",
+
+    [Parameter()]
+    [string]$ExpectedSha256 = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,7 +58,7 @@ try {
     Write-Host "PASS: MSI copied to $WorkDir"
 
     Invoke-Command -Session $session -ScriptBlock {
-        param($MsiPath, $WorkDir)
+        param($MsiPath, $WorkDir, $ExpectedSha256)
         $ErrorActionPreference = 'Stop'
 
         # Step 2b: verify staged MSI arrived
@@ -63,6 +66,19 @@ try {
             Write-Error "FAIL: staged MSI not found at $WorkDir\CloudJump.msi"
         }
         Write-Host "PASS: staged MSI verified"
+
+        # Step 2c: optional pre-install SHA-256 check (fail-closed). When
+        # -ExpectedSha256 is supplied, verify the staged file's hash BEFORE
+        # any msiexec invocation; a mismatch aborts the smoke test so the
+        # MSI is never installed. When omitted, this block is skipped and
+        # behavior is unchanged.
+        if ($ExpectedSha256) {
+            $stagedHash = (Get-FileHash -Path "$WorkDir\CloudJump.msi" -Algorithm SHA256).Hash
+            if ($stagedHash -ine $ExpectedSha256.Trim()) {
+                Write-Error "FAIL: staged MSI SHA-256 mismatch - expected $ExpectedSha256, got $stagedHash; aborting before install (msiexec not run)"
+            }
+            Write-Host "PASS: staged MSI SHA-256 matches expected value"
+        }
 
         # Step 3: Silent install
         Write-Host "[3/9] Running silent MSI install..."
@@ -215,7 +231,7 @@ try {
             Write-Error "FAIL: Install directory still exists at $installDir"
         }
         Write-Host "PASS: Install directory removed"
-    } -ArgumentList $MsiPath, $WorkDir
+    } -ArgumentList $MsiPath, $WorkDir, $ExpectedSha256
 }
 catch {
     Write-Host "FAIL: smoke test error - $($_.Exception.Message)"
