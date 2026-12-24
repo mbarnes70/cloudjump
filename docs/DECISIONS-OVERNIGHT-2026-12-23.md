@@ -579,3 +579,34 @@ prep — 4/4 busy, zero idle.
   proposal contains FABRICATED FB-5 sections (Part 1/Part 2) to REMOVE.
 - F2 idle pending the fix commit (re-run task filed at delivery; no
   make-work runs against a soon-superseded tree state).
+
+## D-29 (2026-12-24 ~00:15-00:40) — F4 packaging fixes verified + committed 50cfa10; WhisperServerE2ETest build claim re-tested FALSE-at-HEAD; two no-idle diversions filed
+- **t_13b0b731 (F4) VERIFIED → `50cfa10`** (selective add, 2 files, 26+/9-):
+  Product.arm64.wxs comment-only correction — new claims independently
+  fact-checked TRUE (x64 ProductCode pinned {C830BB12-...} at Product.wxs:40,
+  commit fb0860d; arm64/x64 pins distinct by construction). trial-smoke.ps1
+  optional `-ExpectedSha256`: fail-closed pre-install SHA-256 gate (EAP=Stop →
+  Write-Error → outer catch → exit 1 before msiexec), case-insensitive +
+  trimmed compare, omitted-param path unchanged. Evidence: PS parser 0 errors,
+  wxs XML parse OK, diff = exactly the 2 owned files, frozen walls empty.
+  F4's own reviewer round (#285) approved first — orchestrator verification
+  still run per protocol (done ≠ delivered).
+- **Regression loose end re-tested**: F2's t_d332470f summary claimed
+  WhisperServerE2ETest "didn't build in Release". Clean detached worktree at
+  HEAD (50cfa10): packaging/WhisperServerE2ETest builds 0W/0E. Confirms D-28
+  adjudication — Core.Tests is the ONLY broken assembly at HEAD; the fix
+  remains uncommitted inside F1's in-flight T6 run (shared-tree edits
+  23:23-23:28 + App.xaml.cs 00:04, heartbeats current 00:22).
+- **No-idle diversions (user standing directive)**: F3 and F4 freed by the
+  above deliveries. Filed `t_8d508890` (F3): packaging/feed-smoke.ps1 — the
+  RELEASE-PLAN §5 "second leg" (anonymous feed download → Ed25519 verify →
+  SHA-256 gate, self-test vs tampered manifest, live v0.1.0 feed must PASS;
+  VM install leg written but orchestrator-run-only). Genuinely needed for the
+  v0.1.1 ship gate, zero collision (one NEW file; sign-update.ps1 explicitly
+  walled off — F2 mid-edit). Filed `t_4675a532` (F4, light per cap):
+  read-only spot-check QA of revised FB-7 proposal (2540bb2) vs committed
+  HEAD — the doc has a 30-false-claims history and is about to enter user
+  review; cite committed SHA only.
+- Roster after filing: F1 T6, F2 sign-update fix, F3 feed-smoke, F4 FB-7 QA —
+  4/4 busy, no idle. Regression re-run + F2-fix QA remain gated on F1/F2
+  deliveries (next beat). V1.1 ship gated (D-02).
