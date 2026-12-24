@@ -645,3 +645,22 @@ prep — 4/4 busy, zero idle.
 - No-idle honored: 4/4 workers busy (F1 T6a, F2 regression, F3 feed-smoke,
   F4 FB-7 QA). Ship gate unchanged (D-02 user review). Commits this tick:
   3baf51b (docs), 268b44d (sign-update), 0dc5da3 (Core.Tests rescue).
+
+## D-31 (2026-12-24 ~01:05-01:30) — feed-smoke gate script accepted (d7d93bc); FB-7 proposal ruled CLEAN-for-review with one noted residual
+- **t_8d508890 (F3) ACCEPTED → `d7d93bc`**: orchestrator re-ran both tests
+  independently — live v0.1.0 feed `FEED-GATE: PASS` rc=0 (hash d70891ed…
+  matches the recorded V1 value) and `-SelfTest` caught the tampered manifest
+  at sig+hash level. Code review: redirect-safe (curl -sL + empty-byte guard),
+  .sig URL by filename substitution per UpdateService.cs:79, fail-closed
+  gates, VM leg print-only. Minor accepted limitation: SelfTest's tamper
+  pattern is hardcoded to the current d7-prefix sha256 — on a future manifest
+  whose hash starts differently the replace is a no-op and SelfTest FALSE-FAILS
+  at the sig step (fail-closed; never a false PASS). Generalize opportunistically.
+- **t_4675a532 (F4) verdict ACCEPTED**: 18/18 sampled claims reproduce at
+  committed HEAD; fabricated Part 1/2 sections confirmed removed; ONE residual
+  E1 (low): "Release Tag 20231117" is an external claim unverifiable from the
+  repo — noted for the user-review packet rather than blocking; E2 stale line
+  anchors (values TRUE). Ruling: revised PROPOSAL-whisper-setup.md is CLEAN
+  for D-02 user review with E1 disclosed.
+- Board: F1 T6a + F2 regression re-run running; F3/F4 free pending T6a
+  delivery (T6b FB-8 filed then) and regression verdict QA.
