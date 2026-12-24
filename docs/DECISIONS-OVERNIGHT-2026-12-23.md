@@ -530,6 +530,21 @@ Follow-ups filed this tick (zero collision with F1's in-flight T6 App edits):
 Board after tick: F1 T6 (t_72149383) running; F2/F3/F4 freshly assigned; no
 idle workers. Commits: bdd23bc (T1-tests), 48fbba4 (D-phase2b), docs below.
 
+## D-36 (2026-12-24 ~14:15) — Updater audit gate: F1/F2 fixed pre-ship; T6b landed 27648cc
+- **T6b (FB-8)** verified + committed `27648cc` (F4 run 315 review_requested):
+  X/minimize both hide-to-tray, tray Exit reuses T6a ShutdownAsync exactly-once,
+  11 new tests; full suite 1053/1053.
+- **F3 pre-ship audit** (`t_9d30efd6`, docs/AUDIT-updater-feed-v0.1.1.md): feed→app
+  contract verified end-to-end at byte level (Ed25519+SHA-256 fail-closed, embedded
+  key matches repo key), BUT F1 HIGH (consent dialog off UI thread -> install path
+  broken) + F2 MEDIUM (up-to-date treated as update -> reinstall loop).
+- **Orchestrator fixed F1+F2** (`4a29f97`): dialog marshalled via DispatcherQueue/TCS;
+  CheckAsync returns null when feed version not newer; regression test added;
+  App.Tests 93/93. F3-F5 (minVersion signal, dead stub, tmp cleanup) deferred
+  post-V1.1 per audit recommendation.
+- **Ship sequence unblocked**: all implementation landed; MSI build + sign + gates
+  per RELEASE-RUNBOOK-v1.1 now proceeding (D-35 publish authorization stands).
+
 ## D-35 (2026-12-24 ~11:00) — User authorizes v0.1.1 public-feed publish
 User: "right now it is ok to just publish to the public feed for this version.
 even though the repo is 'public' no one knows about it yet." → D-02 ship-gate
