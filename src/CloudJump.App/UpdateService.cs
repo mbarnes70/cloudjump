@@ -174,14 +174,11 @@ public sealed class UpdateService : IDisposable
                 );
             }
 
-            return new UpdateCheckResult(
-                Version: newVersionStr,
-                Url: downloadUrl,
-                Sha256: expectedSha256,
-                MinVersion: minVersion,
-                Notes: notes,
-                StatusMessage: "Up to date"
-            );
+            // Feed version is not newer than the running version: no update.
+            // Return null per the documented contract ("null if no update
+            // available") so consumers never offer a same-version reinstall
+            // (AUDIT-updater-feed-v0.1.1 F2).
+            return null;
         }
         catch (OperationCanceledException)
         {
@@ -224,18 +221,42 @@ public sealed class UpdateService : IDisposable
         var result = false;
         if (parentWindow != null)
         {
-            // Use ContentDialog for WinUI 3
-            var dialog = new ContentDialog
+            // Use ContentDialog for WinUI 3.
+            // ContentDialog.ShowAsync() MUST run on the UI thread that owns the
+            // XamlRoot. Callers may reach us via ConfigureAwait(false) chains
+            // (thread-pool thread), which would throw a wrong-thread COMException
+            // and break the install path entirely (AUDIT-updater-feed-v0.1.1 F1,
+            // HIGH). Marshal onto the dispatcher before showing the dialog.
+            // (DispatcherQueue.TryEnqueue returns bool, so bridge via TCS;
+            // the continuation after the await resumes on the UI thread.)
+            ContentDialogResult dialogResult = default;
+            var dialogCompleted = new TaskCompletionSource<ContentDialogResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!parentWindow.DispatcherQueue.TryEnqueue(async () =>
             {
-                Title = "Update Available",
-                Content = $"A new version of CloudJump is ready to install.\n\nDo you want to install it now? The application will restart after installation.",
-                PrimaryButtonText = "Install & Restart",
-                CloseButtonText = "Later",
-                XamlRoot = parentWindow.Content.XamlRoot,
-                DefaultButton = ContentDialogButton.Primary
-            };
-
-            var dialogResult = await dialog.ShowAsync();
+                try
+                {
+                    var dialog = new ContentDialog
+                    {
+                        Title = "Update Available",
+                        Content = "A new version of CloudJump is ready to install.\n\nDo you want to install it now? The application will restart after installation.",
+                        PrimaryButtonText = "Install & Restart",
+                        CloseButtonText = "Later",
+                        XamlRoot = parentWindow.Content.XamlRoot,
+                        DefaultButton = ContentDialogButton.Primary
+                    };
+                    var dialogResultInner = await dialog.ShowAsync();
+                    dialogCompleted.TrySetResult(dialogResultInner);
+                }
+                catch (Exception ex)
+                {
+                    dialogCompleted.TrySetException(ex);
+                }
+            }))
+            {
+                // Dispatcher queue shut down (app closing) - treat as cancelled.
+                return false;
+            }
+            dialogResult = await dialogCompleted.Task;
             result = dialogResult == ContentDialogResult.Primary;
         }
         else

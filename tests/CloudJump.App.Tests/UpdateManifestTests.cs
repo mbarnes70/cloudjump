@@ -379,6 +379,39 @@ public class UpdateManifestTests
         }
     }
 
+    // ===== AUDIT-updater-feed-v0.1.1 F2 regression: same-version feeds =====
+
+    /// <summary>
+    /// Test: CheckAsync never returns a non-null "update" when the feed version is
+    /// not newer than the running version (AUDIT F2: the old code returned a
+    /// non-null "Up to date" result, causing same-version reinstall offers).
+    /// The running version here is the test assembly's informational version; the
+    /// feed manifest is crafted far below any plausible running version, so the
+    /// contract "null unless strictly newer" must hold.
+    /// </summary>
+    [Fact]
+    public async Task CheckAsync_FeedVersionNotNewerThanCurrent_ReturnsNull()
+    {
+        // Arrange: a validly-signed manifest with an ancient version (0.0.1)
+        var manifestJson = CreateManifestJson(version: "0.0.1");
+        var manifestBytes = Encoding.UTF8.GetBytes(manifestJson);
+        var signature = SignManifest(manifestBytes);
+
+        var handler = new MockHttpMessageHandler();
+        handler.SetupResponse("https://example.com/update-manifest.json", manifestJson, System.Net.HttpStatusCode.OK);
+        handler.SetupResponse("https://example.com/update-manifest.sig", Convert.ToBase64String(signature), System.Net.HttpStatusCode.OK);
+
+        using var httpClient = new HttpClient(handler);
+        var cryptoProvider = new TestCryptoProvider(_testPublicKeyBytes);
+        var service = new UpdateService(httpClient, cryptoProvider);
+
+        // Act
+        var result = await service.CheckAsync(new Uri("https://example.com/update-manifest.json"));
+
+        // Assert: no update offered (null), regardless of the running version
+        Assert.Null(result);
+    }
+
     private sealed class TestCryptoProvider : ICryptoServiceProvider
     {
         private readonly byte[] _publicKeyBytes;
