@@ -529,3 +529,14 @@ Follow-ups filed this tick (zero collision with F1's in-flight T6 App edits):
 
 Board after tick: F1 T6 (t_72149383) running; F2/F3/F4 freshly assigned; no
 idle workers. Commits: bdd23bc (T1-tests), 48fbba4 (D-phase2b), docs below.
+
+## D-27 (2026-12-23 ~20:55) — No-idle diversion: F4 -> FB-1 release prep
+User: "keep the agents working." D-phase2b independent QA (t_1dacaca7, F4)
+returned **SHIPPABLE** (7/7 scope items with file:line evidence, suite 69/69
+incl. 7/7 new coordinate tests, frozen walls empty; 3 cosmetic non-blocking
+notes). F4 went idle -> filed **t_a37c25a5** (FB-1 release-pipeline prep:
+signed-MSI-first distribution plan, docs-only, evidence-cited; may draft
+docs/RELEASE-PLAN-v1.1.md). This closes the last unfiled item of the FB
+batch — FB-1 was the only feedback item without a task. Board: F1 T6
+(FB-8/9 tray+clean-exit), F2 T5 batch QA, F3 FB-7 proposal revision, F4 FB-1
+prep — 4/4 busy, zero idle.
