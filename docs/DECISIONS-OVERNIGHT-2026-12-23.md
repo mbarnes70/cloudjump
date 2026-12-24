@@ -693,3 +693,30 @@ prep — 4/4 busy, zero idle.
   c8446bc, 13/13 projects, 0 failed/0 skipped; regression gate CERTIFIED.
   F2's 972 total omitted the Actions.Tests row (69 tests); verdict itself
   (zero failures) confirmed. Worktree cleaned up post-run.
+
+## D-33 — 2026-12-24 ~07:20: audit accepted on verified findings despite
+## empty completion note; .sha256 sidecar decision; housekeeping drops
+
+- **Accept-over-REDO for t_c765f48a**: the audit's completion note was empty
+  (result_len: 0), formally a missing deliverable. But the run summary
+  carried the findings (6 OK / 2 STALE / 1 GAP) and the orchestrator
+  independently reproduced every actionable finding against the tree (feed-
+  smoke absent from plan; trial-smoke -ExpectedSha256 stale claim; .sha256
+  asset inconsistency; plus two extra stale spots: :24 arm64.wxs note and the
+  :4 baseline). A REDO would cost a full 74m worker run to re-paste a report
+  whose substance is already verified — the value was the findings, not the
+  note format. Lesson: when a note is lost but the summary + independent
+  verification cover the substance, remediate instead of re-running.
+- **.sha256 decision**: publish .sha256 sidecars for the two SIGNED MSIs at
+  v0.1.1 (6 -> 8 assets) so the release-notes promise at :62 ("compare with
+  the .sha256 file published beside it") is true; runbook gains an explicit
+  write+upload step (sign-update.ps1 prints but never writes — verified).
+- **Roster**: remediation -> F2 (t_ba9609db); FB-8 window-UX design pass ->
+  F4 (t_fc0ea319, docs-only light task per the F4 constraint); T6b
+  implementation stays gated on T6a (MainWindow collision). No make-work:
+  every other candidate was gated on in-flight tasks.
+- **Housekeeping**: the two old stashes (9e4fe017…, f1da73f4…) and the dead
+  worktree wt/t_72149383 were dropped/removed AFTER backup patches were
+  written to scratch and supersession was proven (both stashes parented on
+  b6b5fce; worktree files predate rescue commit 0dc5da3). SHAs recorded here
+  and in HANDOFF item 35 for reflog recoverability.
