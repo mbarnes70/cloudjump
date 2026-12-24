@@ -77,9 +77,11 @@ public partial class App : Application
         };
         _tray.ExitRequested += () =>
         {
-            _tray.Dispose();
+            _tray?.Dispose();
             _tray = null;
-            Exit();
+            // FB-9: Run the clean shutdown sequence (cancels background loops,
+            // kills whisper child process, disposes components, then exits).
+            _mainWindow?.ShutdownAsync();
         };
 
         if (!_tray.Register(_mainWindow))

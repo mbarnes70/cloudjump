@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
@@ -101,6 +101,10 @@ namespace CloudJump.App
 
         // === P6-1: Real session factory for real action execution ===
         private RealSessionFactory? _realSessionFactory;
+
+        // === FB-9: clean shutdown sequence ===
+        private const int ShutdownTimeoutMs = 5000;
+        private int _shutdownStarted; // Interlocked guard for idempotency
 
         private void StopFrameProvider()
         {
@@ -1655,31 +1659,69 @@ namespace CloudJump.App
             });
         }
 
+
+        // FB-9: Deterministic clean-exit sequence.
+        // Cancel + join background loops, kill/await whisper child,
+        // dispose composition/overlay/voice, then exit the process.
+        // Delegates to ShutdownSequence (single authoritative implementation,
+        // covered by headless unit tests). Idempotent: first call runs the
+        // sequence, subsequent calls are no-ops. T6b/FB-8 tray rewiring can
+        // invoke this same method without redoing the sequence.
+        internal async Task ShutdownAsync()
+        {
+            if (Interlocked.Exchange(ref _shutdownStarted, 1) == 1)
+            {
+                return; // Already running the shutdown sequence
+            }
+
+            var sequence = new ShutdownSequence(
+                cts: _cts,
+                runningTask: _runningTask,
+                disposeVoice: async () =>
+                {
+                    if (_voice is null) return;
+                    await _voice.DisposeAsync().AsTask().ConfigureAwait(false);
+                    _voice = null;
+                },
+                stopFrameProvider: () => StopFrameProvider(),
+                disposeCompositionAndOverlay: () =>
+                {
+                    _composition?.Dispose();
+                    _composition = null;
+                    _overlay?.Dispose(); // P2-12: tear down the overlay thread
+                    _overlay = null;
+                },
+                disposeRealSessionFactory: () =>
+                {
+                    _realSessionFactory?.Dispose();
+                    _realSessionFactory = null;
+                },
+                stopUpdateCheck: () =>
+                {
+                    StopPeriodicUpdateCheck();
+                    _updateService?.Dispose();
+                },
+                exit: () => Application.Current?.Exit(),
+                log: msg => BootLog.Info(msg),
+                timeoutMs: ShutdownTimeoutMs);
+
+            try
+            {
+                await sequence.ExecuteAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                BootLog.Info($"[shutdown] shutdown sequence error: {Scrub(ex.Message)}");
+                // Still try to exit even if the sequence failed
+                Application.Current?.Exit();
+            }
+        }
+
         private void OnWindowClosed(object sender, WindowEventArgs e)
         {
-            // Stop periodic update check
-            StopPeriodicUpdateCheck();
-            
-            // Dispose update service
-            _updateService?.Dispose();
-
-            // P6-1: Dispose real session factory
-            _realSessionFactory?.Dispose();
-            _realSessionFactory = null;
-            
-            // P2-35: Stop frame capture before composition disposal
-            StopFrameProvider();
-            
-            // Stop kill-switch hooks and release anything held before the process exits.
-            _composition?.Dispose();
-            _composition = null;
-            _overlay?.Dispose(); // P2-12: tear down the overlay thread
-            _overlay = null;
-            if (_voice is not null) // Voice glue: release mic + PTT hooks
-            {
-                _ = _voice.DisposeAsync().AsTask();
-                _voice = null;
-            }
+            // FB-9: Fire-and-forget the clean shutdown sequence
+            // The sequence itself calls Application.Current.Exit() to terminate
+            _ = ShutdownAsync();
         }
 
         private void OnTestConfirmation(object sender, RoutedEventArgs e)
