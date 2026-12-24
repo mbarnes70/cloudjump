@@ -17,14 +17,16 @@ This document describes how VoiceService integrates whisper.cpp for local offlin
 | Field | Correct Value | Location |
 |-------|--------------|----------|
 | Repository | https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip | `src/CloudJump.Voice/WhisperServerCatalog.cs:67-69` |
-| Release Tag | 20231117 (b5907) | `WhisperServerCatalog.cs:69` |
-| SHA-256 | `ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b` | `WhisperServerCatalog.cs:64` |
+| Release Tag | b5907 | `WhisperServerCatalog.cs:45-46` |
+| SHA-256 | `ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b` | `WhisperServerCatalog.cs:59` |
 | Size | 9,168,428 B (≈8.7 MB) | `WhisperServerCatalog.cs:72` |
-| Note | This build does not ship MinGW runtime DLLs (they are not required by it) | `WhisperServerCatalog.cs:74-75` |
+| Note | This build does not ship MinGW runtime DLLs (they are not required by it) | `WhisperServerCatalog.cs:50` |
 
 **Source:** `src/CloudJump.Voice/WhisperServerCatalog.cs:59-75`
 
 > **Rev 1 note:** The proposal previously cited a wrong URL (ggerganov instead of ggml-org), wrong release (v1.7.6), empty hash placeholder, wrong size (~45 MB), and omitted the MinGW note. All values now match the committed catalog.
+>
+> **E1 close-out note (2026-12-24):** An earlier revision listed the release tag as "20231117"; GitHub API verification shows that string is not real (tag ref lookup -> HTTP 404). The release serving the pinned asset has tag_name "b5907" (published 2026-11-20, prerelease; asset whisper-bin-x64.zip, 9,168,428 B, matching the SHA-256 pin). Corrected to b5907.
 
 ---
 
@@ -77,7 +79,7 @@ This document describes how VoiceService integrates whisper.cpp for local offlin
 
 | # | Claim | At Write | Fix Applied | Re-verified @ 48fbba4 |
 |---|-------|----------|-------------|---------------------|
-| 1 | L19: Release "v1.7.6" | FALSE | Corrected to tag 20231117 (b5907) | VERIFIED |
+| 1 | L19: Release "v1.7.6" | FALSE | Corrected to tag b5907 (interim "20231117" removed at E1 close-out — GitHub API: no tag "20231117" exists; real tag_name is b5907) | VERIFIED |
 | 2 | L20: URL from ggerganov | FALSE | Changed to ggml-org URL | VERIFIED |
 | 3 | L21: URL with v1.7.6 | FALSE | Corrected to b5907 URL | VERIFIED |
 | 4 | L22: Empty SHA-256 | FALSE | Corrected to ecca07b2...db582b | VERIFIED |
