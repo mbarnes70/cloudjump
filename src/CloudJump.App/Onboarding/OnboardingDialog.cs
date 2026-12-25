@@ -1,5 +1,6 @@
 using System;
 using System.Threading.Tasks;
+using CloudJump.Core.Settings;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -7,10 +8,12 @@ using Microsoft.UI.Xaml.Controls;
 namespace CloudJump.App.Onboarding;
 
 /// <summary>
-/// P2-11 first-run onboarding (§6.10): a three-step ContentDialog built in
-/// code (welcome → provider pick → capture-exclusion primer + sample task).
-/// Pure UI: the caller owns persistence; this dialog only reports what the
-/// user picked via its properties and the Finished event.
+/// P2-11 first-run onboarding (§6.10): a four-step ContentDialog built in
+/// code (welcome → provider pick → session modes → capture-exclusion primer +
+/// sample task). Pure UI: the caller owns persistence; this dialog only
+/// reports what the user picked via its properties and the Finished event.
+/// FB-18 F1: the modes step states plainly that the default is DryRun
+/// (plan-only, executes nothing) and what each mode does.
 /// </summary>
 public sealed class OnboardingDialog
 {
@@ -52,11 +55,12 @@ public sealed class OnboardingDialog
         _modelBox.Text = model;
         _providerBox.Text = provider;
 
-        // Step 0 — welcome: what CloudJump does, privacy first.
+        // Step 0 — welcome: what CloudJump does, privacy first. FB-18 F1: state
+        // plainly that the default is DryRun and that a typed command will NOT run.
         var welcome = new StackPanel { Spacing = 8 };
         welcome.Children.Add(MakeText("CloudJump is a screen assistant: it watches your screen and helps you drive your apps from a task you type or say."));
         welcome.Children.Add(MakeText("Privacy: everything runs locally by default — capture, planning and history stay on your machine. Nothing is sent to the cloud unless you point the planner at a server you choose."));
-        welcome.Children.Add(MakeText("Sessions start in DryRun: the agent plans and narrates every step but sends no input until you opt in."));
+        welcome.Children.Add(MakeText("Important: the default mode is DryRun, which is plan-only — it plans and narrates every step but executes NOTHING on your machine. A typed command such as \"open notepad\" will be recorded, not run. The next step shows the four modes and how to switch to one that actually acts."));
 
         // Step 1 — minimal setup: pick a provider.
         var setup = new StackPanel { Spacing = 8 };
@@ -65,12 +69,21 @@ public sealed class OnboardingDialog
         setup.Children.Add(_modelBox);
         setup.Children.Add(_providerBox);
 
-        // Step 2 — capture-exclusion primer + first sample task.
-        var last = new StackPanel { Spacing = 8 };
-        last.Children.Add(MakeText("Capture exclusions: any process you list (e.g. a password manager) is never captured or sent to the planner. Terminals are always excluded. Manage the list in Settings → Capture Exclusions."));
-        last.Children.Add(MakeText("Ready for a first dry-run: on Finish we fill the console with a sample task — \"" + SampleTask + "\". Press Run and watch each step narrated, with nothing sent to your apps."));
+        // Step 2 — session modes: what each does (FB-18 F1) + how to switch (F2).
+        var modes = new StackPanel { Spacing = 8 };
+        modes.Children.Add(MakeText("CloudJump works in one of four session modes. The default, DryRun, plans and records steps but executes nothing on your machine — it is the safe starting point. Change the mode any time in Settings \u2192 Session Mode."));
+        modes.Children.Add(MakeText(SessionModeDescriptions.Describe(SessionMode.DryRun)));
+        modes.Children.Add(MakeText(SessionModeDescriptions.Describe(SessionMode.Guide)));
+        modes.Children.Add(MakeText(SessionModeDescriptions.Describe(SessionMode.Background)));
+        modes.Children.Add(MakeText(SessionModeDescriptions.Describe(SessionMode.Drive)));
+        modes.Children.Add(MakeText(SessionModeDescriptions.SwitchHint(SessionMode.DryRun)));
 
-        _panels = [welcome, setup, last];
+        // Step 3 — capture-exclusion primer + first sample task.
+        var last = new StackPanel { Spacing = 8 };
+        last.Children.Add(MakeText("Capture exclusions: any process you list (e.g. a password manager) is never captured or sent to the planner. Terminals are always excluded. Manage the list in Settings \u2192 Capture Exclusions."));
+        last.Children.Add(MakeText("Ready for a first dry-run: on Finish we fill the console with a sample task — \"" + SampleTask + "\". Press Run and watch each step narrated, with nothing sent to your apps. Remember it only records — to actually run it, open Settings \u2192 Session Mode and switch to Background."));
+
+        _panels = [welcome, setup, modes, last];
 
         _back.Click += (_, _) => ShowStep(_index - 1);
         _next.Click += (_, _) =>
@@ -108,12 +121,13 @@ public sealed class OnboardingDialog
     private void ShowStep(int index)
     {
         _index = Math.Clamp(index, 0, _panels.Length - 1);
-        _stepTitle.Text = (_index switch
+        _stepTitle.Text = _index switch
         {
-            0 => "What CloudJump does",
-            1 => "Pick a planner",
-            _ => "Privacy & your first dry-run",
-        });
+            0 => OnboardingStepNames.GetTitle(OnboardingStep.Welcome),
+            1 => OnboardingStepNames.GetTitle(OnboardingStep.Provider),
+            2 => OnboardingStepNames.GetTitle(OnboardingStep.Modes),
+            _ => OnboardingStepNames.GetTitle(OnboardingStep.DryRunPrimer),
+        };
         for (var i = 0; i < _panels.Length; i++)
             _panels[i].Visibility = i == _index ? Visibility.Visible : Visibility.Collapsed;
         _back.IsEnabled = _index > 0;

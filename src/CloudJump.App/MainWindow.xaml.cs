@@ -177,6 +177,9 @@ namespace CloudJump.App
             InitializeSettingsUi();
             InitializeTaskPanel();
 
+            // === FB-18 F2: surface the active mode in the main UI from startup ===
+            UpdateModeIndicator();
+
             // === P2-33: load the most recent six-clock timing log (off UI thread). ===
             RefreshRunTimeline();
 
@@ -446,7 +449,8 @@ namespace CloudJump.App
 
             _defaultMode = mode.Value;
             PersistMode(_defaultMode);
-            StatusLine.Text = $"Session mode: {_defaultMode}";
+            StatusLine.Text = $"Session mode: {_defaultMode}" + (SessionModeDescriptions.IsNoOp(_defaultMode) ? " (plan-only — nothing executes)" : " (executes)");
+            UpdateModeIndicator();
         }
 
         private void OnDriveOptInChanged(object sender, RoutedEventArgs e)
@@ -463,8 +467,9 @@ namespace CloudJump.App
                 _suppressModeEvents = true;
                 try { SelectModeItem("DryRun"); }
                 finally { _suppressModeEvents = false; }
-                StatusLine.Text = "Drive opt-in removed — back to DryRun.";
+                StatusLine.Text = "Drive opt-in removed — back to DryRun (plan-only — nothing executes).";
             }
+            UpdateModeIndicator();
         }
 
         private void PersistMode(SessionMode mode)
@@ -479,6 +484,46 @@ namespace CloudJump.App
             {
                 BootLog.Info($"[settings] failed to persist mode: {Scrub(ex.Message)}");
             }
+        }
+
+        // === FB-18 F2: persistent mode indicator ===
+
+        /// <summary>
+        /// Returns the effective session mode for display: the live composition mode
+        /// if a session is active, otherwise the stored default mode. Also factors
+        /// in the Drive opt-in gate.
+        /// </summary>
+        private SessionMode CurrentLiveMode()
+        {
+            var liveMode = _composition?.Safety.Mode ?? _defaultMode;
+            // In Drive mode the safety config gate determines whether it's truly executing.
+            return liveMode == SessionMode.Drive && !_safetyConfig.DriveOptIn
+                ? SessionMode.DryRun
+                : liveMode;
+        }
+
+        /// <summary>
+        /// Updates the always-visible mode indicator with honest, user-facing words.
+        /// Called on startup, mode change, and drive-opt-in change.
+        /// </summary>
+        private void UpdateModeIndicator()
+        {
+            var mode = CurrentLiveMode();
+            var executing = mode == SessionMode.Background
+                || (mode == SessionMode.Drive && _safetyConfig.DriveOptIn);
+
+            ModeIndicator.Text = $"Mode: {SessionModeDescriptions.Indicator(mode)}";
+            ToolTipService.SetToolTip(ModeIndicator, executing
+                ? "Active mode — plans execute and send input to apps."
+                : $"{SessionModeDescriptions.Describe(mode)}{Environment.NewLine}{SessionModeDescriptions.SwitchHint(mode)}");
+
+            ChangeModeButton.Visibility = executing ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
+        }
+
+        private void OnChangeModeButtonClicked(object sender, RoutedEventArgs e)
+        {
+            SettingsExpander.IsExpanded = true;
+            ModeCombo?.Focus(Microsoft.UI.Xaml.FocusState.Programmatic);
         }
 
         // === P2-10: capture exclusion editor ===
@@ -1064,12 +1109,13 @@ namespace CloudJump.App
             => _ = ShowOnboardingAsync(firstRun: false);
 
         /// <summary>
-        /// Three-step onboarding dialog (welcome/privacy → provider pick →
-        /// capture-exclusion primer + sample task). On Finish the picked
-        /// provider fields flow through the same persistence path as manual
-        /// edits, and the console is seeded with a first dry-run sample task
-        /// the user can Run immediately ("onboarding reaches dry-run without
-        /// hand-holding").
+        /// Four-step onboarding dialog (welcome/privacy → provider pick →
+        /// session modes → capture-exclusion primer + sample task). On Finish
+        /// the picked provider fields flow through the same persistence path as
+        /// manual edits, and the console is seeded with a first dry-run sample
+        /// task the user can Run immediately ("onboarding reaches dry-run
+        /// without hand-holding"). FB-18 F1: the modes step states plainly that
+        /// DryRun is the default and executes nothing.
         /// </summary>
         private async System.Threading.Tasks.Task ShowOnboardingAsync(bool firstRun)
         {
@@ -1532,20 +1578,35 @@ namespace CloudJump.App
             // Build status display, including the scrubbed error message when the
             // session failed (FB-3: a failed/timeout LLM response must never leave
             // "thinking" visible without an explanation and the Run button enabled
-            // for retry).
-            var (statusText, extraInfo) = result.Status switch
+            // for retry). FB-18 F3: the status line NAMES the active mode and gives
+            // the next action — a no-op turn in DryRun is never a bare "Completed",
+            // and a failure never appears without mode + endpoint context.
+            var mode = CurrentLiveMode();
+            var executing = mode == SessionMode.Background
+                || (mode == SessionMode.Drive && _safetyConfig.DriveOptIn);
+            // FB-3 invariant: result.Error may contain stored LLM/TTS API keys —
+            // scrub ONCE here and only ever pass scrubbed text to the status line,
+            // including the FB-18 F3 honest notes below.
+            var scrubbedError = result.Error is { } rawError ? Scrub(rawError) : null;
+            var (statusText, extraInfo, honestNote) = result.Status switch
             {
-                SessionStatus.Completed => ("Completed", (string?)null),
+                SessionStatus.Completed => (
+                    "Completed", (string?)null,
+                    executing ? null : SessionModeDescriptions.NoOpNote(mode)),
                 SessionStatus.Failed => (
                     "Failed",
-                    !string.IsNullOrWhiteSpace(result.Error) ? $" — {Scrub(result.Error)}" : null),
-                SessionStatus.MaxTurnsExceeded => ("MaxTurnsExceeded", (string?)null),
-                SessionStatus.Cancelled => ("Cancelled", (string?)null),
-                _ => (result.Status.ToString(), (string?)null)
+                    !string.IsNullOrWhiteSpace(scrubbedError) ? $" — {scrubbedError}" : null,
+                    SessionModeDescriptions.FailureNote(mode, scrubbedError, _endpoint)),
+                SessionStatus.MaxTurnsExceeded => (
+                    "MaxTurnsExceeded", (string?)null,
+                    SessionModeDescriptions.MaxTurnsNote(mode, scrubbedError)),
+                SessionStatus.Cancelled => ("Cancelled", (string?)null, (string?)null),
+                _ => (result.Status.ToString(), (string?)null, (string?)null)
             };
 
             PhaseLabel.Text = statusText;
-            StatusLine.Text = $"Status: {statusText}{extraInfo} | Turns: {result.TotalTurns} | Replay: {result.ReplayLogPath}";
+            StatusLine.Text = $"Status: {statusText}{extraInfo} | Mode: {mode} | Turns: {result.TotalTurns} | Replay: {result.ReplayLogPath}"
+                + (string.IsNullOrWhiteSpace(honestNote) ? string.Empty : $" — {honestNote}");
             _replayPath = result.ReplayLogPath;
             CopyButton.IsEnabled = true;
 

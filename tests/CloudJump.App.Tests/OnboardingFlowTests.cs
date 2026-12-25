@@ -50,6 +50,7 @@ public class OnboardingFlowTests
     {
         Assert.Equal("What CloudJump does", OnboardingStepNames.GetTitle(OnboardingStep.Welcome));
         Assert.Equal("Pick a planner", OnboardingStepNames.GetTitle(OnboardingStep.Provider));
+        Assert.Equal("Session modes — what each does", OnboardingStepNames.GetTitle(OnboardingStep.Modes));
         Assert.Equal("Privacy & your first dry-run", OnboardingStepNames.GetTitle(OnboardingStep.DryRunPrimer));
         Assert.Equal("?", OnboardingStepNames.GetTitle((OnboardingStep)99));
     }
