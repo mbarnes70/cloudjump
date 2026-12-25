@@ -53,3 +53,39 @@ public sealed class VoiceSettings
         WakeWord = WakeWord,
     };
 }
+
+/// <summary>
+/// FB-16c: UI display mapping for stored STT language codes. The stored
+/// value remains an ISO-639-1 code ("en") or empty ("auto-detect") — this
+/// class ONLY maps code -> spelled-out display name; no schema change.
+/// </summary>
+public static class SttLanguageDisplay
+{
+    /// <summary>ISO-639-1 code -> spelled-out display name.</summary>
+    public static readonly IReadOnlyDictionary<string, string> Names =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["en"] = "English",
+            ["de"] = "German",
+            ["fr"] = "French",
+            ["es"] = "Spanish",
+            ["it"] = "Italian",
+            ["pt"] = "Portuguese",
+            ["nl"] = "Dutch",
+            ["ru"] = "Russian",
+            ["ja"] = "Japanese",
+            ["zh"] = "Chinese",
+            ["ko"] = "Korean",
+        };
+
+    /// <summary>
+    /// Display name for a stored code. Empty/whitespace = "Auto-detect";
+    /// an unknown code falls back to the raw code so nothing is lost.
+    /// </summary>
+    public static string DisplayNameFor(string? code)
+    {
+        var c = (code ?? "").Trim();
+        if (c.Length == 0) return "Auto-detect";
+        return Names.TryGetValue(c, out var name) ? name : c;
+    }
+}

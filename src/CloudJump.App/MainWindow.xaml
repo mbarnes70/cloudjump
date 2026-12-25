@@ -4,13 +4,22 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:CloudJump.App"
     xmlns:confirm="clr-namespace:CloudJump.App.Confirmations;assembly=CloudJump.App">
+    <!-- FB-12: RootGrid now hosts a ScrollViewer so ALL content stays
+         reachable on smaller / hi-DPI displays (no more clipped off-screen
+         stacks). The original 6-row layout grid is unchanged inside; the
+         FB-18 ModeIndicator row (inside the task-input grid) scrolls with
+         the content and is never cropped. -->
     <Grid x:Name="RootGrid" Background="#FF1E1E1E" Padding="8">
+        <ScrollViewer x:Name="MainScroll"
+                      VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
+                      HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto">
+        <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
@@ -91,6 +100,7 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
@@ -103,6 +113,7 @@
                      AcceptsReturn="True" TextWrapping="Wrap"
                      VerticalAlignment="Top" Height="80"
                      KeyDown="OnTaskKeyDown"
+                     PlaceholderText="Type a task and press Run — voice push-to-talk lives in Settings → Voice (hold Ctrl+Space)."
                      ToolTipService.ToolTip="Type the task. Enter runs it; Shift+Enter adds a newline." />
             <Button x:Name="RunButton" Grid.Column="1" Content="Run" MinWidth="72" Margin="8,0,8,0"
                     Click="OnRunClicked" VerticalAlignment="Top"
@@ -116,12 +127,18 @@
             <CheckBox x:Name="AutoProceedCheck" Grid.Column="4" Content="Auto-proceed on timeout"
                       IsChecked="True" VerticalAlignment="Top" Margin="8,0,0,0"
                       ToolTipService.ToolTip="When checked, the confirmation popup auto-Allows on expiry; unchecked auto-Denies (SafetyConfig.CountdownAutoProceeds)." />
+            <!-- FB-19: one-line how-to-give-tasks pointer (visible hint near the
+                 task input; complements the TaskInput placeholder). -->
+            <TextBlock Grid.Row="1" Grid.ColumnSpan="5" Margin="0,4,0,0"
+                       Foreground="#FF888888" FontSize="12" TextWrapping="Wrap"
+                       Text="How to give tasks: type above and press Run. Voice: hold Ctrl+Space and speak (set up under Settings → Voice). No wake word — push-to-talk only."
+                       ToolTipService.ToolTip="How to give CloudJump tasks (typed or voice)." />
             <!-- Guide-mode narration strip (P2-11 §6.10): explains each step in Guide mode. -->
-            <TextBlock x:Name="GuideNarration" Grid.Row="1" Grid.ColumnSpan="5" Margin="0,6,0,0"
+            <TextBlock x:Name="GuideNarration" Grid.Row="2" Grid.ColumnSpan="5" Margin="0,6,0,0"
                        Foreground="#FF9CDCFE" FontSize="12" TextWrapping="Wrap" Text=""
                        ToolTipService.ToolTip="Guide mode narration: what the current step does and why." />
             <!-- FB-18 F2: persistent active-mode indicator + discoverable selector (always visible). -->
-            <StackPanel Grid.Row="2" Grid.ColumnSpan="5" Orientation="Horizontal" Spacing="8" Margin="0,6,0,0" VerticalAlignment="Center">
+            <StackPanel Grid.Row="3" Grid.ColumnSpan="5" Orientation="Horizontal" Spacing="8" Margin="0,6,0,0" VerticalAlignment="Center">
                 <TextBlock x:Name="ModeIndicator" VerticalAlignment="Center" FontSize="12" FontWeight="SemiBold"
                            Foreground="#FF6FD3FF" Text=""
                            ToolTipService.ToolTip="Active session mode — always shown so you never wonder whether a typed command will execute." />
@@ -211,30 +228,44 @@
                         </ListView>
                     </StackPanel>
 
-                    <!-- Voice / STT (CloudJump.Voice — push-to-talk voice input) -->
+                    <!-- Voice / STT (CloudJump.Voice — push-to-talk voice input).
+                         FB-16c: language shown as spelled-out names (stored value
+                         stays an ISO-639-1 code); server executable moved behind
+                         an Advanced disclosure. -->
                     <StackPanel Spacing="8" BorderBrush="#FF444444" BorderThickness="0,1,0,0" Padding="0,8,0,0">
                         <TextBlock Text="Voice (local whisper.cpp, push-to-talk Ctrl+Space):" Foreground="#FF888888" FontSize="12" />
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <TextBlock Text="STT Language:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="100" />
-                            <TextBox x:Name="SttLanguageBox" Width="120" MaxLength="10"
-                                     LostFocus="OnVoiceSettingsLostFocus"
-                                     ToolTipService.ToolTip="STT language code (e.g. en, de). Empty = auto-detect. Saved to settings." />
+                            <ComboBox x:Name="SttLanguageCombo" Width="180"
+                                      SelectionChanged="OnSttLanguageSelectionChanged"
+                                      ToolTipService.ToolTip="Language the transcription recognizes. 'Auto-detect' lets whisper.cpp decide (stored as empty).">
+                                <ComboBoxItem Content="Auto-detect" Tag="" />
+                                <ComboBoxItem Content="English" Tag="en" />
+                                <ComboBoxItem Content="German" Tag="de" />
+                                <ComboBoxItem Content="French" Tag="fr" />
+                                <ComboBoxItem Content="Spanish" Tag="es" />
+                                <ComboBoxItem Content="Italian" Tag="it" />
+                                <ComboBoxItem Content="Portuguese" Tag="pt" />
+                                <ComboBoxItem Content="Dutch" Tag="nl" />
+                                <ComboBoxItem Content="Russian" Tag="ru" />
+                                <ComboBoxItem Content="Japanese" Tag="ja" />
+                                <ComboBoxItem Content="Chinese" Tag="zh" />
+                                <ComboBoxItem Content="Korean" Tag="ko" />
+                            </ComboBox>
                             <TextBlock Text="Whisper Model:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Margin="12,0,4,0" />
-                            <ComboBox x:Name="WhisperModelCombo" Width="120" SelectionChanged="OnVoiceSettingsLostFocus"
+                            <ComboBox x:Name="WhisperModelCombo" Width="120" SelectionChanged="OnVoiceSettingsSelectionChanged"
                                       ToolTipService.ToolTip="Whisper model size. Saved to settings.">
                                 <ComboBoxItem Content="Small (~250 MB)" Tag="Small" />
                                 <ComboBoxItem Content="Turbo (~1.1 GB)" Tag="Turbo" />
                             </ComboBox>
-                            <TextBlock Text="STT Endpoint:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Margin="12,0,4,0" />
-                            <TextBox x:Name="SttEndpointBox" Width="220" MaxLength="300"
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="STT Endpoint:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="100" />
+                            <TextBox x:Name="SttEndpointBox" Width="300" MaxLength="300"
                                      LostFocus="OnVoiceSettingsLostFocus"
                                      ToolTipService.ToolTip="Local whisper.cpp server endpoint (loopback only). Saved to settings." />
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                            <TextBlock Text="Server Executable:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="100" />
-                            <TextBox x:Name="WhisperServerExeBox" Width="360" MaxLength="400"
-                                     LostFocus="OnVoiceSettingsLostFocus"
-                                     ToolTipService.ToolTip="Full path to whisper-server.exe. Empty = voice disabled. The app never launches it automatically." />
                             <Button x:Name="EnableVoiceButton" Content="Enable Voice" Click="OnEnableVoiceClicked"
                                     ToolTipService.ToolTip="Compose the voice pipeline (PTT to mic to local STT to decider). Transcribed speech fills the task box." />
                             <Button x:Name="DownloadServerButton" Content="Download Voice Server" Click="OnDownloadServerClicked"
@@ -242,8 +273,27 @@
                             <Button x:Name="DownloadModelButton" Content="Download Voice Model" Click="OnDownloadModelClicked"
                                     ToolTipService.ToolTip="Download the Whisper model (ggml-small.bin) from official releases. SHA-256 verified. Required for voice." />
                             <TextBlock x:Name="VoiceStatusLabel" Text="voice: off" Foreground="#FF888888"
-                                       VerticalAlignment="Center" FontSize="12" />
+                                       VerticalAlignment="Center" FontSize="12" TextWrapping="Wrap" />
                         </StackPanel>
+                        <!-- FB-16c: default view shows the resolved server path
+                             READ-ONLY once set; editing is an advanced escape
+                             hatch behind this collapsed Expander. -->
+                        <TextBlock x:Name="WhisperServerPathLabel" Visibility="Collapsed"
+                                   Foreground="#FF888888" FontSize="12" TextTrimming="CharacterEllipsis"
+                                   ToolTipService.ToolTip="Resolved whisper.cpp server executable (read-only; edit under Advanced)." />
+                        <Expander Header="Advanced: server executable" IsExpanded="False" Foreground="#FF888888">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Full path to whisper-server.exe. Leave empty to use the standard install location; the app never launches it automatically."
+                                           Foreground="#FF888888" FontSize="12" TextWrapping="Wrap" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBox x:Name="WhisperServerExeBox" Width="360" MaxLength="400"
+                                             LostFocus="OnVoiceSettingsLostFocus"
+                                             ToolTipService.ToolTip="Advanced: full path to whisper-server.exe. Empty = canonical install location. The app never launches it automatically." />
+                                    <TextBlock Text="Leave empty unless you installed whisper.cpp elsewhere."
+                                               Foreground="#FF888888" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Expander>
                     </StackPanel>
 
                     <!-- Safety Toggles (read from shared SafetyConfig) -->
@@ -434,5 +484,7 @@
                     VerticalAlignment="Center"
                     ToolTipService.ToolTip="Copies the replay log path to the clipboard." />
         </Grid>
+        </Grid>
+        </ScrollViewer>
     </Grid>
 </Window>

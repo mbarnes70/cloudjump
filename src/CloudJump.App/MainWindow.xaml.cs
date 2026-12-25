@@ -368,11 +368,15 @@ namespace CloudJump.App
 
                 // Voice/STT placeholders (CloudJump.Voice is built in parallel; nothing referenced).
                 var settings = _configStore.Load().Settings;
-                SttLanguageBox.Text = settings.Voice.SttLanguage;
+                // FB-16c: language is now a dropdown of spelled-out names; the
+                // combo tags hold the ISO-639-1 codes ("" = Auto-detect) that
+                // are persisted, so stored values round-trip unchanged.
+                SelectComboByTag(SttLanguageCombo, settings.Voice.SttLanguage);
                 SttEndpointBox.Text = settings.Voice.SttEndpoint;
                 // P2-40: prefill an empty server path with the canonical
                 // install location when it exists (stays empty otherwise).
                 WhisperServerExeBox.Text = WhisperServerPathResolver.Resolve(settings.Voice.ServerExecutablePath);
+                UpdateServerPathLabel();
                 SelectComboByTag(WhisperModelCombo, settings.Voice.Model.ToString());
 
                 // Capture exclusion list: sidecar -> policy + UI.
@@ -572,17 +576,84 @@ namespace CloudJump.App
             try
             {
                 var settings = _configStore.Load().Settings;
-                settings.Voice.SttLanguage = SttLanguageBox.Text.Trim();
+                // FB-16c: language read from the dropdown tag (ISO code, "" =
+                // auto-detect); STT endpoint is free text; server path stays
+                // display-prefilled (P2-40) — persist only the user's value.
+                settings.Voice.SttLanguage = CurrentSttLanguageCode();
                 settings.Voice.SttEndpoint = SttEndpointBox.Text.Trim();
-                settings.Voice.ServerExecutablePath = WhisperServerExeBox?.Text.Trim() ?? "";
+                var rawServerPath = WhisperServerExeBox?.Text.Trim() ?? "";
+                settings.Voice.ServerExecutablePath = rawServerPath;
                 if ((WhisperModelCombo.SelectedItem as ComboBoxItem)?.Tag as string is { } tag)
                     settings.Voice.Model = tag.Equals("Turbo", StringComparison.OrdinalIgnoreCase)
                         ? WhisperModel.Turbo : WhisperModel.Small;
-                _configStore.Save(settings);
+                PersistVoiceSettings(settings);
+                UpdateServerPathLabel();
             }
             catch (Exception ex)
             {
                 BootLog.Info($"[settings] failed to persist voice settings: {Scrub(ex.Message)}");
+            }
+        }
+
+        // FB-16c: combo handlers (SelectionChanged needs SelectionChangedEventArgs,
+        // which the RoutedEventArgs-based LostFocus handler cannot bind).
+        private void OnSttLanguageSelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppressSettingsEvents) return;
+            try
+            {
+                var settings = _configStore.Load().Settings;
+                settings.Voice.SttLanguage = CurrentSttLanguageCode();
+                PersistVoiceSettings(settings);
+            }
+            catch (Exception ex)
+            {
+                BootLog.Info($"[settings] failed to persist voice settings: {Scrub(ex.Message)}");
+            }
+        }
+
+        private void OnVoiceSettingsSelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppressSettingsEvents) return;
+            try
+            {
+                var settings = _configStore.Load().Settings;
+                if ((WhisperModelCombo.SelectedItem as ComboBoxItem)?.Tag as string is { } tag)
+                    settings.Voice.Model = tag.Equals("Turbo", StringComparison.OrdinalIgnoreCase)
+                        ? WhisperModel.Turbo : WhisperModel.Small;
+                PersistVoiceSettings(settings);
+            }
+            catch (Exception ex)
+            {
+                BootLog.Info($"[settings] failed to persist voice settings: {Scrub(ex.Message)}");
+            }
+        }
+
+        /// <summary>FB-16c: current STT language code from the dropdown ("" = auto-detect).</summary>
+        private string CurrentSttLanguageCode()
+            => ((SttLanguageCombo.SelectedItem as ComboBoxItem)?.Tag as string) ?? string.Empty;
+
+        /// <summary>FB-16c: shared voice-settings persistence (single code path).</summary>
+        private void PersistVoiceSettings(AppSettings settings)
+        {
+            _configStore.Save(settings);
+        }
+
+        /// <summary>FB-16c: refresh the read-only server path label in the
+        /// default voice view (collapsed when the resolved path is empty).</summary>
+        private void UpdateServerPathLabel()
+        {
+            var path = WhisperServerPathResolver.Resolve(
+                _configStore.Load().Settings.Voice.ServerExecutablePath);
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                WhisperServerPathLabel.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                WhisperServerPathLabel.Text = "Voice server: " + path;
+                ToolTipService.SetToolTip(WhisperServerPathLabel, path);
+                WhisperServerPathLabel.Visibility = Visibility.Visible;
             }
         }
 
@@ -606,12 +677,14 @@ namespace CloudJump.App
                 // install location when whisper is present there, so a fresh
                 // machine enables voice with zero hand-typed paths.
                 var settings = _configStore.Load().Settings;
-                settings.Voice.SttLanguage = SttLanguageBox.Text.Trim();
+                // FB-16c: language from the dropdown tag (ISO code, "" = auto).
+                settings.Voice.SttLanguage = CurrentSttLanguageCode();
                 settings.Voice.SttEndpoint = SttEndpointBox.Text.Trim();
                 var serverPath = WhisperServerPathResolver.Resolve(WhisperServerExeBox.Text.Trim());
                 settings.Voice.ServerExecutablePath = serverPath;
                 WhisperServerExeBox.Text = serverPath;
                 _configStore.Save(settings);
+                UpdateServerPathLabel();
 
                 var composition = VoiceComposition.TryCreate(settings);
                 if (composition.Session is null)
@@ -622,7 +695,7 @@ namespace CloudJump.App
                     // hint about the canonical location; a configured-but-absent
                     // path already carries the exact path in composition.Error.
                     if (serverPath.Length == 0)
-                        SetStatus($"voice: unavailable — no whisper server found (expected {WhisperServerPathResolver.CanonicalServerPath()}); install whisper.cpp or set the server path in settings.");
+                        SetStatus($"voice: unavailable — no whisper server found (expected {WhisperServerPathResolver.CanonicalServerPath()}). Download it with 'Download Voice Server' below, or install whisper.cpp manually, then click 'Enable Voice' again.");
                     else
                         SetStatus(composition.Error ?? "Voice unavailable.");
                     BootLog.Info($"[voice] enable failed: {Scrub(composition.Error ?? "unknown")}");
@@ -640,7 +713,7 @@ namespace CloudJump.App
                     {
                         VoiceStatusLabel.Text = "voice: unavailable";
                         VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.OrangeRed);
-                        SetStatus(composition.Error ?? "Whisper server failed to start.");
+                        SetStatus($"Whisper server failed to start: {Scrub(composition.Error ?? "unknown start error")}. Make sure the download is complete and nothing is blocking 127.0.0.1:8080, then click 'Enable Voice' again.");
                     });
                     BootLog.Info($"[voice] server start failed: {Scrub(composition.Error ?? "unknown")}");
                     await composition.DisposeAsync();
@@ -665,7 +738,7 @@ namespace CloudJump.App
                 _uiQueue.TryEnqueue(() =>
                 {
                     VoiceStatusLabel.Text = "voice: error";
-                    SetStatus($"Voice could not start: {Scrub(ex.Message)}");
+                    SetStatus($"Voice could not start: {Scrub(ex.Message)}. Check Settings → Voice, then click 'Enable Voice' again.");
                 });
                 BootLog.Info($"[voice] enable crashed: {Scrub(ex.Message)}");
             }
@@ -700,6 +773,7 @@ namespace CloudJump.App
                     VoiceStatusLabel.Text = "server: installed";
                     VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
                     SetStatus("Voice server already present and verified.");
+                    UpdateServerPathLabel();
                     return;
                 }
 
@@ -726,6 +800,7 @@ namespace CloudJump.App
                 _uiQueue.TryEnqueue(() =>
                 {
                     WhisperServerExeBox.Text = path;
+                    UpdateServerPathLabel();
                     VoiceStatusLabel.Text = "server: installed";
                     VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
                     SetStatus($"Voice server downloaded to {path}. Now click 'Enable Voice' to start.");
@@ -746,7 +821,7 @@ namespace CloudJump.App
                 {
                     VoiceStatusLabel.Text = "download failed";
                     VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.OrangeRed);
-                    SetStatus($"Voice server download failed: {Scrub(ex.Message)}");
+                    SetStatus($"Voice server download failed ({Scrub(ex.Message)}). Check your internet connection, then click 'Download Voice Server' again.");
                 });
             }
             finally
@@ -763,18 +838,18 @@ namespace CloudJump.App
             DownloadModelButton.IsEnabled = false;
             VoiceStatusLabel.Text = "downloading model…";
 
+            // Determine the selected model from the combo box (FB-16c: hoisted
+            // before the try so the catch block can name the model in its
+            // status message).
+            string modelKey = "small"; // default
+            if (WhisperModelCombo.SelectedItem is ComboBoxItem selItem && selItem.Tag is string selTag)
+            {
+                modelKey = selTag.ToLowerInvariant(); // "small" or "turbo"
+            }
+            var modelInfo = WhisperModelCatalog.Get(modelKey);
+
             try
             {
-                // Determine the selected model from the combo box
-                string modelKey = "small"; // default
-                if (WhisperModelCombo.SelectedItem is ComboBoxItem item && item.Tag is string tag)
-                {
-                    modelKey = tag.ToLowerInvariant(); // "small" or "turbo"
-                }
-
-                // Get the model info from the catalog
-                var modelInfo = WhisperModelCatalog.Get(modelKey);
-
                 // Determine the destination directory (match VoiceComposition.ExpectedModelPath)
                 string destDir = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -836,7 +911,7 @@ namespace CloudJump.App
                 {
                     VoiceStatusLabel.Text = "download failed";
                     VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.OrangeRed);
-                    SetStatus($"Whisper model download failed: {Scrub(ex.Message)}");
+                    SetStatus($"Whisper model ({modelInfo.DisplayName}) download failed ({Scrub(ex.Message)}). Check your internet connection, then click 'Download Voice Model' again.");
                 });
             }
             finally

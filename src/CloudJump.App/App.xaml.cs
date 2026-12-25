@@ -19,6 +19,40 @@ public partial class App : Application
     private const int CompactWidthDip = 960;
     private const int CompactHeightDip = 560;
 
+    /// <summary>
+    /// FB-12: responsive window sizing math, factored out as a pure static
+    /// helper so it is unit-testable without a live window (tests/
+    /// CloudJump.App.Tests/WindowSizingTests.cs). The rule: prefer the FB-8
+    /// compact size (960x560 DIP), clamp to the monitor work area, but never
+    /// go BELOW the 800x560 minimum unless the work area itself is smaller —
+    /// in that case the work area wins so the window always fits on screen
+    /// (any remaining overflow is reachable via the MainWindow ScrollViewer).
+    /// All inputs/outputs in DIPs; the caller converts work-area physical
+    /// pixels to DIPs with the window's actual DPI (same conversion the
+    /// SetWindowPos path uses, so DPI handling stays consistent).
+    /// </summary>
+    public static class WindowSizing
+    {
+        public const int MinWidthDip = 800;
+        public const int MinHeightDip = 560;
+
+        /// <summary>Converts physical pixels to DIPs at the given DPI.</summary>
+        public static int PxToDip(int px, uint dpi)
+            => dpi == 0 ? px : (int)((long)px * 96 / dpi);
+
+        /// <summary>Returns (widthDip, heightDip) for the given work area.</summary>
+        public static (int Width, int Height) ComputeSizeDip(int workAreaWidthDip, int workAreaHeightDip)
+        {
+            int w = workAreaWidthDip >= MinWidthDip
+                ? Math.Min(CompactWidthDip, workAreaWidthDip)
+                : workAreaWidthDip;
+            int h = workAreaHeightDip >= MinHeightDip
+                ? Math.Min(CompactHeightDip, workAreaHeightDip)
+                : workAreaHeightDip;
+            return (Math.Max(w, 1), Math.Max(h, 1));
+        }
+    }
+
     public App()
     {
         InitializeComponent();
@@ -60,6 +94,32 @@ public partial class App : Application
 
         var appWindow = AppWindow.GetFromWindowId(windowId);
 
+        // FB-12: DPI + work-area probe. Both size application paths below use
+        // the window's actual DPI to convert DIP <-> physical pixels (same
+        // conversion as the legacy SetWindowPos enforcement), and clamp the
+        // FB-8 compact size to the monitor work area so the window always
+        // fits on smaller / hi-DPI displays. See WindowSizing doc + tests.
+        uint dpi = GetDpiForWindow(windowHandle);
+        if (dpi == 0) dpi = 96; // pre-Win10-1607 or query failure: assume 100%
+        int workWidthDip = CompactWidthDip;   // fallback when no work area is
+        int workHeightDip = CompactHeightDip; // resolvable (behaves as before)
+        try
+        {
+            var displayArea = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(
+                windowId, Microsoft.UI.Windowing.DisplayAreaFallback.Nearest);
+            if (displayArea?.WorkArea != null && displayArea.WorkArea.Width > 0 && displayArea.WorkArea.Height > 0)
+            {
+                workWidthDip = Math.Max(1, WindowSizing.PxToDip(displayArea.WorkArea.Width, dpi));
+                workHeightDip = Math.Max(1, WindowSizing.PxToDip(displayArea.WorkArea.Height, dpi));
+            }
+        }
+        catch (Exception ex)
+        {
+            BootLog.Info("OnLaunched: work-area probe FAILED (using compact fallback): " + ex);
+        }
+        (int fitW, int fitH) = WindowSizing.ComputeSizeDip(workWidthDip, workHeightDip);
+        BootLog.Info($"OnLaunched: sizing workArea={workWidthDip}x{workHeightDip}dip @ {dpi}dpi -> window {fitW}x{fitH}dip");
+
         // --- FB-8: tray lifecycle state machine -------------------------
         // Every close/minimize/activate/exit transition flows through
         // TrayLifecycle (headless-testable decision logic); the methods
@@ -84,8 +144,8 @@ public partial class App : Application
             try
             {
                 appWindow.Title = "CloudJump";
-                // FB-8: compact default size (was 1200x600).
-                appWindow.Resize(new Windows.Graphics.SizeInt32(CompactWidthDip, CompactHeightDip));
+                // FB-12: work-area-fitted default size in DIPs (was the fixed FB-8 960x560).
+                appWindow.Resize(new Windows.Graphics.SizeInt32(fitW, fitH));
                 BootLog.Info("OnLaunched: title+resize applied");
             }
             catch (Exception ex)
@@ -96,13 +156,12 @@ public partial class App : Application
 
         // AppWindow.Resize is unreliable during OnLaunched in WinUI 3; enforce
         // the size once via Win32 as well (idempotent if Resize already worked).
-        // FB-8 §3.6: scale the DIP size by the window's actual DPI instead of
-        // hardcoding physical pixels for a 150%-scaling assumption (was a
-        // fixed 1800x600, which overshot on 100%-scaling displays).
-        uint dpi = GetDpiForWindow(windowHandle);
-        if (dpi == 0) dpi = 96; // pre-Win10-1607 or query failure: assume 100%
-        int physW = CompactWidthDip * (int)dpi / 96;
-        int physH = CompactHeightDip * (int)dpi / 96;
+        // FB-8 §3.6 / FB-12: scale the fitted DIP size by the window's actual
+        // DPI instead of hardcoding physical pixels for a 150%-scaling
+        // assumption. The DIP size (fitW/fitH) was already clamped to the
+        // work area above using the SAME dpi value, so both paths agree.
+        int physW = fitW * (int)dpi / 96;
+        int physH = fitH * (int)dpi / 96;
         SetWindowPos(windowHandle, IntPtr.Zero, 0, 0, physW, physH,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         BootLog.Info("OnLaunched: SetWindowPos(" + physW + "x" + physH + " @ " + dpi + "dpi) done");
