@@ -44,14 +44,16 @@
                         </StackPanel>
 
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                            <TextBlock Text="Model:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
-                            <ComboBox x:Name="LlmModelCombo" Width="200"
-                                      IsEditable="True" LostFocus="OnSettingsLostFocus"
-                                      ToolTipService.ToolTip="Planner model name. Populated from {endpoint}/v1/models. Saved to settings on change." />
-                            <Button x:Name="RefreshModelsButton" Content="Refresh" MinWidth="72" VerticalAlignment="Center"
-                                    Click="OnRefreshModelsClicked"
-                                    ToolTipService.ToolTip="Query {endpoint}/v1/models to populate the dropdown." />
-                        </StackPanel>
+                                                    <TextBlock Text="Model:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
+                                                    <ComboBox x:Name="LlmModelCombo" Width="200"
+                                                              IsEditable="True" LostFocus="OnSettingsLostFocus"
+                                                              ToolTipService.ToolTip="Planner model name. Populated from {endpoint}/v1/models. Saved to settings on change." />
+                                                    <Button x:Name="RefreshModelsButton" Content="Refresh" MinWidth="72" VerticalAlignment="Center"
+                                                            Click="OnRefreshModelsClicked"
+                                                            ToolTipService.ToolTip="Query {endpoint}/v1/models to populate the dropdown." />
+                                                    <TextBlock x:Name="LlmModelFetchStatus" Text="⬤" Foreground="#FF888888" VerticalAlignment="Center" FontSize="16"
+                                                               ToolTipService.ToolTip="Model fetch status. Hover for details." />
+                                                </StackPanel>
 
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <TextBlock Text="API Key:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />

@@ -1320,32 +1320,62 @@ namespace CloudJump.App
         {
             RefreshModelsButton.IsEnabled = false;
             RefreshModelsButton.Content = "…";
+            // FB-11 UI wiring: model list uses the TYPED FetchModelsAsync so every
+            // failure state (NotConfigured/Timeout/HttpError/NetworkError/
+            // UnexpectedError) is surfaced on the status dot + log instead of
+            // collapsing into a silently empty combo.
             try
             {
                 var client = new ModelsApiClient(_endpoint, ResolveLlmApiKey(), timeoutSeconds: 15);
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                var models = await client.GetModelsAsync(cts.Token);
+                var fetch = await client.FetchModelsAsync(cts.Token);
 
+                var models = fetch.Models.ToList();
                 var current = _model;
+                var fetchLabel = ModelFetchStatusUi.Describe(
+                    fetch.Status, Scrub(fetch.ErrorMessage ?? string.Empty));
+                if (fetch.IsSuccess)
+                    BootLog.Info($"[models] refreshed: {models.Count} model(s) from {_endpoint}");
+                else
+                    BootLog.Info($"[models] refresh failed ({fetch.Status}): {fetchLabel}");
+
                 _uiQueue.TryEnqueue(() =>
                 {
+                    UpdateModelFetchDot(fetch.Status, fetchLabel);
                     LlmModelCombo.Items.Clear();
-                    foreach (var m in models)
-                        LlmModelCombo.Items.Add(m);
-
-                    if (models.Contains(current))
-                        LlmModelCombo.SelectedItem = current;
-                    else if (models.Count > 0)
+                    if (fetch.IsSuccess)
                     {
-                        LlmModelCombo.SelectedItem = models[0];
-                        _model = models[0];
+                        LlmModelCombo.PlaceholderText = "";
+                        foreach (var m in models)
+                            LlmModelCombo.Items.Add(m);
+
+                        if (models.Contains(current))
+                            LlmModelCombo.SelectedItem = current;
+                        else if (models.Count > 0)
+                        {
+                            LlmModelCombo.SelectedItem = models[0];
+                            _model = models[0];
+                        }
+                    }
+                    else
+                    {
+                        // Never-silent: the combo stays empty, but the reason is on
+                        // the status dot tooltip and in the log above.
+                        LlmModelCombo.PlaceholderText = "Model list unavailable — hover the status dot";
                     }
                 });
-                BootLog.Info($"[models] refreshed: {models.Count} model(s) from {_endpoint}");
             }
             catch (Exception ex)
             {
+                // Caller-cancelled or unexpected exception from the fetch itself:
+                // still never silent (FB-11 contract).
                 BootLog.Info($"[models] refresh failed: {Scrub(ex.Message)}");
+                var message = Scrub(ex.Message);
+                _uiQueue.TryEnqueue(() =>
+                {
+                    UpdateModelFetchDot(ModelsFetchStatus.UnexpectedError, message);
+                    LlmModelCombo.PlaceholderText = "Model list unavailable — hover the status dot";
+                });
             }
             finally
             {
@@ -1436,6 +1466,18 @@ namespace CloudJump.App
 
         private void UpdateLlmConnectionStatus(ConnectionStatus status, string? error)
             => UpdateConnectionStatusDot(LlmConnectionStatus, status, error);
+
+        // FB-11 UI wiring: dedicated status dot for the model-fetch path
+        // (LlmModelFetchStatus in MainWindow.xaml) — green on Success, red with
+        // the reason in the tooltip on every failure state.
+        private void UpdateModelFetchDot(ModelsFetchStatus status, string label)
+        {
+            var color = ModelFetchStatusUi.IsSuccess(status)
+                ? Microsoft.UI.Colors.Green
+                : Microsoft.UI.Colors.Red;
+            LlmModelFetchStatus.Foreground = new SolidColorBrush(color);
+            ToolTipService.SetToolTip(LlmModelFetchStatus, label);
+        }
 
         private void UpdateTtsConnectionStatus(ConnectionStatus status, string? error)
             => UpdateConnectionStatusDot(TtsConnectionStatus, status, error);
