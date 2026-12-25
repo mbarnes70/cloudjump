@@ -51,30 +51,136 @@ public sealed class ConnectionTestResult
 }
 
 /// <summary>
+/// Typed outcome of a models fetch (FB-11: no silent/unknown failure states).
+/// Every ModelsApiClient network call resolves to exactly one of these — the
+/// caller never has to guess whether an empty result means "no models" or
+/// "something went wrong".
+/// </summary>
+public enum ModelsFetchStatus
+{
+    /// <summary>Endpoint answered 2xx and the model list was parsed.</summary>
+    Success,
+
+    /// <summary>No endpoint URL was configured; no network attempt was made.</summary>
+    NotConfigured,
+
+    /// <summary>The request exceeded the hard timeout (10 s ceiling).</summary>
+    Timeout,
+
+    /// <summary>The endpoint answered with a non-success HTTP status (e.g. 401).</summary>
+    HttpError,
+
+    /// <summary>DNS/connect/send failure (host unreachable, socket error, etc.).</summary>
+    NetworkError,
+
+    /// <summary>Anything else (malformed JSON, unexpected response shape, etc.).</summary>
+    UnexpectedError,
+}
+
+/// <summary>
+/// Result of <see cref="ModelsApiClient.FetchModelsAsync"/>: a typed status
+/// plus the model list (populated only on <see cref="ModelsFetchStatus.Success"/>)
+/// and a human-readable error message for every non-success status.
+/// </summary>
+public sealed class ModelsFetchResult
+{
+    private ModelsFetchResult(ModelsFetchStatus status, IReadOnlyList<string> models, string? errorMessage)
+    {
+        Status = status;
+        Models = models;
+        ErrorMessage = errorMessage;
+    }
+
+    /// <summary>Typed outcome; drives UI error states (FB-11).</summary>
+    public ModelsFetchStatus Status { get; }
+
+    /// <summary>Model IDs; empty unless <see cref="Status"/> is Success.</summary>
+    public IReadOnlyList<string> Models { get; }
+
+    /// <summary>Human-readable reason for every non-success status; null on success.</summary>
+    public string? ErrorMessage { get; }
+
+    /// <summary>True only when the fetch fully succeeded.</summary>
+    public bool IsSuccess => Status == ModelsFetchStatus.Success;
+
+    public static ModelsFetchResult Success(IReadOnlyList<string> models) =>
+        new(ModelsFetchStatus.Success, models, null);
+
+    public static ModelsFetchResult NotConfigured(string message) =>
+        new(ModelsFetchStatus.NotConfigured, Array.Empty<string>(), message);
+
+    public static ModelsFetchResult Timeout(string message) =>
+        new(ModelsFetchStatus.Timeout, Array.Empty<string>(), message);
+
+    public static ModelsFetchResult HttpError(string message) =>
+        new(ModelsFetchStatus.HttpError, Array.Empty<string>(), message);
+
+    public static ModelsFetchResult NetworkError(string message) =>
+        new(ModelsFetchStatus.NetworkError, Array.Empty<string>(), message);
+
+    public static ModelsFetchResult UnexpectedError(string message) =>
+        new(ModelsFetchStatus.UnexpectedError, Array.Empty<string>(), message);
+}
+
+/// <summary>
 /// Client for querying the /v1/models endpoint and testing connections.
 /// </summary>
+/// <remarks>
+/// FB-11 (never-silent contract): every network call in this client is bounded
+/// by a hard timeout of <see cref="DefaultHardTimeoutSeconds"/> seconds
+/// (enforced via a linked CancellationTokenSource AND HttpClient.Timeout), and
+/// every failure path resolves to a typed result — there is no path that leaves
+/// the caller waiting indefinitely or fails silently. The only exception is an
+/// explicitly caller-cancelled token on <see cref="FetchModelsAsync"/>, which
+/// propagates OperationCanceledException per standard .NET semantics.
+/// </remarks>
 public sealed class ModelsApiClient : IDisposable
 {
+    /// <summary>
+    /// Hard ceiling on every network call (FB-11). Instances constructed through
+    /// the public constructor can never exceed this, regardless of the
+    /// <c>timeoutSeconds</c> argument (values above the ceiling are clamped).
+    /// </summary>
+    public const int DefaultHardTimeoutSeconds = 10;
+
+    private const string NotConfiguredMessage =
+        "Endpoint not configured — enter a service URL (e.g. http://host:port/v1) in Settings first.";
+
     private readonly HttpClient _httpClient;
     private readonly string _baseUrl;
     private readonly string? _apiKey;
+    private readonly TimeSpan _hardTimeout;
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
 
     /// <summary>
     /// Creates a new ModelsApiClient.
     /// </summary>
-    /// <param name="baseUrl">The base URL of the OpenAI-compatible endpoint (e.g., "http://192.168.5.70:8096/v1").</param>
-    /// <param name="apiKey">Optional API key for authentication.</param>
-    /// <param name="timeoutSeconds">Request timeout in seconds.</param>
+    /// <param name="baseUrl">The base URL of the OpenAI-compatible endpoint (e.g., "http://192.168.5.70:8096/v1"). Empty/whitespace is allowed: network methods then return the typed NotConfigured state instead of throwing (FB-11).</param>
+    /// <param name="apiKey">Optional API key for authentication. The key is OPTIONAL by design — many OpenAI-compatible endpoints (e.g. LAN servers) require none; a missing key is never treated as "not configured".</param>
+    /// <param name="timeoutSeconds">Per-instance HttpClient timeout in seconds. Clamped to [1, <see cref="DefaultHardTimeoutSeconds"/>] so the hard ceiling always wins.</param>
     public ModelsApiClient(string baseUrl, string? apiKey = null, int timeoutSeconds = 30)
+        : this(baseUrl, apiKey, DefaultHardTimeoutSeconds, handler: null)
     {
-        if (string.IsNullOrWhiteSpace(baseUrl))
-            throw new ArgumentException("Base URL cannot be empty.", nameof(baseUrl));
+        _httpClient.Timeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 1, DefaultHardTimeoutSeconds));
+    }
 
-        _baseUrl = baseUrl.TrimEnd('/');
+    /// <summary>
+    /// Test-only constructor (visible to CloudJump.App.Tests via InternalsVisibleTo):
+    /// injects a stub <see cref="HttpMessageHandler"/> and an explicit hard timeout
+    /// so timeout/success/failure paths are exercised without real network I/O.
+    /// </summary>
+    internal ModelsApiClient(string baseUrl, string? apiKey, int hardTimeoutSeconds, HttpMessageHandler? handler)
+    {
+        _baseUrl = string.IsNullOrWhiteSpace(baseUrl) ? "" : baseUrl.Trim().TrimEnd('/');
         _apiKey = apiKey;
+        _hardTimeout = TimeSpan.FromSeconds(hardTimeoutSeconds);
 
-        _httpClient = new HttpClient();
-        _httpClient.Timeout = TimeSpan.FromSeconds(timeoutSeconds);
+        _httpClient = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: true);
+        _httpClient.Timeout = _hardTimeout;
 
         if (!string.IsNullOrWhiteSpace(_apiKey))
         {
@@ -84,74 +190,122 @@ public sealed class ModelsApiClient : IDisposable
     }
 
     /// <summary>
-    /// Fetches the list of available models from the endpoint.
+    /// Fetches the list of available models with a typed outcome (FB-11).
+    /// Never hangs: bounded by the hard timeout; every failure maps to a
+    /// <see cref="ModelsFetchStatus"/> instead of an empty list.
+    /// </summary>
+    /// <param name="cancellationToken">Caller cancellation token. If the CALLER cancels, OperationCanceledException propagates (standard semantics); a timeout produces <see cref="ModelsFetchStatus.Timeout"/>.</param>
+    /// <returns>Typed result: Success (with model IDs), NotConfigured (no network attempt), Timeout, HttpError, NetworkError or UnexpectedError.</returns>
+    public async Task<ModelsFetchResult> FetchModelsAsync(CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(_baseUrl))
+            return ModelsFetchResult.NotConfigured(NotConfiguredMessage);
+
+        using var timeoutCts = new CancellationTokenSource(_hardTimeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+        try
+        {
+            var url = $"{_baseUrl}/models";
+            using var response = await _httpClient.GetAsync(url, linked.Token);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return ModelsFetchResult.HttpError($"Server returned {(int)response.StatusCode} ({response.StatusCode})");
+            }
+
+            var json = await response.Content.ReadAsStringAsync(linked.Token);
+            var modelsResponse = JsonSerializer.Deserialize<ModelsResponse>(json, JsonOptions);
+            var ids = modelsResponse?.Data?
+                .Select(m => m.Id)
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .ToList();
+
+            if (ids is null)
+            {
+                return ModelsFetchResult.UnexpectedError("Models response did not contain a model list.");
+            }
+
+            return ModelsFetchResult.Success(ids);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Hard timeout fired (linked CTS or HttpClient.Timeout) — the caller
+            // did NOT cancel, so this is a genuine timeout, not a cancellation.
+            return ModelsFetchResult.Timeout(
+                $"Request to {_baseUrl}/models timed out after {(int)_hardTimeout.TotalSeconds} second(s).");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Caller-initiated cancellation: propagate per standard .NET semantics.
+            throw;
+        }
+        catch (HttpRequestException ex)
+        {
+            return ModelsFetchResult.NetworkError($"Host unreachable or network error: {ex.Message}");
+        }
+        catch (JsonException ex)
+        {
+            return ModelsFetchResult.UnexpectedError($"Could not parse models response: {ex.Message}");
+        }
+        catch (Exception ex)
+        {
+            return ModelsFetchResult.UnexpectedError($"Unexpected error fetching models: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// LEGACY-COMPATIBLE wrapper around <see cref="FetchModelsAsync"/> (FB-11 slice
+    /// must not force MainWindow call-site changes): returns the model list on
+    /// success and an EMPTY list on any failure — identical to the pre-FB-11
+    /// behavior. New code should prefer <see cref="FetchModelsAsync"/>, which
+    /// distinguishes the failure modes instead of collapsing them.
     /// </summary>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>List of model IDs, or empty list on failure.</returns>
+    /// <returns>List of model IDs, or empty list on failure/not-configured (legacy contract).</returns>
     public async Task<List<string>> GetModelsAsync(CancellationToken cancellationToken = default)
     {
         try
         {
-            var url = $"{_baseUrl}/models";
-            var response = await _httpClient.GetAsync(url, cancellationToken);
-
-            if (!response.IsSuccessStatusCode)
-            {
-                return new List<string>();
-            }
-
-            var json = await response.Content.ReadAsStringAsync(cancellationToken);
-            var modelsResponse = System.Text.Json.JsonSerializer.Deserialize<ModelsResponse>(json, new JsonSerializerOptions
-            {
-                PropertyNameCaseInsensitive = true
-            });
-
-            return modelsResponse?.Data?.Select(m => m.Id).Where(id => !string.IsNullOrWhiteSpace(id)).ToList() ?? new List<string>();
+            var result = await FetchModelsAsync(cancellationToken);
+            return result.IsSuccess ? result.Models.ToList() : new List<string>();
         }
-        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            return new List<string>();
-        }
-        catch (HttpRequestException)
-        {
-            return new List<string>();
-        }
-        catch (Exception)
-        {
+            // Legacy contract: this method never threw, even on caller cancellation.
             return new List<string>();
         }
     }
 
     /// <summary>
     /// Tests the connection to the endpoint by querying /v1/models.
+    /// Bounded by the same hard timeout as <see cref="FetchModelsAsync"/> (FB-11
+    /// never-silent contract): always completes within the timeout with either a
+    /// Success result or a typed Failure result.
     /// </summary>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>Connection test result with error categorization.</returns>
     public async Task<ConnectionTestResult> TestConnectionAsync(CancellationToken cancellationToken = default)
     {
+        if (string.IsNullOrWhiteSpace(_baseUrl))
+            return ConnectionTestResult.Failure(NotConfiguredMessage, ConnectionStatus.Failed);
+
+        using var timeoutCts = new CancellationTokenSource(_hardTimeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
         try
         {
             var url = $"{_baseUrl}/models";
-            var response = await _httpClient.GetAsync(url, cancellationToken);
+            using var response = await _httpClient.GetAsync(url, linked.Token);
 
             if (response.IsSuccessStatusCode)
             {
                 return ConnectionTestResult.Success();
             }
 
-            // Categorize error by status code
-            var status = response.StatusCode switch
-            {
-                System.Net.HttpStatusCode.Unauthorized => ConnectionStatus.Failed,
-                System.Net.HttpStatusCode.Forbidden => ConnectionStatus.Failed,
-                _ => ConnectionStatus.Failed
-            };
-
             return ConnectionTestResult.Failure(
                 $"Server returned {(int)response.StatusCode} ({response.StatusCode})",
-                status);
+                ConnectionStatus.Failed);
         }
-        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return ConnectionTestResult.Failure("Connection timed out", ConnectionStatus.Failed);
         }
@@ -161,6 +315,8 @@ public sealed class ModelsApiClient : IDisposable
         }
         catch (Exception ex)
         {
+            // Includes caller-initiated cancellation (legacy behavior: reported as
+            // a generic test failure rather than throwing).
             return ConnectionTestResult.Failure($"Test failed: {ex.Message}", ConnectionStatus.Failed);
         }
     }
