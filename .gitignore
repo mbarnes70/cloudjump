@@ -35,3 +35,7 @@ packaging/updater-key/
 # Git worktrees used by kanban workers (orchestrator hygiene)
 .worktrees/
 wt/
+
+# Test result artifacts + local kanban task workspaces (orchestrator hygiene)
+test-results*.xml
+workspaces/
