@@ -22,7 +22,14 @@ public partial class App : Application
     public App()
     {
         InitializeComponent();
+        // FB-17 crash logger (defensive): WinUI 3 has no WPF-style
+        // DispatcherUnhandledException; Application.UnhandledException IS the
+        // dispatcher-thread unhandled-exception hook (fires for exceptions on
+        // the UI dispatcher, including async void handler failures). Paired
+        // with TaskScheduler.UnobservedTaskException for background tasks.
+        // Both write to BootLog so future crashes are diagnosed, not silent.
         UnhandledException += OnUnhandledException;
+        TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
@@ -221,6 +228,12 @@ public partial class App : Application
     {
         BootLog.Info("UNHANDLED: " + e.Exception);
         e.Handled = true; // keep the app alive in Phase 0
+    }
+
+    private void OnUnobservedTaskException(object? sender, System.Threading.Tasks.UnobservedTaskExceptionEventArgs e)
+    {
+        BootLog.Info("UNOBSERVED TASK EXCEPTION: " + e.Exception);
+        e.SetObserved(); // mark as handled to prevent process crash
     }
 
     // --- FB-8: Win32 helpers ----------------------------------------------

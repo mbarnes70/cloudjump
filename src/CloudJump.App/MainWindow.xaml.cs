@@ -591,9 +591,12 @@ namespace CloudJump.App
                 VoiceStatusLabel.Text = "voice: starting server…";
                 if (!await composition.StartServerAsync())
                 {
-                    VoiceStatusLabel.Text = "voice: unavailable";
-                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.OrangeRed);
-                    SetStatus(composition.Error ?? "Whisper server failed to start.");
+                    _uiQueue.TryEnqueue(() =>
+                    {
+                        VoiceStatusLabel.Text = "voice: unavailable";
+                        VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.OrangeRed);
+                        SetStatus(composition.Error ?? "Whisper server failed to start.");
+                    });
                     BootLog.Info($"[voice] server start failed: {Scrub(composition.Error ?? "unknown")}");
                     await composition.DisposeAsync();
                     return;
@@ -605,14 +608,20 @@ namespace CloudJump.App
                     VoiceStatusLabel.Text = "voice: ● listening");
                 composition.Ptt.Released += () => DispatcherQueue.TryEnqueue(() =>
                     VoiceStatusLabel.Text = "voice: transcribing…");
-                VoiceStatusLabel.Text = "voice: on (Ctrl+Space)";
-                VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
-                SetStatus("Voice enabled. Hold Ctrl+Space, speak, release — the transcript fills the task box.");
+                _uiQueue.TryEnqueue(() =>
+                {
+                    VoiceStatusLabel.Text = "voice: on (Ctrl+Space)";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
+                    SetStatus("Voice enabled. Hold Ctrl+Space, speak, release — the transcript fills the task box.");
+                });
             }
             catch (Exception ex)
             {
-                VoiceStatusLabel.Text = "voice: error";
-                SetStatus($"Voice could not start: {Scrub(ex.Message)}");
+                _uiQueue.TryEnqueue(() =>
+                {
+                    VoiceStatusLabel.Text = "voice: error";
+                    SetStatus($"Voice could not start: {Scrub(ex.Message)}");
+                });
                 BootLog.Info($"[voice] enable crashed: {Scrub(ex.Message)}");
             }
         }
@@ -665,26 +674,35 @@ namespace CloudJump.App
                 string path = await downloader.DownloadAsync(destDir, progress);
 
                 // Update the UI
-                WhisperServerExeBox.Text = path;
-                VoiceStatusLabel.Text = "server: installed";
-                VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
-                SetStatus($"Voice server downloaded to {path}. Now click 'Enable Voice' to start.");
+                _uiQueue.TryEnqueue(() =>
+                {
+                    WhisperServerExeBox.Text = path;
+                    VoiceStatusLabel.Text = "server: installed";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
+                    SetStatus($"Voice server downloaded to {path}. Now click 'Enable Voice' to start.");
+                });
             }
             catch (OperationCanceledException)
             {
-                VoiceStatusLabel.Text = "download cancelled";
-                VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Orange);
-                SetStatus("Voice server download cancelled.");
+                _uiQueue.TryEnqueue(() =>
+                {
+                    VoiceStatusLabel.Text = "download cancelled";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Orange);
+                    SetStatus("Voice server download cancelled.");
+                });
             }
             catch (Exception ex)
             {
-                VoiceStatusLabel.Text = "download failed";
-                VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.OrangeRed);
-                SetStatus($"Voice server download failed: {Scrub(ex.Message)}");
+                _uiQueue.TryEnqueue(() =>
+                {
+                    VoiceStatusLabel.Text = "download failed";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.OrangeRed);
+                    SetStatus($"Voice server download failed: {Scrub(ex.Message)}");
+                });
             }
             finally
             {
-                DownloadServerButton.IsEnabled = true;
+                _uiQueue.TryEnqueue(() => DownloadServerButton.IsEnabled = true);
             }
         }
 
@@ -747,25 +765,34 @@ namespace CloudJump.App
                 string path = await downloader.DownloadAsync(modelInfo, destDir, progress);
 
                 // Update the UI
-                VoiceStatusLabel.Text = "model: installed";
-                VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
-                SetStatus($"Whisper model ({modelInfo.DisplayName}) downloaded to {path}. Now click 'Enable Voice' to start.");
+                _uiQueue.TryEnqueue(() =>
+                {
+                    VoiceStatusLabel.Text = "model: installed";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
+                    SetStatus($"Whisper model ({modelInfo.DisplayName}) downloaded to {path}. Now click 'Enable Voice' to start.");
+                });
             }
             catch (OperationCanceledException)
             {
-                VoiceStatusLabel.Text = "download cancelled";
-                VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Orange);
-                SetStatus("Whisper model download cancelled.");
+                _uiQueue.TryEnqueue(() =>
+                {
+                    VoiceStatusLabel.Text = "download cancelled";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Orange);
+                    SetStatus("Whisper model download cancelled.");
+                });
             }
             catch (Exception ex)
             {
-                VoiceStatusLabel.Text = "download failed";
-                VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.OrangeRed);
-                SetStatus($"Whisper model download failed: {Scrub(ex.Message)}");
+                _uiQueue.TryEnqueue(() =>
+                {
+                    VoiceStatusLabel.Text = "download failed";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.OrangeRed);
+                    SetStatus($"Whisper model download failed: {Scrub(ex.Message)}");
+                });
             }
             finally
             {
-                DownloadModelButton.IsEnabled = true;
+                _uiQueue.TryEnqueue(() => DownloadModelButton.IsEnabled = true);
             }
         }
 
@@ -871,18 +898,21 @@ namespace CloudJump.App
                     var updateText = update.IsForced
                         ? $"Update required: {update.Version} (minimum version enforced)"
                         : $"Update available: {update.Version}";
-                    StatusLine.Text = updateText;
+                    _uiQueue.TryEnqueue(() =>
+                    {
+                        StatusLine.Text = updateText;
+                        StatusLine.Text = update.IsForced
+                            ? "Update required — downloading…"
+                            : "Downloading update…";
+                    });
                     BootLog.Info($"[update] available: {update.Version} at {update.Url} (forced={update.IsForced})");
 
                     // Download the MSI (Url is validated as non-null in CheckAsync)
-                    StatusLine.Text = update.IsForced
-                        ? "Update required — downloading…"
-                        : "Downloading update…";
                     var msiPath = await _updateService.DownloadMsiAsync(update.Url!, update.Sha256, default).ConfigureAwait(false);
 
                     if (msiPath != null)
                     {
-                        StatusLine.Text = "Update downloaded. Verifying…";
+                        _uiQueue.TryEnqueue(() => StatusLine.Text = "Update downloaded. Verifying…");
                         // Install and relaunch (with consent prompt)
                         var installed = await _updateService.InstallAndRelaunchAsync(msiPath, update.Sha256, this, update.IsForced).ConfigureAwait(false);
                         if (installed)
@@ -892,27 +922,27 @@ namespace CloudJump.App
                         }
                         else
                         {
-                            StatusLine.Text = "Update installation cancelled or failed";
+                            _uiQueue.TryEnqueue(() => StatusLine.Text = "Update installation cancelled or failed");
                         }
                     }
                     else
                     {
-                        StatusLine.Text = "Update download failed";
+                        _uiQueue.TryEnqueue(() => StatusLine.Text = "Update download failed");
                     }
                 }
                 else
                 {
-                    StatusLine.Text = "Up to date";
+                    _uiQueue.TryEnqueue(() => StatusLine.Text = "Up to date");
                 }
             }
             catch (Exception ex)
             {
-                StatusLine.Text = "Update check failed";
+                _uiQueue.TryEnqueue(() => StatusLine.Text = "Update check failed");
                 BootLog.Info($"[update] check failed: {Scrub(ex.Message)}");
             }
             finally
             {
-                CheckNowButton.IsEnabled = true;
+                _uiQueue.TryEnqueue(() => CheckNowButton.IsEnabled = true);
             }
         }
 
@@ -1172,17 +1202,20 @@ namespace CloudJump.App
                 var models = await client.GetModelsAsync(cts.Token);
 
                 var current = _model;
-                LlmModelCombo.Items.Clear();
-                foreach (var m in models)
-                    LlmModelCombo.Items.Add(m);
-
-                if (models.Contains(current))
-                    LlmModelCombo.SelectedItem = current;
-                else if (models.Count > 0)
+                _uiQueue.TryEnqueue(() =>
                 {
-                    LlmModelCombo.SelectedItem = models[0];
-                    _model = models[0];
-                }
+                    LlmModelCombo.Items.Clear();
+                    foreach (var m in models)
+                        LlmModelCombo.Items.Add(m);
+
+                    if (models.Contains(current))
+                        LlmModelCombo.SelectedItem = current;
+                    else if (models.Count > 0)
+                    {
+                        LlmModelCombo.SelectedItem = models[0];
+                        _model = models[0];
+                    }
+                });
                 BootLog.Info($"[models] refreshed: {models.Count} model(s) from {_endpoint}");
             }
             catch (Exception ex)
@@ -1191,8 +1224,11 @@ namespace CloudJump.App
             }
             finally
             {
-                RefreshModelsButton.IsEnabled = true;
-                RefreshModelsButton.Content = "Refresh";
+                _uiQueue.TryEnqueue(() =>
+                {
+                    RefreshModelsButton.IsEnabled = true;
+                    RefreshModelsButton.Content = "Refresh";
+                });
             }
         }
 
@@ -1213,17 +1249,20 @@ namespace CloudJump.App
             }
             finally
             {
-                TestLlmConnectionButton.IsEnabled = true;
+                _uiQueue.TryEnqueue(() => TestLlmConnectionButton.IsEnabled = true);
             }
 
-            UpdateLlmConnectionStatus(result.Status, result.Error);
+            _uiQueue.TryEnqueue(() =>
+            {
+                UpdateLlmConnectionStatus(result.Status, result.Error);
 
-            // Persist the last test outcome (status + reason; never the key).
-            var settings = _configStore.Load().Settings;
-            settings.Connections.LastTestResults.LlmStatus = result.Status;
-            settings.Connections.LastTestResults.LlmError = result.Error;
-            settings.Connections.LastTestResults.LastTestedAt = DateTimeOffset.UtcNow;
-            _configStore.Save(settings);
+                // Persist the last test outcome (status + reason; never the key).
+                var settings = _configStore.Load().Settings;
+                settings.Connections.LastTestResults.LlmStatus = result.Status;
+                settings.Connections.LastTestResults.LlmError = result.Error;
+                settings.Connections.LastTestResults.LastTestedAt = DateTimeOffset.UtcNow;
+                _configStore.Save(settings);
+            });
         }
 
         private async void OnTestTtsConnectionClicked(object sender, RoutedEventArgs e)
@@ -1255,16 +1294,19 @@ namespace CloudJump.App
             }
             finally
             {
-                TestTtsConnectionButton.IsEnabled = true;
+                _uiQueue.TryEnqueue(() => TestTtsConnectionButton.IsEnabled = true);
             }
 
-            UpdateTtsConnectionStatus(result.Status, result.Error);
+            _uiQueue.TryEnqueue(() =>
+            {
+                UpdateTtsConnectionStatus(result.Status, result.Error);
 
-            var settings = _configStore.Load().Settings;
-            settings.Connections.LastTestResults.TtsStatus = result.Status;
-            settings.Connections.LastTestResults.TtsError = result.Error;
-            settings.Connections.LastTestResults.LastTestedAt = DateTimeOffset.UtcNow;
-            _configStore.Save(settings);
+                var settings = _configStore.Load().Settings;
+                settings.Connections.LastTestResults.TtsStatus = result.Status;
+                settings.Connections.LastTestResults.TtsError = result.Error;
+                settings.Connections.LastTestResults.LastTestedAt = DateTimeOffset.UtcNow;
+                _configStore.Save(settings);
+            });
         }
 
         private void UpdateLlmConnectionStatus(ConnectionStatus status, string? error)
