@@ -9,7 +9,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
     <PackageReference Include="xunit" Version="2.9.2" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" PrivateAssets="all" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\CloudJump.Brain\CloudJump.Brain.csproj" />
@@ -18,5 +18,10 @@
     <!-- InputPlanExecutorTests use Input's fakes (FakeInputSink, FakeUIAPatternDriver). -->
     <ProjectReference Include="..\..\src\CloudJump.Input\CloudJump.Input.csproj" />
     <ProjectReference Include="..\..\src\CloudJump.Uia\CloudJump.Uia.csproj" />
+    <!-- Coordinate-input E2E tier (PROPOSAL-coordinate-input-tests.md Phase 3):
+         launches the real WPF fixture out-of-process. The ProjectReference
+         builds the fixture exe into the test output so the E2E tests can find
+         it next to the test assembly (FixtureAppHelper.LocateExe). -->
+    <ProjectReference Include="..\..\src\CloudJump.FixtureApp\CloudJump.FixtureApp.csproj" />
   </ItemGroup>
 </Project>

@@ -22,8 +22,7 @@
 
     <TextBlock x:Name="FixtureOutput"
                AutomationProperties.AutomationId="FixtureOutput"
-               AutomationProperties.Name="Fixture output"
-               Margin="0,8,0,0"
+                              Margin="0,8,0,0"
                Text="" />
 
     <CheckBox x:Name="FixtureToggle"
@@ -79,8 +78,7 @@
 
     <TextBlock x:Name="FixtureScrollPosition"
                AutomationProperties.AutomationId="FixtureScrollPosition"
-               AutomationProperties.Name="Fixture scroll position"
-               Margin="0,4,0,0"
+                              Margin="0,4,0,0"
                Text="Scroll offset: 0"
                FontSize="11"
                Foreground="Gray" />
@@ -135,8 +133,7 @@
 
     <TextBlock x:Name="FixtureDragStatus"
                AutomationProperties.AutomationId="FixtureDragStatus"
-               AutomationProperties.Name="Fixture drag status"
-               Margin="0,4,0,0"
+                              Margin="0,4,0,0"
                Text="Drag: idle at (20, 75)"
                FontSize="11"
                Foreground="Gray" />
