@@ -68,4 +68,76 @@ public class WhisperServerPathResolverTests
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             p);
     }
+
+    [Fact]
+    public void ResolveDownloadDirectory_FreshInstallEmptyConfigured_ReturnsCanonicalDir()
+    {
+        using var root = TempDir.Create();
+        var canonicalDir = Path.Combine(root.Path, "CloudJump", "whisper");
+
+        // FB-16a: the fresh-install case — empty box, canonical exe missing.
+        // The download must land in the canonical dir, never null/empty.
+        Assert.Equal(
+            canonicalDir,
+            WhisperServerPathResolver.ResolveDownloadDirectory("", root.Path));
+        Assert.Equal(
+            canonicalDir,
+            WhisperServerPathResolver.ResolveDownloadDirectory(null, root.Path));
+        Assert.Equal(
+            canonicalDir,
+            WhisperServerPathResolver.ResolveDownloadDirectory("   ", root.Path));
+    }
+
+    [Fact]
+    public void ResolveDownloadDirectory_InstalledEmptyConfigured_ReturnsCanonicalDir()
+    {
+        using var root = TempDir.Create();
+        var canonical = Path.Combine(root.Path, "CloudJump", "whisper", ExeName);
+        Directory.CreateDirectory(Path.GetDirectoryName(canonical)!);
+        File.WriteAllText(canonical, "");
+
+        // Blank configured + canonical present: Resolve returns the canonical
+        // file, so its directory is the canonical dir (same answer as the
+        // fresh case — deterministic either way).
+        Assert.Equal(
+            Path.GetDirectoryName(canonical),
+            WhisperServerPathResolver.ResolveDownloadDirectory("", root.Path));
+    }
+
+    [Fact]
+    public void ResolveDownloadDirectory_ConfiguredExePath_ReturnsItsDirectory()
+    {
+        using var root = TempDir.Create();
+        var configured = Path.Combine(root.Path, "elsewhere", "my-whisper.exe");
+
+        // A non-blank configured path still wins (same rule as Resolve):
+        // the download lands next to the configured location.
+        Assert.Equal(
+            Path.GetDirectoryName(configured),
+            WhisperServerPathResolver.ResolveDownloadDirectory(configured, root.Path));
+    }
+
+    [Fact]
+    public void ResolveDownloadDirectory_BareFileName_FallsBackToCanonicalDir()
+    {
+        using var root = TempDir.Create();
+        var canonicalDir = Path.Combine(root.Path, "CloudJump", "whisper");
+
+        // A bare filename has no directory component — GetDirectoryName
+        // returns "" — so it falls back to the canonical dir, never "".
+        Assert.Equal(
+            canonicalDir,
+            WhisperServerPathResolver.ResolveDownloadDirectory("some-whisper.exe", root.Path));
+        Assert.False(string.IsNullOrEmpty(canonicalDir));
+    }
+
+    [Fact]
+    public void ResolveDownloadDirectory_NoRoot_ReturnsCanonicalShape()
+    {
+        // No-injection overload hits the real %LOCALAPPDATA% layout —
+        // assert shape only, and the never-empty contract.
+        var dir = WhisperServerPathResolver.ResolveDownloadDirectory("");
+        Assert.False(string.IsNullOrEmpty(dir));
+        Assert.EndsWith(Path.Combine("CloudJump", "whisper"), dir);
+    }
 }

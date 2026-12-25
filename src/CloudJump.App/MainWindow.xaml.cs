@@ -636,8 +636,12 @@ namespace CloudJump.App
 
             try
             {
-                // Determine the destination directory (use the resolver path)
-                string destDir = Path.GetDirectoryName(WhisperServerPathResolver.Resolve(WhisperServerExeBox.Text.Trim()))!;
+                // Determine the destination directory (use the resolver path).
+                // FB-16a: fresh installs have an empty server box, and the
+                // canonical exe does not exist yet — ResolveDownloadDirectory
+                // falls back to the canonical install location so destDir is
+                // never null (the old Path.GetDirectoryName(...)! crashed here).
+                string destDir = WhisperServerPathResolver.ResolveDownloadDirectory(WhisperServerExeBox.Text.Trim());
                 Directory.CreateDirectory(destDir);
 
                 // Create the downloader
