@@ -786,3 +786,27 @@ Notes: sign-update.ps1 BOM fix committed alongside (manifest now BOM-free; the
 v0.1.0 manifest carried a BOM harmlessly — sig covers raw bytes, JsonDocument
 skips it). Release uploaded as draft then published; the 4 large MSI uploads
 retried after a timeout. Next: user test spin -> feedback round.
+
+## D-38 (2026-12-24 ~19:00-19:20) — coordinate Phase 2/3 task REDOd after 2 infra crashes; artifacts preserved in-tree; F3-F5 updater task running
+- t_f0ce93d9 (F2, coordinate-input Phase 2+3) gave_up at the dispatcher 2/2 limit:
+  run #327 (5463s) and run #331 (4672s) both crashed with 'owner admission settled
+  failed'; run #331's last output shows an invalid tool call while iterating xunit
+  2.9.2 syntax. Diagnosis: infra crash pattern (D-21 systemic), NOT work quality —
+  the in-tree Phase 3 artifacts are structurally complete.
+- Orchestrator verified all Phase 3 API references against committed HEAD before
+  re-filing: CoordinateInputRecord factories (CoordinateInputRecord.cs:47-89),
+  ExecuteCoordinateInputAsync (InputService.cs:544), InputFailReason.InvalidArgument
+  (InputTypes.cs:97), RealInputSink.NormalizeAbsolute (RealInputSink.cs:188).
+  Phase 2 (RealInputSink + gated service path) is already committed (9360f24) —
+  only the Phase 3 E2E harness + proposal reconciliation remain.
+- Decision: archive t_f0ce93d9 with an evidence comment; file REDO t_fc047ae5
+  (F2, --max-retries 4 per the crash-prone-task precedent) carrying the artifact
+  list, the CS1574 cref fix (NormalizeAbsolute is private), the xunit runner
+  4.0.1-vs-2.8.2 decision rule, AutomationId alignment duty, and the ANTI-REVERT
+  clause. The in-tree artifacts stay untouched until the REDO completes.
+- t_d7c1398a (F3, updater audit F3-F5 hygiene) running since 18:14, heartbeats
+  current (run 332 @ 19:08) — in-tree edits (UpdateChecker/UpdateManifest
+  deletion, UpdateServiceTests.cs, MainWindow.xaml.cs) are F3's; do not commit
+  until verified at completion.
+- No commits of worker code this tick (nothing verified-complete landed);
+  frozen walls (Uia/Input/Brain/Safety) diff EMPTY; local == origin/main.
