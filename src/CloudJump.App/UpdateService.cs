@@ -21,7 +21,8 @@ public sealed record UpdateCheckResult(
     string Sha256,
     string MinVersion,
     string? Notes,
-    string StatusMessage
+    string StatusMessage,
+    bool IsForced
 );
 
 /// <summary>
@@ -158,7 +159,8 @@ public sealed class UpdateService : IDisposable
                     Sha256: expectedSha256,
                     MinVersion: minVersion,
                     Notes: "Your version is below minimum required for update",
-                    StatusMessage: $"Minimum version {minVersion} required for update"
+                    StatusMessage: $"Minimum version {minVersion} required for update",
+                    IsForced: true
                 );
             }
 
@@ -170,7 +172,8 @@ public sealed class UpdateService : IDisposable
                     Sha256: expectedSha256,
                     MinVersion: minVersion,
                     Notes: notes,
-                    StatusMessage: $"Update available: {newVersionStr}"
+                    StatusMessage: $"Update available: {newVersionStr}",
+                    IsForced: false
                 );
             }
 
@@ -206,8 +209,9 @@ public sealed class UpdateService : IDisposable
     /// <param name="msiPath">Path to the downloaded MSI file.</param>
     /// <param name="expectedSha256">Expected SHA-256 hash of the MSI (for final verification).</param>
     /// <param name="parentWindow">Parent window for the consent dialog (optional).</param>
+    /// <param name="isForced">If true, shows forced-update language requiring installation.</param>
     /// <returns>True if installation was initiated, false if user declined or verification failed.</returns>
-    public async Task<bool> InstallAndRelaunchAsync(string msiPath, string expectedSha256, Window? parentWindow = null)
+    public async Task<bool> InstallAndRelaunchAsync(string msiPath, string expectedSha256, Window? parentWindow = null, bool isForced = false)
     {
         if (string.IsNullOrWhiteSpace(msiPath) || !File.Exists(msiPath))
             return false;
@@ -235,11 +239,14 @@ public sealed class UpdateService : IDisposable
             {
                 try
                 {
+                    var (dialogTitle, dialogContent, primaryButton) = isForced
+                        ? ("Update Required", "A newer version of CloudJump is required. Install now? The application will restart after installation.", "Install & Restart")
+                        : ("Update Available", "A new version of CloudJump is ready to install.\n\nDo you want to install it now? The application will restart after installation.", "Install & Restart");
                     var dialog = new ContentDialog
                     {
-                        Title = "Update Available",
-                        Content = "A new version of CloudJump is ready to install.\n\nDo you want to install it now? The application will restart after installation.",
-                        PrimaryButtonText = "Install & Restart",
+                        Title = dialogTitle,
+                        Content = dialogContent,
+                        PrimaryButtonText = primaryButton,
                         CloseButtonText = "Later",
                         XamlRoot = parentWindow.Content.XamlRoot,
                         DefaultButton = ContentDialogButton.Primary
@@ -327,6 +334,7 @@ public sealed class UpdateService : IDisposable
         if (string.IsNullOrWhiteSpace(url))
             return null;
 
+        string? tempPath = null;
         try
         {
             var updatesDir = Path.Combine(
@@ -343,7 +351,7 @@ public sealed class UpdateService : IDisposable
             if (!response.IsSuccessStatusCode)
                 return null;
 
-            var tempPath = localPath + ".tmp";
+            tempPath = localPath + ".tmp";
             using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write))
             {
                 await response.Content.CopyToAsync(fs, ct).ConfigureAwait(false);
@@ -370,6 +378,9 @@ public sealed class UpdateService : IDisposable
         }
         catch
         {
+            // Cleanup: remove any partial .tmp file on download/verification failure
+            if (tempPath is not null && File.Exists(tempPath))
+                File.Delete(tempPath);
             return null;
         }
     }

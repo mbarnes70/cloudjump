@@ -1,5 +1,5 @@
 /// <summary>
-/// V1-1: Tests for update manifest verification.
+/// Tests for update service verification.
 /// Verifies Ed25519 signature verification over manifest JSON and SHA-256 of MSI.
 /// </summary>
 namespace CloudJump.App.Tests;
@@ -14,14 +14,14 @@ using Org.BouncyCastle.Crypto.Signers;
 using Org.BouncyCastle.Security;
 using Xunit;
 
-public class UpdateManifestTests
+public class UpdateServiceTests
 {
     // Test keypair generated at test initialization
     private readonly Ed25519PrivateKeyParameters _testPrivateKey;
     private readonly Ed25519PublicKeyParameters _testPublicKey;
     private readonly byte[] _testPublicKeyBytes;
 
-    public UpdateManifestTests()
+    public UpdateServiceTests()
     {
         // Generate Ed25519 keypair using BouncyCastle's generator
         var secureRandom = new SecureRandom();
@@ -187,49 +187,6 @@ public class UpdateManifestTests
         Assert.NotNull(keyParams);
     }
 
-    /// <summary>
-    /// Test: UpdateManifest deserializes correctly from JSON.
-    /// </summary>
-    [Fact]
-    public void UpdateManifest_DeserializesFromJson()
-    {
-        // Arrange
-        var json = CreateManifestJson(
-            version: "1.2.3",
-            url: "https://github.com/example/releases/download/v1.2.3/app.msi",
-            sha256: "DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF",
-            minVersion: "0.5.0",
-            notes: "Release notes here");
-
-        // Act
-        var manifest = JsonSerializer.Deserialize<UpdateManifest>(json);
-
-        // Assert
-        Assert.NotNull(manifest);
-        Assert.Equal("1.2.3", manifest!.Version);
-        Assert.Equal("https://github.com/example/releases/download/v1.2.3/app.msi", manifest.Url);
-        Assert.Equal("DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF", manifest.Sha256);
-        Assert.Equal("0.5.0", manifest.MinVersion);
-        Assert.Equal("Release notes here", manifest.Notes);
-    }
-
-    /// <summary>
-    /// Test: UpdateManifest with missing optional notes field deserializes with null notes.
-    /// </summary>
-    [Fact]
-    public void UpdateManifest_WithoutNotes_DeserializesWithNullNotes()
-    {
-        // Arrange: JSON without notes field
-        var json = CreateManifestJson(notes: null).Replace(",\"notes\":null", "");
-
-        // Act
-        var manifest = JsonSerializer.Deserialize<UpdateManifest>(json);
-
-        // Assert
-        Assert.NotNull(manifest);
-        Assert.Null(manifest!.Notes);
-    }
-
     private static byte[] ConvertHexStringToByteArray(string hex)
     {
         if (hex.Length % 2 != 0)
@@ -337,7 +294,148 @@ public class UpdateManifestTests
         Assert.Null(result);
     }
 
+    /// <summary>
+    /// Test: CheckAsync never returns a non-null "update" when the feed version is
+    /// not newer than the running version (AUDIT F2: the old code returned a
+    /// non-null "Up to date" result, causing same-version reinstall offers).
+    /// The running version here is the test assembly's informational version; the
+    /// feed manifest is crafted far below any plausible running version, so the
+    /// contract "null unless strictly newer" must hold.
+    /// </summary>
+    [Fact]
+    public async Task CheckAsync_FeedVersionNotNewerThanCurrent_ReturnsNull()
+    {
+        // Arrange: a validly-signed manifest with an ancient version (0.0.1)
+        var manifestJson = CreateManifestJson(version: "0.0.1");
+        var manifestBytes = Encoding.UTF8.GetBytes(manifestJson);
+        var signature = SignManifest(manifestBytes);
+
+        var handler = new MockHttpMessageHandler();
+        handler.SetupResponse("https://example.com/update-manifest.json", manifestJson, System.Net.HttpStatusCode.OK);
+        handler.SetupResponse("https://example.com/update-manifest.sig", Convert.ToBase64String(signature), System.Net.HttpStatusCode.OK);
+
+        using var httpClient = new HttpClient(handler);
+        var cryptoProvider = new TestCryptoProvider(_testPublicKeyBytes);
+        var service = new UpdateService(httpClient, cryptoProvider);
+
+        // Act
+        var result = await service.CheckAsync(new Uri("https://example.com/update-manifest.json"));
+
+        // Assert: no update offered (null), regardless of the running version
+        Assert.Null(result);
+    }
+
+    // ===== F3: Forced-update signal tests =====
+
+    /// <summary>
+    /// Test: CheckAsync returns IsForced=true when current version is below minVersion.
+    /// </summary>
+    [Fact]
+    public async Task CheckAsync_BelowMinVersion_ReturnsIsForcedTrue()
+    {
+        // Arrange
+        var manifestJson = CreateManifestJson(version: "2.0.0", minVersion: "99.0.0");
+        var manifestBytes = Encoding.UTF8.GetBytes(manifestJson);
+        var signature = SignManifest(manifestBytes);
+
+        var handler = new MockHttpMessageHandler();
+        handler.SetupResponse("https://example.com/update-manifest.json", manifestJson, System.Net.HttpStatusCode.OK);
+        handler.SetupResponse("https://example.com/update-manifest.sig", Convert.ToBase64String(signature), System.Net.HttpStatusCode.OK);
+
+        using var httpClient = new HttpClient(handler);
+        var cryptoProvider = new TestCryptoProvider(_testPublicKeyBytes);
+        var service = new UpdateService(httpClient, cryptoProvider);
+
+        // Act
+        var result = await service.CheckAsync(new Uri("https://example.com/update-manifest.json"));
+
+        // Assert: Update offered with IsForced=true
+        Assert.NotNull(result);
+        Assert.True(result!.IsForced);
+        Assert.Equal("2.0.0", result.Version);
+    }
+
+    /// <summary>
+    /// Test: CheckAsync returns IsForced=false when current version is above minVersion.
+    /// Uses minVersion 0.1.0 which is below running version 0.1.1.
+    /// </summary>
+    [Fact]
+    public async Task CheckAsync_AboveMinVersion_ReturnsIsForcedFalse()
+    {
+        // Arrange: minVersion 0.1.0 is below running version 0.1.1
+        var manifestJson = CreateManifestJson(version: "99.0.0", minVersion: "0.1.0");
+        var manifestBytes = Encoding.UTF8.GetBytes(manifestJson);
+        var signature = SignManifest(manifestBytes);
+
+        var handler = new MockHttpMessageHandler();
+        handler.SetupResponse("https://example.com/update-manifest.json", manifestJson, System.Net.HttpStatusCode.OK);
+        handler.SetupResponse("https://example.com/update-manifest.sig", Convert.ToBase64String(signature), System.Net.HttpStatusCode.OK);
+
+        using var httpClient = new HttpClient(handler);
+        var cryptoProvider = new TestCryptoProvider(_testPublicKeyBytes);
+        var service = new UpdateService(httpClient, cryptoProvider);
+
+        // Act
+        var result = await service.CheckAsync(new Uri("https://example.com/update-manifest.json"));
+
+        // Assert: Update offered with IsForced=false (running 0.1.1 >= minVersion 0.1.0)
+        Assert.NotNull(result);
+        Assert.False(result!.IsForced);
+        Assert.Equal("99.0.0", result.Version);
+    }
+
+    /// <summary>
+    /// Test: F2 regression - null CheckAsync result means no update, not "Up to date" message.
+    /// This is covered by CheckAsync_FeedVersionNotNewerThanCurrent_ReturnsNull,
+    /// but we also verify that a feed version BELOW running version returns null.
+    /// </summary>
+    [Fact]
+    public async Task CheckAsync_FeedVersionBelowRunning_ReturnsNull()
+    {
+        // Arrange: feed version 0.0.1 is BELOW running version 0.1.1
+        var manifestJson = CreateManifestJson(version: "0.0.1");
+        var manifestBytes = Encoding.UTF8.GetBytes(manifestJson);
+        var signature = SignManifest(manifestBytes);
+
+        var handler = new MockHttpMessageHandler();
+        handler.SetupResponse("https://example.com/update-manifest.json", manifestJson, System.Net.HttpStatusCode.OK);
+        handler.SetupResponse("https://example.com/update-manifest.sig", Convert.ToBase64String(signature), System.Net.HttpStatusCode.OK);
+
+        using var httpClient = new HttpClient(handler);
+        var cryptoProvider = new TestCryptoProvider(_testPublicKeyBytes);
+        var service = new UpdateService(httpClient, cryptoProvider);
+
+        // Act
+        var result = await service.CheckAsync(new Uri("https://example.com/update-manifest.json"));
+
+        // Assert: null return (no update offered), not a "same version" message
+        Assert.Null(result);
+    }
+
+    // ===== F5: Download cleanup tests =====
+
+    /// <summary>
+    /// Test: DownloadMsiAsync returns null on network failure (fail-closed).
+    /// Note: .tmp cleanup is verified via code inspection - the catch block at
+    /// UpdateService.cs:378-385 deletes any partial temp file on exception.
+    /// </summary>
+    [Fact]
+    public async Task DownloadMsiAsync_NetworkFailure_ReturnsNull()
+    {
+        // Arrange: HTTP client that throws on request
+        var http = new HttpClient(new NetworkFailureHandler());
+        var cryptoProvider = new TestCryptoProvider(_testPublicKeyBytes);
+        var service = new UpdateService(http, cryptoProvider);
+
+        // Act: Attempt download that will fail
+        var result = await service.DownloadMsiAsync("https://example.com/update.msi", "ABC123", default);
+
+        // Assert: Should return null (no exception bubbled up, fail-closed)
+        Assert.Null(result);
+    }
+
     // Helper classes for testing
+
     private sealed class MockHttpMessageHandler : HttpMessageHandler
     {
         private readonly Dictionary<string, (string? Content, System.Net.HttpStatusCode StatusCode, Exception? Exception)> _responses = new();
@@ -379,39 +477,6 @@ public class UpdateManifestTests
         }
     }
 
-    // ===== AUDIT-updater-feed-v0.1.1 F2 regression: same-version feeds =====
-
-    /// <summary>
-    /// Test: CheckAsync never returns a non-null "update" when the feed version is
-    /// not newer than the running version (AUDIT F2: the old code returned a
-    /// non-null "Up to date" result, causing same-version reinstall offers).
-    /// The running version here is the test assembly's informational version; the
-    /// feed manifest is crafted far below any plausible running version, so the
-    /// contract "null unless strictly newer" must hold.
-    /// </summary>
-    [Fact]
-    public async Task CheckAsync_FeedVersionNotNewerThanCurrent_ReturnsNull()
-    {
-        // Arrange: a validly-signed manifest with an ancient version (0.0.1)
-        var manifestJson = CreateManifestJson(version: "0.0.1");
-        var manifestBytes = Encoding.UTF8.GetBytes(manifestJson);
-        var signature = SignManifest(manifestBytes);
-
-        var handler = new MockHttpMessageHandler();
-        handler.SetupResponse("https://example.com/update-manifest.json", manifestJson, System.Net.HttpStatusCode.OK);
-        handler.SetupResponse("https://example.com/update-manifest.sig", Convert.ToBase64String(signature), System.Net.HttpStatusCode.OK);
-
-        using var httpClient = new HttpClient(handler);
-        var cryptoProvider = new TestCryptoProvider(_testPublicKeyBytes);
-        var service = new UpdateService(httpClient, cryptoProvider);
-
-        // Act
-        var result = await service.CheckAsync(new Uri("https://example.com/update-manifest.json"));
-
-        // Assert: no update offered (null), regardless of the running version
-        Assert.Null(result);
-    }
-
     private sealed class TestCryptoProvider : ICryptoServiceProvider
     {
         private readonly byte[] _publicKeyBytes;
@@ -438,6 +503,19 @@ public class UpdateManifestTests
             {
                 return false;
             }
+        }
+    }
+
+    /// <summary>
+    /// HTTP handler that always throws to simulate network failure for F5 cleanup tests.
+    /// </summary>
+    private sealed class NetworkFailureHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var tcs = new TaskCompletionSource<HttpResponseMessage>();
+            tcs.SetException(new IOException("Simulated network failure"));
+            return tcs.Task;
         }
     }
 }

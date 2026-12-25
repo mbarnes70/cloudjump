@@ -868,18 +868,23 @@ namespace CloudJump.App
 
                 if (update is not null)
                 {
-                    StatusLine.Text = $"Update available: {update.Version}";
-                    BootLog.Info($"[update] available: {update.Version} at {update.Url}");
+                    var updateText = update.IsForced
+                        ? $"Update required: {update.Version} (minimum version enforced)"
+                        : $"Update available: {update.Version}";
+                    StatusLine.Text = updateText;
+                    BootLog.Info($"[update] available: {update.Version} at {update.Url} (forced={update.IsForced})");
 
                     // Download the MSI (Url is validated as non-null in CheckAsync)
-                    StatusLine.Text = "Downloading update…";
+                    StatusLine.Text = update.IsForced
+                        ? "Update required — downloading…"
+                        : "Downloading update…";
                     var msiPath = await _updateService.DownloadMsiAsync(update.Url!, update.Sha256, default).ConfigureAwait(false);
 
                     if (msiPath != null)
                     {
                         StatusLine.Text = "Update downloaded. Verifying…";
                         // Install and relaunch (with consent prompt)
-                        var installed = await _updateService.InstallAndRelaunchAsync(msiPath, update.Sha256, this).ConfigureAwait(false);
+                        var installed = await _updateService.InstallAndRelaunchAsync(msiPath, update.Sha256, this, update.IsForced).ConfigureAwait(false);
                         if (installed)
                         {
                             // Application will exit and relaunch - no further action needed
