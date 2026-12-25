@@ -16,6 +16,9 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <UseWindowsForms>false</UseWindowsForms>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- FB-13: embed the app icon into the exe so TrayIcon.LoadTrayIcon()
+         ExtractIconEx() finds a real resource and the tray slot is not blank. -->
+    <ApplicationIcon>Assets\CloudJump.ico</ApplicationIcon>
     <!-- Packaging (P2-13): single source of truth for the product version.
          packaging/build-installer.ps1 reads this and stamps it into the MSI. -->
     <Version>0.1.1</Version>

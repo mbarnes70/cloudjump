@@ -111,8 +111,8 @@ public class TrayIcon : IDisposable
         }
         BootLog.Info("Tray: callback window created");
 
-        _hIcon = LoadTrayIcon();
-        _ownsIcon = _hIcon != IntPtr.Zero;
+        _hIcon = LoadTrayIcon(out bool ownsIcon);
+        _ownsIcon = _hIcon != IntPtr.Zero && ownsIcon;
 
         var nid = new NotifyIconData
         {
@@ -153,28 +153,80 @@ public class TrayIcon : IDisposable
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(IntPtr hIcon);
 
-    private static IntPtr LoadTrayIcon()
+    /// <summary>
+    /// FB-13: hardened icon loading chain. Order:
+    ///   1. ExtractIconEx on the running exe (the ApplicationIcon resource
+    ///      embedded via &lt;ApplicationIcon&gt; in the csproj) - the real icon.
+    ///   2. LoadImage on the module's embedded icon resource ("#1" = first
+    ///      icon group; the .NET SDK names the ApplicationIcon resource #1).
+    ///   3. SystemIcons.Application - shared, so the caller must NOT destroy
+    ///      it (returned via <paramref name="ownsIcon"/> = false).
+    /// Never returns IntPtr.Zero while a usable icon exists.
+    /// </summary>
+    internal static IntPtr LoadTrayIcon(out bool ownsIcon)
     {
+        ownsIcon = false;
+
+        // 1) The exe's embedded icon resource.
         try
         {
             string? path = Environment.ProcessPath;
-            if (path != null && File.Exists(path))
+            if (!string.IsNullOrEmpty(path) && File.Exists(path))
             {
                 var large = new IntPtr[1];
                 uint extracted = ExtractIconEx(path, 0, large, null, 1);
                 if (extracted > 0 && large[0] != IntPtr.Zero)
                 {
+                    ownsIcon = true;
                     return large[0];
                 }
             }
         }
         catch
         {
-            // fall through to system icon
+            // fall through to embedded-resource fallback
         }
 
-        // Fallback: the OS application icon.
-        return LoadImage(IntPtr.Zero, "main", IMAGE_ICON, 32, 32, LR_SHARED | LR_DEFAULTSIZE);
+        // 2) Embedded icon resource in the running module, by ordinal id 1
+        //    (the SDK emits the ApplicationIcon as the first icon group).
+        try
+        {
+            IntPtr hInst = GetModuleHandle(null);
+            if (hInst != IntPtr.Zero)
+            {
+                IntPtr embedded = LoadImage(hInst, "#1", IMAGE_ICON, 32, 32, LR_SHARED | LR_DEFAULTSIZE);
+                if (embedded != IntPtr.Zero)
+                {
+                    // LR_SHARED: the icon must not be destroyed by the caller.
+                    ownsIcon = false;
+                    return embedded;
+                }
+            }
+        }
+        catch
+        {
+            // fall through to the system icon
+        }
+
+        // 3) Last resort: the OS application icon. Shared handle; never
+        //    destroy it. SystemIcons.Application is a usable, non-zero icon
+        //    on every supported Windows version, so the chain only returns
+        //    Zero in the (unsupported) case where even this is unavailable.
+        try
+        {
+            IntPtr sys = System.Drawing.SystemIcons.Application.Handle;
+            if (sys != IntPtr.Zero)
+            {
+                ownsIcon = false;
+                return sys;
+            }
+        }
+        catch
+        {
+            // No system icon available either; return Zero.
+        }
+
+        return IntPtr.Zero;
     }
 
     private const int GWLP_WNDPROC = -4;
