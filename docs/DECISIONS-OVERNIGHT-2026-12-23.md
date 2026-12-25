@@ -810,3 +810,33 @@ retried after a timeout. Next: user test spin -> feedback round.
   until verified at completion.
 - No commits of worker code this tick (nothing verified-complete landed);
   frozen walls (Uia/Input/Brain/Safety) diff EMPTY; local == origin/main.
+
+## D-39 (2026-12-24 ~20:30-21:00) — v0.1.1 user-trial feedback triaged: 3 P0 tasks filed; F3-F5 updater hygiene verified+committed e9c0c24
+- USER TEST SPIN LANDED: docs/FEEDBACK-V1.1-TRIAL-2026-12-24.md (commit 0d6ac51,
+  parallel session) — FB-10..FB-19 with code-verified root causes. Standing rule:
+  this batch is worked BEFORE any C/D expansion.
+- t_d7c1398a (F3, updater audit F3-F5) VERIFIED + committed e9c0c24: isolated
+  worktree (0d6ac51 + F3 diff) build 0w/0e, App.Tests 95/95 GREEN (93 - 12
+  UpdateManifestTests + 14 UpdateServiceTests; F2 regression + fail-closed tests
+  preserved; 2 dead-record tests dropped with the deleted UpdateManifest type).
+  Dead-stub claim confirmed independently (zero refs at HEAD outside docs). F5
+  .tmp cleanup covers the catch path; hash-mismatch path already deleted.
+  Orchestrator polish: MainWindow indent repair + dead ternary removed.
+- P0 tasks filed (board dedupe checked — no FB-1x tasks existed):
+  * t_4810a071 FB-17 crash-on-update-check (F3): async void +
+    ConfigureAwait(false) cross-thread UI writes; fix handler + audit ALL async
+    void handlers + crash logger. Walls: App + App.Tests only.
+  * t_ba915740 FB-16a voice download always fails (F1): verify b5907 pin
+    (size/sha/ZIP layout) vs reality, fix catalog/downloader, keep fail-closed.
+    Walls: Voice project + tests only; NO packaging (16b is separate).
+  * t_67cceb1a FB-18 'open notepad' does nothing (F4, light): code-level trace
+    of fresh-install defaults (fake provider + DryRun) + e2e-smoke.ps1 +
+    findings doc. NO src/ edits; orchestrator runs VM/live steps.
+- F2's coordinate REDO (t_fc047ae5, 1.4h running) CONTINUES: test-only scope
+  (Brain.Tests + FixtureApp + proposal doc), zero file overlap with the FB
+  tasks; it predates the feedback doc. 'FB before C/D expansion' is honored
+  for all NEW work (the three P0s dispatched immediately).
+- Remaining FB items (FB-11/12/13/14/15/16b/16c/19) NOT filed yet — deliberate:
+  FB-12/15/16c/19 all serialize on MainWindow.xaml; FB-14 is proposal-first
+  (user sign-off); FB-16b depends on 16a; FB-13 waits for a free non-App slot.
+- Roster: F1 FB-16a, F2 coordinate REDO, F3 FB-17, F4 FB-18.
