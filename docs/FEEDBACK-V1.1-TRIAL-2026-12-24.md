@@ -182,3 +182,7 @@ voice works). Serialize UI changes with FB-12/FB-15.
 1. **FB-16b/FB-10:** whisper ships IN the MSI by default and is removed on uninstall; the only user choice is the voice model, default = small. => Option A bundling (t_5572fcca) + setup-time model picker (t_3543a700). ARM64 bundling deferred (x64-only pinned asset).
 2. **FB-14:** proposed plain-language labels approved as written (t_422d64cf).
 3. **FB-18 F5:** endpoint becomes a provider dropdown (OpenAI, Anthropic, Gemini, + custom entry, + local qwen4 marked "(dev)" while in active development) (t_74fa0023).
+
+## FB-18-F5 — LLM endpoint provider dropdown + custom option (P1, USER-APPROVED)
+
+OPEN FOLLOW-UP (user, 2026-12-25): decide when to remove the local qwen4 dev endpoint from the provider dropdown.
