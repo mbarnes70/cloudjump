@@ -50,6 +50,7 @@ public class OnboardingFlowTests
     {
         Assert.Equal("What CloudJump does", OnboardingStepNames.GetTitle(OnboardingStep.Welcome));
         Assert.Equal("Pick a planner", OnboardingStepNames.GetTitle(OnboardingStep.Provider));
+        Assert.Equal("Voice input model", OnboardingStepNames.GetTitle(OnboardingStep.VoiceModel));
         Assert.Equal("Session modes — what each does", OnboardingStepNames.GetTitle(OnboardingStep.Modes));
         Assert.Equal("Privacy & your first dry-run", OnboardingStepNames.GetTitle(OnboardingStep.DryRunPrimer));
         Assert.Equal("?", OnboardingStepNames.GetTitle((OnboardingStep)99));
@@ -99,5 +100,70 @@ public class OnboardingFlowTests
         Assert.True(script[2].ToolCalls.Count > 0);
         Assert.Equal("done", script[2].ToolCalls[0].Name);
         Assert.Equal("stop", script[2].FinishReason);
+    }
+
+    // === FB-16b-B: voice model selection tests ===
+
+    [Fact]
+    public void WhisperModelCatalog_SmallIsDefaultAndFirst()
+    {
+        var all = CloudJump.Voice.WhisperModelCatalog.All;
+        Assert.Equal(2, all.Count);
+        // Small must be the first entry (display order) and marked as default.
+        Assert.True(all[0].IsDefault);
+        Assert.Equal("small", all[0].Key);
+        Assert.False(all[1].IsDefault);
+        Assert.Equal("turbo", all[1].Key);
+    }
+
+    [Fact]
+    public void WhisperModelCatalog_GetResolvesKnownKeys()
+    {
+        var small = CloudJump.Voice.WhisperModelCatalog.Get("small");
+        Assert.Equal("small", small.Key);
+        Assert.Equal("ggml-small.bin", small.FileName);
+
+        var turbo = CloudJump.Voice.WhisperModelCatalog.Get("turbo");
+        Assert.Equal("turbo", turbo.Key);
+        Assert.Equal("ggml-large-v3-turbo.bin", turbo.FileName);
+
+        // Case-insensitive
+        var smallUpper = CloudJump.Voice.WhisperModelCatalog.Get("SMALL");
+        Assert.Equal("small", smallUpper.Key);
+    }
+
+    [Fact]
+    public void WhisperModelCatalog_GetThrowsOnUnknownKey()
+    {
+        Assert.Throws<System.Collections.Generic.KeyNotFoundException>(
+            () => CloudJump.Voice.WhisperModelCatalog.Get("unknown"));
+    }
+
+    [Fact]
+    public void WhisperModelCatalog_SizesArePositiveAndOrdered()
+    {
+        var all = CloudJump.Voice.WhisperModelCatalog.All;
+        foreach (var model in all)
+            Assert.True(model.SizeBytes > 0, $"{model.Key} size must be positive");
+        // Small should be smaller than turbo.
+        Assert.True(all[0].SizeBytes < all[1].SizeBytes,
+            $"small ({all[0].SizeBytes}) should be < turbo ({all[1].SizeBytes})");
+    }
+
+    [Fact]
+    public void VoiceSettings_ModelPersistsRoundTrip()
+    {
+        // Round-trip: set turbo, save, load, verify.
+        var settings = new AppSettings();
+        settings.Voice.Model = WhisperModel.Turbo;
+
+        var json = System.Text.Json.JsonSerializer.Serialize(settings);
+        var loaded = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json)!;
+
+        Assert.Equal(WhisperModel.Turbo, loaded.Voice.Model);
+
+        // Default is Small when nothing is set.
+        var fresh = new AppSettings();
+        Assert.Equal(WhisperModel.Small, fresh.Voice.Model);
     }
 }

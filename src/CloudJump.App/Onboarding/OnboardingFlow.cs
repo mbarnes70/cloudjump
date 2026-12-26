@@ -11,8 +11,9 @@ public enum OnboardingStep
 {
     Welcome = 0,
     Provider = 1,
-    Modes = 2,
-    DryRunPrimer = 3
+    VoiceModel = 2,
+    Modes = 3,
+    DryRunPrimer = 4
 }
 
 public static class OnboardingStepNames
@@ -21,6 +22,7 @@ public static class OnboardingStepNames
     {
         OnboardingStep.Welcome => "What CloudJump does",
         OnboardingStep.Provider => "Pick a planner",
+        OnboardingStep.VoiceModel => "Voice input model",
         OnboardingStep.Modes => "Session modes — what each does",
         OnboardingStep.DryRunPrimer => "Privacy & your first dry-run",
         _ => "?",
