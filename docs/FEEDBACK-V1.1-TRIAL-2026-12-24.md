@@ -178,3 +178,7 @@ voice works). Serialize UI changes with FB-12/FB-15.
    execute anything, the UI must say so loudly (onboarding task).
 3. **async void + ConfigureAwait(false) audit** (FB-17) becomes a standing
    review item for every UI-handler PR.
+## User decisions (2026-12-25, D-40) — all three gated items answered
+1. **FB-16b/FB-10:** whisper ships IN the MSI by default and is removed on uninstall; the only user choice is the voice model, default = small. => Option A bundling (t_5572fcca) + setup-time model picker (t_3543a700). ARM64 bundling deferred (x64-only pinned asset).
+2. **FB-14:** proposed plain-language labels approved as written (t_422d64cf).
+3. **FB-18 F5:** endpoint becomes a provider dropdown (OpenAI, Anthropic, Gemini, + custom entry, + local qwen4 marked "(dev)" while in active development) (t_74fa0023).
