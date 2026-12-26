@@ -13,24 +13,48 @@ namespace CloudJump.Core.Settings;
 public static class WhisperServerPathResolver
 {
     /// <summary>
-    /// Resolution rule: a non-blank configured path always wins, trimmed.
-    /// A blank configured value falls back to the canonical install path
-    /// when that file exists; otherwise it stays empty, which leaves voice
-    /// in the existing "voice: unavailable" path — a machine without whisper
-    /// gets a clean status, never a crash and never a fabricated path.
+    /// Resolution rule (check order is fixed and documented — FB-16b-A):
+    /// 1. A non-blank configured path always wins, trimmed, even if the
+    ///    file is missing.
+    /// 2. A blank configured value falls back to the canonical install
+    ///    path (%LOCALAPPDATA%\CloudJump\whisper) when that file exists.
+    /// 3. Then the bundled path (the MSI-shipped copy, injected by the App
+    ///    layer — see 4) is used when that file exists. A user-updated
+    ///    download in the canonical dir therefore beats the shipped copy.
+    /// If no candidate exists, the result stays empty, which leaves voice
+    /// in the existing "voice: unavailable" path — a machine without
+    /// whisper gets a clean status, never a crash and never a fabricated
+    /// path (P2-40 contract intact).
     /// </summary>
     /// <param name="configuredPath">The persisted setting value (may be null/blank).</param>
     /// <param name="localAppDataRoot">
     /// Root under which the canonical layout is looked up; defaults to the
     /// machine's %LOCALAPPDATA%. Inject a temp dir in tests.
     /// </param>
-    public static string Resolve(string? configuredPath, string? localAppDataRoot = null)
+    /// <param name="bundledPath">
+    /// FB-16b-A: full path of the MSI-bundled server
+    /// (<c>AppContext.BaseDirectory\whisper\whisper-server.exe</c>), computed
+    /// by the App layer and injected here (Core stays pure — it never
+    /// inspects its own base directory). Optional and defaulting to null:
+    /// a blank value is ignored, so all pre-FB-16b call sites behave
+    /// exactly as before.
+    /// </param>
+    public static string Resolve(
+        string? configuredPath,
+        string? localAppDataRoot = null,
+        string? bundledPath = null)
     {
         if (!string.IsNullOrWhiteSpace(configuredPath))
             return configuredPath.Trim();
 
         var canonical = CanonicalServerPath(localAppDataRoot);
-        return File.Exists(canonical) ? canonical : string.Empty;
+        if (File.Exists(canonical))
+            return canonical;
+
+        if (!string.IsNullOrWhiteSpace(bundledPath) && File.Exists(bundledPath))
+            return bundledPath;
+
+        return string.Empty;
     }
 
     /// <summary>

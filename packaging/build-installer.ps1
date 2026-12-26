@@ -8,6 +8,15 @@
       1. dotnet tool restore        (WiX v5 CLI from packaging/dotnet-tools.json)
       2. read <Version> from src/CloudJump.App/CloudJump.App.csproj  (single source of truth)
       3. dotnet publish CloudJump.App (win-x64, self-contained) -> packaging/out/publish
+      3b. stage the pinned whisper.cpp server (FB-16b-A; x64 only; the
+          pinned asset is x64-only, so build-arm64-installer.ps1 has no such
+          step and arm64 installs keep the download path, D-40):
+          download the pinned ZIP, verify SHA-256 + exact size against the
+          catalog constants in src/CloudJump.Voice/WhisperServerCatalog.cs
+          (fail-closed), extract the runtime set (all *.dll +
+          whisper-server.exe, best CPU dispatch) under publish\whisper\
+          - harvested like any other publish file, so MSI uninstall removes
+          it (model files under %LOCALAPPDATA% are out of scope).
       4. harvest publish output    -> packaging/out/Components.wxs
          (one component per file; stable GUIDs derived from relative paths so
           rebuilds keep stable component identities for upgrade/repair)
@@ -110,6 +119,88 @@ if (-not $SkipPublish) {
     Write-Host '[3/6] Skipping publish (-SkipPublish).'
     if (-not (Test-Path $publishDir)) { throw "publish output not found: $publishDir (run without -SkipPublish)" }
 }
+
+# --- 3b. Stage bundled whisper server (FB-16b-A; x64 only, D-40) --------------
+# Download the pinned whisper.cpp release ZIP, verify SHA-256 + exact size
+# against the LIVE asset before trusting the pin (fail-closed: a mismatched
+# asset aborts the build instead of shipping a broken MSI), and extract the
+# runtime set (all *.dll + whisper-server.exe - best CPU dispatch, one pinned
+# asset per the proposal recommendation) under whisper\ in the publish output.
+# The harvest step below picks it up with stable GUIDs, so MSI uninstall
+# removes it. The arm64 installer (build-arm64-installer.ps1) has no such
+# step: the pinned asset is x64-only, and arm64 installs keep the existing
+# download path. Runs even with -SkipPublish so a reused publish dir always
+# carries the bundle.
+Write-Host "      staging bundled whisper server (FB-16b-A; x64 only; arm64 keeps the download path, D-40)..."
+$catalogCs   = Join-Path $repoRoot 'src\CloudJump.Voice\WhisperServerCatalog.cs'
+$catalogText = Get-Content -Raw $catalogCs
+if ($catalogText -notmatch 'ServerSha256\s*=\s*"([0-9a-f]{64})"') {
+    throw 'Could not read pinned SHA-256 from WhisperServerCatalog.cs'
+}
+$whisperSha = $Matches[1]
+if ($catalogText -notmatch 'ServerDownloadUrl\s*=\s*"([^"]+)"') {
+    throw 'Could not read download URL from WhisperServerCatalog.cs'
+}
+$whisperUrl = $Matches[1]
+if ($catalogText -notmatch 'ServerSizeBytes\s*=\s*(\d[\d_]*)') {
+    throw 'Could not read pinned size from WhisperServerCatalog.cs'
+}
+$whisperSize = [long]($Matches[1] -replace '_', '')
+
+$whisperZip    = Join-Path $outDir 'whisper-bin-x64.zip'
+$whisperTarget = Join-Path $publishDir 'whisper'
+$whisperExe    = Join-Path $whisperTarget 'whisper-server.exe'
+
+# Download, but skip when a hash-verified cache already sits in out/.
+# (The gate below re-verifies cached files too, so a stale cache never passes.)
+if (-not (Test-Path $whisperZip)) {
+    Write-Host "      downloading $whisperUrl ..."
+    Invoke-WebRequest -Uri $whisperUrl -OutFile $whisperZip -UseBasicParsing
+}
+
+# Fail-closed gate against the LIVE asset: SHA-256 + exact size.
+$liveHash = (Get-FileHash -Path $whisperZip -Algorithm SHA256).Hash.ToLowerInvariant()
+$liveSize = (Get-Item $whisperZip).Length
+if ($liveHash -ne $whisperSha) {
+    throw "whisper ZIP SHA-256 mismatch: live $liveHash vs pinned $whisperSha - aborting"
+}
+if ($liveSize -ne $whisperSize) {
+    throw "whisper ZIP size mismatch: live $liveSize vs pinned $whisperSize - aborting"
+}
+Write-Host "      pinned asset verified (sha256 $whisperSha, $liveSize bytes)"
+
+# Extract the runtime set. The ZIP keeps every file under a single leading
+# Release/ segment (the downloader in WhisperServerDownloader strips the same
+# prefix); take all *.dll + whisper-server.exe, skip the 25 tool exes and
+# subdirectories.
+if (Test-Path $whisperTarget) { Remove-Item -Recurse -Force $whisperTarget }
+New-Item -ItemType Directory -Force -Path $whisperTarget | Out-Null
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [System.IO.Compression.ZipFile]::OpenRead($whisperZip)
+try {
+    foreach ($entry in $archive.Entries) {
+        if ($entry.FullName.EndsWith('/')) { continue }
+        $parts = $entry.FullName -split '/'
+        if ($parts.Count -ne 2 -or $parts[0] -ine 'Release') {
+            throw "Unexpected layout in whisper ZIP: $($entry.FullName) (expected single-level Release/<file>)"
+        }
+        $name = $parts[1]
+        if ($name -eq 'whisper-server.exe' -or $name -like '*.dll') {
+            # Stream-copy (PS 5.1's ZipArchiveEntry facade lacks ExtractToFile).
+            $src = $entry.Open()
+            try {
+                $dst = [System.IO.File]::Create((Join-Path $whisperTarget $name))
+                try { $src.CopyTo($dst) } finally { $dst.Dispose() }
+            } finally { $src.Dispose() }
+        }
+    }
+} finally { $archive.Dispose() }
+
+if (-not (Test-Path $whisperExe)) {
+    throw 'whisper-server.exe missing after extract - bundle staging failed'
+}
+$staged = @(Get-ChildItem -Path $whisperTarget -File | Sort-Object Name)
+Write-Host ("      staged " + $staged.Count + " whisper files under whisper\: " + (($staged.Name) -join ', '))
 
 # --- 4. Harvest publish output -> Components.wxs ------------------------------
 Write-Host '[4/6] Harvesting publish output into Components.wxs...'

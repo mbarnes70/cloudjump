@@ -48,6 +48,91 @@ public class WhisperServerPathResolverTests
     }
 
     [Fact]
+    public void Resolve_BlankConfigured_BundledPath_IsThirdFallback_WhenPresent()
+    {
+        using var root = TempDir.Create();
+        var bundled = Path.Combine(root.Path, "bundled", "whisper", ExeName);
+        Directory.CreateDirectory(Path.GetDirectoryName(bundled)!);
+        File.WriteAllText(bundled, "");
+
+        // Blank configured + canonical missing + bundled present:
+        // the bundled (MSI-shipped) copy is returned.
+        Assert.Equal(
+            bundled,
+            WhisperServerPathResolver.Resolve("", root.Path, bundledPath: bundled));
+        Assert.Equal(
+            bundled,
+            WhisperServerPathResolver.Resolve(null, root.Path, bundledPath: bundled));
+    }
+
+    [Fact]
+    public void Resolve_BlankConfigured_BundledPathMissing_ReturnsEmpty()
+    {
+        using var root = TempDir.Create();
+        var bundled = Path.Combine(root.Path, "no-such-dir", "whisper-server.exe");
+
+        // Nothing exists anywhere (canonical missing, bundled missing):
+        // stays empty — P2-40 contract intact, no fabricated path.
+        Assert.Equal(
+            string.Empty,
+            WhisperServerPathResolver.Resolve("", root.Path, bundledPath: bundled));
+        Assert.Equal(
+            string.Empty,
+            WhisperServerPathResolver.Resolve(null, root.Path, bundledPath: null));
+    }
+
+    [Fact]
+    public void Resolve_ConfiguredPath_WinsOverCanonicalAndBundled()
+    {
+        using var root = TempDir.Create();
+        var canonical = Path.Combine(root.Path, "CloudJump", "whisper", ExeName);
+        Directory.CreateDirectory(Path.GetDirectoryName(canonical)!);
+        File.WriteAllText(canonical, "");
+        var bundled = Path.Combine(root.Path, "bundled", "whisper", ExeName);
+        Directory.CreateDirectory(Path.GetDirectoryName(bundled)!);
+        File.WriteAllText(bundled, "");
+        var configured = Path.Combine(root.Path, "elsewhere", "my-whisper.exe");
+
+        // All three candidates exist — the configured path still wins.
+        Assert.Equal(
+            configured,
+            WhisperServerPathResolver.Resolve(configured, root.Path, bundledPath: bundled));
+    }
+
+    [Fact]
+    public void Resolve_BlankConfigured_Canonical_WinsOverBundled()
+    {
+        using var root = TempDir.Create();
+        var canonical = Path.Combine(root.Path, "CloudJump", "whisper", ExeName);
+        Directory.CreateDirectory(Path.GetDirectoryName(canonical)!);
+        File.WriteAllText(canonical, "");
+        var bundled = Path.Combine(root.Path, "bundled", "whisper", ExeName);
+        Directory.CreateDirectory(Path.GetDirectoryName(bundled)!);
+        File.WriteAllText(bundled, "");
+
+        // A user-updated download in the canonical dir beats the shipped
+        // copy (check order: configured -> canonical -> bundled).
+        Assert.Equal(
+            canonical,
+            WhisperServerPathResolver.Resolve("", root.Path, bundledPath: bundled));
+    }
+
+    [Fact]
+    public void Resolve_BlankBundledPath_BehavesLikeOmitted()
+    {
+        using var root = TempDir.Create();
+
+        // A null/blank bundledPath is ignored, so the legacy two-argument
+        // behavior is byte-for-byte unchanged for pre-FB-16b call sites.
+        Assert.Equal(
+            string.Empty,
+            WhisperServerPathResolver.Resolve("", root.Path, bundledPath: null));
+        Assert.Equal(
+            string.Empty,
+            WhisperServerPathResolver.Resolve("", root.Path, bundledPath: "   "));
+    }
+
+    [Fact]
     public void CanonicalServerPath_UsesInjectedRoot_NotRealLocalAppData()
     {
         using var root = TempDir.Create();
