@@ -37,23 +37,27 @@
                         <TextBlock Text="LLM (Planner)" Foreground="#FFCCCCCC" FontSize="12" FontWeight="Medium" />
 
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                            <TextBlock Text="Endpoint:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
+                            <TextBlock Text="LLM Provider:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
+                            <ComboBox x:Name="LlmProviderCombo" Width="180"
+                                      SelectionChanged="OnLlmProviderSelectionChanged"
+                                      ToolTipService.ToolTip="Select the LLM provider. Built-in presets include OpenAI, Anthropic, Google Gemini, and local qwen4 (dev). Custom allows any endpoint URL." />
                             <TextBox x:Name="LlmEndpointBox" Width="300" MaxLength="300"
+                                     Visibility="Collapsed"
                                      LostFocus="OnSettingsLostFocus"
-                                     ToolTipService.ToolTip="OpenAI-compatible base URL (e.g. http://192.168.5.70:8096/v1). Saved to settings on change." />
+                                     ToolTipService.ToolTip="Custom endpoint URL. Shown when 'Custom...' is selected in the provider dropdown." />
                         </StackPanel>
 
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                                                    <TextBlock Text="Model:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
-                                                    <ComboBox x:Name="LlmModelCombo" Width="200"
-                                                              IsEditable="True" LostFocus="OnSettingsLostFocus"
-                                                              ToolTipService.ToolTip="Planner model name. Populated from {endpoint}/v1/models. Saved to settings on change." />
-                                                    <Button x:Name="RefreshModelsButton" Content="Refresh" MinWidth="72" VerticalAlignment="Center"
-                                                            Click="OnRefreshModelsClicked"
-                                                            ToolTipService.ToolTip="Query {endpoint}/v1/models to populate the dropdown." />
-                                                    <TextBlock x:Name="LlmModelFetchStatus" Text="⬤" Foreground="#FF888888" VerticalAlignment="Center" FontSize="16"
-                                                               ToolTipService.ToolTip="Model fetch status. Hover for details." />
-                                                </StackPanel>
+                            <TextBlock Text="Model:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
+                            <ComboBox x:Name="LlmModelCombo" Width="200"
+                                      IsEditable="True" LostFocus="OnSettingsLostFocus"
+                                      ToolTipService.ToolTip="Planner model name. Populated from {endpoint}/v1/models. Saved to settings on change." />
+                            <Button x:Name="RefreshModelsButton" Content="Refresh" MinWidth="72" VerticalAlignment="Center"
+                                    Click="OnRefreshModelsClicked"
+                                    ToolTipService.ToolTip="Query {endpoint}/v1/models to populate the dropdown." />
+                            <TextBlock x:Name="LlmModelFetchStatus" Text="⬤" Foreground="#FF888888" VerticalAlignment="Center" FontSize="16"
+                                       ToolTipService.ToolTip="Model fetch status. Hover for details." />
+                        </StackPanel>
 
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <TextBlock Text="API Key:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
@@ -146,7 +150,7 @@
                            ToolTipService.ToolTip="Active session mode — always shown so you never wonder whether a typed command will execute." />
                 <Button x:Name="ChangeModeButton" Content="Change mode…" MinWidth="92" Margin="6,0,0,0"
                         VerticalAlignment="Center" Click="OnChangeModeButtonClicked"
-                        ToolTipService.ToolTip="Open Settings → Session Mode to switch between DryRun / Guide / Background / Drive." />
+                        ToolTipService.ToolTip="Open Settings → Session Mode to switch modes: Rehearse, Explain, Quiet mode, Hands-on." />
             </StackPanel>
         </Grid>
 
@@ -189,15 +193,22 @@
                     <!-- Session Mode Selector -->
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <TextBlock Text="Session Mode:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="100" />
+                        <!-- FB-14 §4.3: plain-language labels (engineer name kept in the
+                             Tag so parsing/persistence stay unchanged) + per-item tooltips
+                             carrying the §3 subtitle + mechanism detail. -->
                         <ComboBox x:Name="ModeCombo" Width="160" SelectionChanged="OnModeSelectionChanged"
-                                  ToolTipService.ToolTip="DryRun = plan only; Background = act via UIA (pointer stays put); Guide = explain only; Drive = real input (requires opt-in).">
-                            <ComboBoxItem Content="DryRun" Tag="DryRun" />
-                            <ComboBoxItem Content="Background" Tag="Background" />
-                            <ComboBoxItem Content="Guide" Tag="Guide" />
-                            <ComboBoxItem Content="Drive" Tag="Drive" />
+                                  ToolTipService.ToolTip="Choose how CloudJump acts. Hover each mode for details. Default: Rehearse.">
+                            <ComboBoxItem Content="Rehearse (DryRun)" Tag="DryRun"
+                                          ToolTipService.ToolTip="Shows what it would do, step by step — touches nothing on your PC. Plans are recorded, never executed. The safe default." />
+                            <ComboBoxItem Content="Quiet mode (Background)" Tag="Background"
+                                          ToolTipService.ToolTip="Uses Windows accessibility (UIA) to act inside the target app. Your pointer never moves. Safest way to get real work done." />
+                            <ComboBoxItem Content="Explain (Guide)" Tag="Guide"
+                                          ToolTipService.ToolTip="Watches your screen and talks you through it — read-only, never acts." />
+                            <ComboBoxItem Content="Hands-on (Drive)" Tag="Drive"
+                                          ToolTipService.ToolTip="Sends real mouse and keyboard input. Requires the 'Enable real input' checkbox below. Only for apps Quiet mode can't reach." />
                         </ComboBox>
                         <CheckBox x:Name="DriveOptInCheck" Content="Drive Opt-In" VerticalAlignment="Center"
-                                  ToolTipService.ToolTip="Enable Drive mode (real mouse/keyboard input). Required for Drive selection above."
+                                  ToolTipService.ToolTip="Allow Hands-on (Drive) mode: CloudJump will move your real mouse and type on your real keyboard. Off = cannot select Drive."
                                   Checked="OnDriveOptInChanged" Unchecked="OnDriveOptInChanged" />
                     </StackPanel>
 

@@ -81,6 +81,8 @@ namespace CloudJump.App
 
         // Suppresses SelectionChanged handlers while programmatically initializing UI state.
         private bool _suppressModeEvents;
+        // Guards the LLM provider combo against firing during initialization.
+        private bool _suppressLlmProviderEvents;
         // Guards the saving settings handlers (OnVoiceSettingsLostFocus / OnUpdateCheckChanged)
         // against PROGRAMMATIC UI updates during InitializeSettingsUi. Without this, the
         // combo's SelectionChanged fires while the window is still constructing, saving
@@ -335,8 +337,8 @@ namespace CloudJump.App
             _suppressSettingsEvents = true;
             try
             {
-                // Connections UI (V1.1 FB-4/FB-6)
-                LlmEndpointBox.Text = _endpoint;
+                // Connections UI (V1.1 FB-4/FB-6, F5 provider dropdown)
+                PopulateLlmProviderCombo();
                 LlmModelCombo.Text = _model;
                 TtsEndpointBox.Text = _settings.Connections.TtsEndpoint;
 
@@ -375,7 +377,10 @@ namespace CloudJump.App
                 SttEndpointBox.Text = settings.Voice.SttEndpoint;
                 // P2-40: prefill an empty server path with the canonical
                 // install location when it exists (stays empty otherwise).
-                WhisperServerExeBox.Text = WhisperServerPathResolver.Resolve(settings.Voice.ServerExecutablePath);
+                // FB-16b-A: the MSI-bundled copy (App-computed) is the
+                // additive third fallback — check order configured ->
+                // canonical -> bundled; downloads still beat bundled.
+                WhisperServerExeBox.Text = WhisperServerPathResolver.Resolve(settings.Voice.ServerExecutablePath, bundledPath: BundledWhisperServerPath());
                 UpdateServerPathLabel();
                 SelectComboByTag(WhisperModelCombo, settings.Voice.Model.ToString());
 
@@ -417,6 +422,109 @@ namespace CloudJump.App
             }
         }
 
+        /// <summary>
+        /// Populates the LLM provider ComboBox with built-in presets.
+        /// Selects the preset matching the current endpoint URL, or falls back
+        /// to "Custom..." and prefills the custom TextBox.
+        /// </summary>
+        private void PopulateLlmProviderCombo()
+        {
+            _suppressLlmProviderEvents = true;
+            try
+            {
+                LlmProviderCombo.Items.Clear();
+                foreach (var preset in LlmProviderPreset.BuiltInPresets)
+                {
+                    LlmProviderCombo.Items.Add(new ComboBoxItem
+                    {
+                        Content = preset.Name,
+                        Tag = preset.Url,
+                    });
+                }
+
+                // Select the preset that matches the current endpoint, or "Custom..."
+                string currentEndpoint = _endpoint;
+                bool found = false;
+                foreach (var item in LlmProviderCombo.Items.OfType<ComboBoxItem>())
+                {
+                    if (string.Equals(item.Tag as string, currentEndpoint, StringComparison.OrdinalIgnoreCase))
+                    {
+                        LlmProviderCombo.SelectedItem = item;
+                        found = true;
+                        break;
+                    }
+                }
+
+                if (!found)
+                {
+                    // Select "Custom..." and prefill the text box
+                    foreach (var item in LlmProviderCombo.Items.OfType<ComboBoxItem>())
+                    {
+                        if (string.Equals(item.Content as string, "Custom...", StringComparison.OrdinalIgnoreCase))
+                        {
+                            LlmProviderCombo.SelectedItem = item;
+                            break;
+                        }
+                    }
+                    if (!string.IsNullOrWhiteSpace(currentEndpoint))
+                    {
+                        LlmEndpointBox.Text = currentEndpoint;
+                    }
+                    LlmEndpointBox.Visibility = Visibility.Visible;
+                }
+            }
+            finally
+            {
+                _suppressLlmProviderEvents = false;
+            }
+        }
+
+        /// <summary>
+        /// Handles selection changes in the LLM provider dropdown.
+        /// When a built-in preset is selected, hides the custom TextBox.
+        /// When "Custom..." is selected, shows the custom TextBox for
+        /// free-text endpoint entry.
+        /// </summary>
+        private void OnLlmProviderSelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppressLlmProviderEvents) return;
+
+            var selected = LlmProviderCombo.SelectedItem as ComboBoxItem;
+            string? url = selected?.Tag as string;
+
+            if (string.IsNullOrEmpty(url))
+            {
+                // "Custom..." selected — show the free-text box
+                LlmEndpointBox.Visibility = Visibility.Visible;
+                LlmEndpointBox.Focus(Microsoft.UI.Xaml.FocusState.Programmatic);
+            }
+            else
+            {
+                // Built-in preset selected — hide the free-text box
+                LlmEndpointBox.Visibility = Visibility.Collapsed;
+                LlmEndpointBox.Text = "";
+                _endpoint = url;
+                SaveLlmEndpoint();
+            }
+        }
+
+        private void SaveLlmEndpoint()
+        {
+            _suppressSettingsEvents = true;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(_endpoint))
+                {
+                    _settings.Connections.LlmEndpoint = _endpoint.Trim();
+                    _configStore.Save(_settings);
+                }
+            }
+            finally
+            {
+                _suppressSettingsEvents = false;
+            }
+        }
+
         private static SessionMode? TryParseMode(string? tag) => tag?.ToLowerInvariant() switch
         {
             "dryrun" => SessionMode.DryRun,
@@ -445,7 +553,7 @@ namespace CloudJump.App
                     try { SelectModeItem(comp.Safety.Mode.ToString()); }
                     finally { _suppressModeEvents = false; }
                     StatusLine.Text = mode == SessionMode.Drive
-                        ? "Drive requires the Drive opt-in checkbox (explicit opt-in per DESIGN §6.3)."
+                        ? $"{SessionModeDescriptions.Label(SessionMode.Drive)} requires the Drive opt-in checkbox (explicit opt-in per DESIGN §6.3)."
                         : "Mode change rejected by SafetyService.";
                     return;
                 }
@@ -453,7 +561,7 @@ namespace CloudJump.App
 
             _defaultMode = mode.Value;
             PersistMode(_defaultMode);
-            StatusLine.Text = $"Session mode: {_defaultMode}" + (SessionModeDescriptions.IsNoOp(_defaultMode) ? " (plan-only — nothing executes)" : " (executes)");
+            StatusLine.Text = $"Session mode: {SessionModeDescriptions.Label(_defaultMode)}" + (SessionModeDescriptions.IsNoOp(_defaultMode) ? " (plan-only — nothing executes)" : " (executes)");
             UpdateModeIndicator();
         }
 
@@ -471,7 +579,7 @@ namespace CloudJump.App
                 _suppressModeEvents = true;
                 try { SelectModeItem("DryRun"); }
                 finally { _suppressModeEvents = false; }
-                StatusLine.Text = "Drive opt-in removed — back to DryRun (plan-only — nothing executes).";
+                StatusLine.Text = $"Drive opt-in removed — back to {SessionModeDescriptions.Label(SessionMode.DryRun)} (plans only, nothing runs).";
             }
             UpdateModeIndicator();
         }
@@ -661,6 +769,15 @@ namespace CloudJump.App
 
         private VoiceComposition? _voice;
 
+        /// <summary>FB-16b-A: full path of the MSI-bundled whisper server
+        /// copy (staged under <c>whisper\</c> in the install dir by
+        /// packaging/build-installer.ps1; absent on dev/ZIP builds, where
+        /// the resolver simply falls through to the canonical check).
+        /// Computed here in the App layer and injected into the pure Core
+        /// resolver — Core never inspects its own base directory.</summary>
+        private static string BundledWhisperServerPath()
+            => Path.Combine(AppContext.BaseDirectory, "whisper", "whisper-server.exe");
+
         private async void OnEnableVoiceClicked(object sender, RoutedEventArgs e)
         {
             // Tear down any previous composition first (idempotent re-enable).
@@ -680,7 +797,7 @@ namespace CloudJump.App
                 // FB-16c: language from the dropdown tag (ISO code, "" = auto).
                 settings.Voice.SttLanguage = CurrentSttLanguageCode();
                 settings.Voice.SttEndpoint = SttEndpointBox.Text.Trim();
-                var serverPath = WhisperServerPathResolver.Resolve(WhisperServerExeBox.Text.Trim());
+                var serverPath = WhisperServerPathResolver.Resolve(WhisperServerExeBox.Text.Trim(), bundledPath: BundledWhisperServerPath());
                 settings.Voice.ServerExecutablePath = serverPath;
                 WhisperServerExeBox.Text = serverPath;
                 _configStore.Save(settings);
@@ -888,6 +1005,8 @@ namespace CloudJump.App
 
                 string path = await downloader.DownloadAsync(modelInfo, destDir, progress);
 
+                BootLog.Info($"[voice] model downloaded: {modelInfo.Key} ({modelInfo.FileName}) -> {path}");
+
                 // Update the UI
                 _uiQueue.TryEnqueue(() =>
                 {
@@ -898,6 +1017,7 @@ namespace CloudJump.App
             }
             catch (OperationCanceledException)
             {
+                BootLog.Info($"[voice] model download cancelled: {modelInfo.Key}");
                 _uiQueue.TryEnqueue(() =>
                 {
                     VoiceStatusLabel.Text = "download cancelled";
@@ -907,6 +1027,9 @@ namespace CloudJump.App
             }
             catch (Exception ex)
             {
+                // FB-16b-B: log download failures to boot.log (fail-closed: no
+                // partial files — ModelDownloader deletes the temp file itself).
+                BootLog.Info($"[voice] model download failed: {modelInfo.Key}: {Scrub(ex.Message)}");
                 _uiQueue.TryEnqueue(() =>
                 {
                     VoiceStatusLabel.Text = "download failed";
@@ -1197,20 +1320,44 @@ namespace CloudJump.App
             BootLog.Info($"[onboarding] ShowOnboardingAsync(firstRun={firstRun}) entered; XamlRoot={(Content.XamlRoot is null ? "NULL" : "ok")}");
             try
             {
+                // FB-16b-B: pass current voice model + server presence so the
+                // new voice step pre-selects the persisted model and surfaces
+                // the "Download Voice Server" hint when the server is absent.
+                var settingsForVoice = _configStore.Load().Settings;
+                var currentVoiceModelId = settingsForVoice.Voice.Model.ToString().ToLowerInvariant();
+                var voiceServerPresent = !string.IsNullOrWhiteSpace(
+                    WhisperServerPathResolver.Resolve(settingsForVoice.Voice.ServerExecutablePath));
+
                 // Provider is fixed to "openai-compatible" (V1.1)
-            var dialog = new Onboarding.OnboardingDialog(_endpoint, _model, "openai-compatible");
+                var dialog = new Onboarding.OnboardingDialog(
+                    _endpoint, _model, "openai-compatible",
+                    currentVoiceModelId, voiceServerPresent);
                 dialog.Finished += () => _uiQueue.TryEnqueue(() =>
                 {
                     // Persist through the exact path a manual settings edit uses.
                     // Provider is fixed to "openai-compatible" (V1.1: no user-provider field).
-                    LlmEndpointBox.Text = dialog.EndpointText;
+                    // Update the provider combo to reflect the onboarding endpoint,
+                    // then persist via the standard settings path.
+                    _endpoint = dialog.EndpointText;
                     LlmModelCombo.Text = dialog.ModelText;
+                    PopulateLlmProviderCombo();
+
+                    // FB-16b-B: persist the selected voice model to settings.Voice.Model
+                    var settings = _configStore.Load().Settings;
+                    settings.Voice.Model = dialog.VoiceModelId switch
+                    {
+                        "turbo" => CloudJump.Core.Settings.WhisperModel.Turbo,
+                        _ => CloudJump.Core.Settings.WhisperModel.Small,
+                    };
+                    _configStore.Save(settings);
+                    BootLog.Info($"[onboarding] voice model persisted: {dialog.VoiceModelId}");
+
                     OnSettingsLostFocus(LlmEndpointBox, new RoutedEventArgs());
 
                     if (firstRun && string.IsNullOrWhiteSpace(TaskInput.Text))
                         TaskInput.Text = "Open Notepad and type Hello";
                     StatusLine.Text = firstRun
-                        ? "Onboarding complete — press Run to try the sample dry-run task."
+                        ? $"Onboarding complete — press Run to try the sample {SessionModeDescriptions.Label(SessionMode.DryRun)} task."
                         : "Onboarding reviewed.";
                     // Surface the capture-exclusion primer's landing place.
                     SettingsExpander.IsExpanded = true;
@@ -1274,7 +1421,22 @@ namespace CloudJump.App
             // Persist LLM endpoint, model and TTS endpoint to the Core ConfigStore
             // (Connections section). Provider type is fixed to "openai-compatible"
             // (V1.1: no user-typed provider; the sidecar is no longer used for it).
-            _endpoint = LlmEndpointBox.Text.Trim();
+            
+            // Determine the LLM endpoint: if "Custom..." is selected in the provider
+            // dropdown, use the free-text box value; otherwise use the preset URL.
+            var selectedPreset = LlmProviderCombo.SelectedItem as ComboBoxItem;
+            string? presetUrl = selectedPreset?.Tag as string;
+            if (string.IsNullOrEmpty(presetUrl))
+            {
+                // "Custom..." selected — use the free-text box
+                _endpoint = LlmEndpointBox.Text.Trim();
+            }
+            else
+            {
+                // Built-in preset selected — use the preset URL
+                _endpoint = presetUrl;
+            }
+            
             _model = LlmModelCombo.Text.Trim();
 
             var settings = _configStore.Load().Settings;
