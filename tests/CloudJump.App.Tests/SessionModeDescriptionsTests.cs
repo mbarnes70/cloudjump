@@ -24,27 +24,55 @@ public class SessionModeDescriptionsTests
     }
 
     [Theory]
-    [InlineData(SessionMode.Guide)]
-    [InlineData(SessionMode.DryRun)]
-    public void Describe_NoOpModes_SayExecuteNothing(SessionMode mode)
+    [InlineData(SessionMode.Guide, "never acts")]
+    [InlineData(SessionMode.DryRun, "nothing")]
+    public void Describe_NoOpModes_SayTheyActNothing(SessionMode mode, string expected)
     {
-        Assert.Contains("nothing", SessionModeDescriptions.Describe(mode), StringComparison.OrdinalIgnoreCase);
+        // FB-14: copy is the approved §3 subtitle — no-op honesty is stated
+        // ("touches nothing on your PC" / "read-only, never acts").
+        Assert.Contains(expected, SessionModeDescriptions.Describe(mode), StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
-    [InlineData(SessionMode.Background)]
-    [InlineData(SessionMode.Drive)]
-    public void Describe_ExecutingModes_SayTheyExecute(SessionMode mode)
+    [InlineData(SessionMode.Background, "inside the app")]
+    [InlineData(SessionMode.Drive, "mouse")]
+    public void Describe_ExecutingModes_SayWhatTheyDo(SessionMode mode, string expected)
     {
-        Assert.Contains("executes", SessionModeDescriptions.Describe(mode), StringComparison.OrdinalIgnoreCase);
+        // FB-14: the subtitle states the outcome — Quiet works inside the app,
+        // Hands-on moves the real mouse.
+        Assert.Contains(expected, SessionModeDescriptions.Describe(mode), StringComparison.OrdinalIgnoreCase);
     }
+
+    // FB-14 §3: the approved labels keep the engineer name in parentheses.
+
+    [Theory]
+    [InlineData(SessionMode.DryRun, "Rehearse (DryRun)")]
+    [InlineData(SessionMode.Guide, "Explain (Guide)")]
+    [InlineData(SessionMode.Background, "Quiet mode (Background)")]
+    [InlineData(SessionMode.Drive, "Hands-on (Drive)")]
+    public void Label_Modes_MatchApprovedCopy(SessionMode mode, string expected)
+        => Assert.Equal(expected, SessionModeDescriptions.Label(mode));
+
+    [Fact]
+    public void ModeRow_ContainsLabelSubtitleAndBestFor()
+    {
+        var row = SessionModeDescriptions.ModeRow(SessionMode.DryRun);
+        Assert.Contains("Rehearse (DryRun)", row);
+        Assert.Contains("touches nothing", row);
+        Assert.Contains("Best for:", row);
+    }
+
+    [Fact]
+    public void DefaultModeRecommendation_RecommendsRehearseFirst()
+        => Assert.Contains("Rehearse", SessionModeDescriptions.DefaultModeRecommendation());
 
     // F2: the always-on indicator labels, and IsNoOp gating.
 
     [Theory]
-    [InlineData(SessionMode.DryRun, "plan-only")]
-    [InlineData(SessionMode.Guide, "explain-only")]
-    [InlineData(SessionMode.Background, "UIA")]
+    // FB-14 §4.2 indicator strings.
+    [InlineData(SessionMode.DryRun, "plans only")]
+    [InlineData(SessionMode.Guide, "read-only")]
+    [InlineData(SessionMode.Background, "inside the app")]
     [InlineData(SessionMode.Drive, "opt-in")]
     public void Indicator_Modes_HaveHonestShortLabels(SessionMode mode, string expected)
     {
