@@ -21,10 +21,11 @@ jobs:
       - name: Build solution
         run: dotnet build CloudJump.slnx -c Release --nologo
 
-      # NOTE: keep this list in sync when test projects are added.
-      # Phase 0 test projects: Protocol (F2), Core (F3).
-      - name: Test (Protocol)
-        run: dotnet test tests/CloudJump.Protocol.Tests -c Release --no-build --nologo
-
-      - name: Test (Core)
-        run: dotnet test tests/CloudJump.Core.Tests -c Release --no-build --nologo
+      # Run every test project in the solution. Live E2E tests
+      # (Trait "Category"="E2E", e.g. Brain CoordinateInputE2E) use real
+      # SendInput against a fixture window and are excluded; they self-skip
+      # on headless runners but are not part of the CI gate.
+      # Capture's Integration-category tests self-skip without a display
+      # session, so they are safe to include.
+      - name: Test all projects (excluding live E2E)
+        run: dotnet test CloudJump.slnx -c Release --no-build --nologo --filter "Category!=E2E"
