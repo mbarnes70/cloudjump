@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using CloudJump.Input;
 using Xunit;
 
@@ -35,5 +36,34 @@ public class RealInputSinkIntegrityTests
     {
         var sink = new RealInputSink();
         Assert.False(sink.IsElevatedWindow(IntPtr.Zero));
+    }
+
+    [Theory]
+    [InlineData(MouseButton.Left, true, 0x0002, 0)]
+    [InlineData(MouseButton.Left, false, 0x0004, 0)]
+    [InlineData(MouseButton.Right, true, 0x0008, 0)]
+    [InlineData(MouseButton.Right, false, 0x0010, 0)]
+    [InlineData(MouseButton.Middle, true, 0x0020, 0)]
+    [InlineData(MouseButton.Middle, false, 0x0040, 0)]
+    public void GetMouseFlagsAndData_ReturnsCorrectWin32Constants(
+        MouseButton button, bool isDown, uint expectedFlags, uint expectedMouseData)
+    {
+        // Arrange & Act: invoke private method via reflection
+        MethodInfo? method = typeof(RealInputSink).GetMethod(
+            "GetMouseFlagsAndData",
+            BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+
+        object? returnValue = method!.Invoke(null, new object[] { button, isDown });
+        
+        // Use ITuple interface to access tuple elements from boxed value type
+        Assert.NotNull(returnValue);
+        
+        // ITuple is the interface behind ValueTuple indexed access
+        ITuple tuple = returnValue as ITuple ?? throw new InvalidCastException("Expected a ValueTuple");
+        
+        // Assert: verify correct Win32 MOUSEEVENTF flags
+        Assert.Equal((object)expectedFlags, tuple[0]);
+        Assert.Equal((object)expectedMouseData, tuple[1]);
     }
 }

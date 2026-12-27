@@ -132,6 +132,21 @@ public sealed class RealInputSink : IInputSink
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentProcessId();
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    /// <summary>
+    /// Maps (Button, IsDown) to the correct Win32 MOUSEEVENTF flag and mouseData value.
+    /// </summary>
+    private static (uint dwFlags, uint mouseData) GetMouseFlagsAndData(MouseButton button, bool isDown)
+        => button switch
+        {
+            MouseButton.Left => (isDown ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP, 0u),
+            MouseButton.Right => (isDown ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP, 0u),
+            MouseButton.Middle => (isDown ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP, 0u),
+            _ => (0u, 0u)
+        };
+
     public SendInputsResult SendInputs(IReadOnlyList<SyntheticInputRecord> records, uint dwExtraInfo)
     {
         if (records.Count == 0)
@@ -151,10 +166,11 @@ public sealed class RealInputSink : IInputSink
                 // Drive mode: real button press at the current pointer location
                 // (no move — the caller positioned the pointer beforehand).
                 input.type = INPUT_MOUSE;
+                (uint dwFlags, uint mouseData) = GetMouseFlagsAndData(r.Button, r.IsDown);
                 input.u.mi = new MouseInput
                 {
-                    mouseData = (uint)r.Button,
-                    dwFlags = r.IsDown ? 0x01u : 0x02u, // MOUSEEVENTF_LEFTDOWN/RIGHTDOWN/MIDDLEDOWN
+                    mouseData = mouseData,
+                    dwFlags = dwFlags,
                     dwExtraInfo = tag,
                 };
             }
@@ -396,14 +412,12 @@ public sealed class RealInputSink : IInputSink
             }
             finally
             {
-                // Token handle: CloseHandle is best-effort; process lifetime ends
-                // with the app anyway, and leaking one handle per call is acceptable
-                // for v1 (documented caveat, not a correctness issue).
+                CloseHandle(token);
             }
         }
         finally
         {
-            // Process handle: same best-effort policy as the token handle above.
+            CloseHandle(proc);
         }
     }
 }
