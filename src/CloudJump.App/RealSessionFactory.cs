@@ -97,8 +97,11 @@ namespace CloudJump.App
             }
 
             // Use reflection to instantiate InputPlanExecutor from CloudJump.Brain
-            // (frozen project, can only use not modify)
-            Type? executorType = typeof(UiaTreeExporter).Assembly
+            // (frozen project, can only use not modify). The assembly anchor MUST be
+            // a CloudJump.Brain type: anchoring on a CloudJump.Uia type (e.g.
+            // UiaTreeExporter) makes GetType return null and throws here — the
+            // Background-mode e2e caught exactly that (run 5, 2026-12-26).
+            Type? executorType = typeof(CloudJump.Brain.Planner.IDryRunExecutor).Assembly
                 .GetType("CloudJump.Brain.Planner.InputPlanExecutor");
 
             if (executorType == null)
