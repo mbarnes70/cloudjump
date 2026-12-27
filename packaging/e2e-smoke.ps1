@@ -75,6 +75,24 @@ function Pass([string]$msg) { Write-Host "  PASS: $msg" }
 function Fail([string]$msg) { Write-Host "  FAIL: $msg"; $script:failures++ }
 function Info([string]$msg) { Write-Host "  INFO: $msg" }
 
+# Read a text file in shared mode. The app's ReplayLogWriter keeps the replay
+# file open (FileAccess.Write) for the duration of a session; ReadAllText
+# requests FileShare.Read and throws IOException against a live writer. Open
+# with FileShare.ReadWrite so we can read concurrently; tolerate transient
+# failures (file locked/being rotated) by returning $null and letting the
+# caller retry on the next poll.
+function Read-SharedText([string]$Path) {
+    try {
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            $sr = New-Object System.IO.StreamReader($fs)
+            try { return $sr.ReadToEnd() } finally { $sr.Dispose() }
+        } finally { $fs.Dispose() }
+    } catch {
+        return $null
+    }
+}
+
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
@@ -335,8 +353,12 @@ function Invoke-SmokeScenario {
                 Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if ($cand) {
             $replayFile = $cand.FullName
-            $content = [System.IO.File]::ReadAllText($cand.FullName)
-            if ($content -match 'SessionEndEvent') { $sessionDone = $true }
+            # The app's ReplayLogWriter holds the file open while the session runs
+            # (StreamWriter, disposed at session end). ReadAllText requests
+            # FileShare.Read and would throw IOException against a live writer --
+            # read in shared mode and tolerate transient failures instead.
+            $content = Read-SharedText $cand.FullName
+            if ($content -and $content -match 'SessionEndEvent') { $sessionDone = $true }
         }
     }
 
@@ -353,10 +375,11 @@ function Invoke-SmokeScenario {
 
     if ($replayFile) {
         Info "replay: $replayFile"
-        $rc = [System.IO.File]::ReadAllText($replayFile)
-        if ($rc -match '"toolName"\s*:\s*"open"') { Pass 'plan recorded: tool_call "open" present in replay log' }
+        $rc = Read-SharedText $replayFile
+        if (-not $rc) { Fail "could not read replay file $replayFile (locked?)" }
+        elseif ($rc -match '"toolName"\s*:\s*"open"') { Pass 'plan recorded: tool_call "open" present in replay log' }
         else { Fail 'no "open" tool_call in replay log (plan was not recorded?)' }
-        if ($rc -match '"status"\s*:\s*"(\w+)"') { Info "session end status: $($Matches[1]) (Failed is EXPECTED with the dummy endpoint)" }
+        if ($rc -and $rc -match '"status"\s*:\s*"(\w+)"') { Info "session end status: $($Matches[1]) (Failed is EXPECTED with the dummy endpoint)" }
     } else {
         Fail 'no replay session file produced'
     }
