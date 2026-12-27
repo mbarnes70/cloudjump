@@ -24,7 +24,7 @@ namespace CloudJump.Input;
 /// UIA pattern property IDs (UIAutomationClient.h):
 ///   Invoke = 10000, Value = 10002, ExpandCollapse = 10005,
 ///   SelectionItem = 10010, Toggle = 10015. SetFocus is a direct element method.
-///   Scroll = 7.
+///   Scroll = 10004.
 /// </summary>
 public sealed class RealUIAPatternDriver : IUIAPatternDriver
 {
@@ -44,7 +44,7 @@ public sealed class RealUIAPatternDriver : IUIAPatternDriver
     private const int ExpandCollapsePattern = 10005;
     private const int SelectionItemPattern = 10010;
     private const int TogglePattern = 10015;
-    private const int ScrollPattern = 7;
+    private const int ScrollPattern = 10004;
 
     public bool Supports(IUIElement element, PatternKind kind)
     {

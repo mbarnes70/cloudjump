@@ -26,7 +26,7 @@ public static class UiaNativeBridge
     private const int ExpandCollapsePatternId = 10005;
     private const int SelectionItemPatternId = 10010;
     private const int TogglePatternId = 10015;
-    private const int ScrollPatternId = 7;
+    private const int ScrollPatternId = 10004;
 
     private static IUIAutomationElement Native(object nativeElement) => (IUIAutomationElement)nativeElement;
 
