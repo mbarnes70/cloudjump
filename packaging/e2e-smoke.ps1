@@ -63,6 +63,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Last-resort diagnostics: an unhandled exception anywhere below would otherwise
+# kill the script silently (the task-runner log only captures flushed pipeline
+# output). Log type + message + position, then exit 1 like any failure.
+trap {
+    Write-Host "  UNHANDLED: $($_.Exception.GetType().FullName): $($_.Exception.Message)"
+    Write-Host "  UNHANDLED at: $($_.InvocationInfo.PositionMessage)"
+    exit 1
+}
 $script:failures = 0
 $script:stepNo = 0
 $script:totalSteps = 0
@@ -338,11 +346,19 @@ function Invoke-SmokeScenario {
         Stop-App $proc
         return
     }
-    $inv = $runButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-    $inv.Invoke()
-    Pass 'RunButton invoked (session started)'
+    try {
+        $inv = $runButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+        $inv.Invoke()
+        Pass 'RunButton invoked (session started)'
+    } catch {
+        Fail "RunButton invoke failed: $($_.Exception.GetType().FullName): $($_.Exception.Message)"
+        Stop-App $proc
+        return
+    }
 
-    # Wait for session end: newest replay file gains a SessionEndEvent line
+    # Wait for session end: newest replay file gains a session_end event line
+    # (wire discriminator "type":"session_end" -- ReplayEvents.cs JsonDerivedType;
+    #  the CLR type name SessionEndEvent never appears in the JSONL)
     $sessionDone = $false
     $deadline = (Get-Date).AddSeconds($UiTimeoutSec)
     $replayFile = $null
@@ -358,7 +374,7 @@ function Invoke-SmokeScenario {
             # FileShare.Read and would throw IOException against a live writer --
             # read in shared mode and tolerate transient failures instead.
             $content = Read-SharedText $cand.FullName
-            if ($content -and $content -match 'SessionEndEvent') { $sessionDone = $true }
+            if ($content -and $content -match '"type"\s*:\s*"session_end"|SessionEndEvent') { $sessionDone = $true }
         }
     }
 
