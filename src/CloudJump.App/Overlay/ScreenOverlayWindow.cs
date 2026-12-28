@@ -58,6 +58,9 @@ public sealed class ScreenOverlayWindow : IDisposable
     private const int SwpNoMove = 0x0002;
     private const int WmInvoke = 0x8000 /* WM_APP */ + 1;
     private const int WmRepaintTick = 0x8000 + 2;
+    private const int WmTimer = 0x0113; // CJ-CR-2: SetTimerW posts WM_TIMER, not a custom tick
+    private const int WmDisplayChange = 0x007E;
+    private const int RepaintTimerId = 1;
     private const int SmXVirtualScreen = 76;
     private const int SmYVirtualScreen = 77;
     private const int SmCxVirtualScreen = 78;
@@ -257,8 +260,19 @@ public sealed class ScreenOverlayWindow : IDisposable
                 if (_visible) Repaint(); // pulse frame
                 continue;
             }
+            if (msg.message == WmTimer)
+            {
+                // CJ-CR-2: the pulse timer (SetTimerW id=1, 400ms) delivers
+                // WM_TIMER — previously this fell through to DefWindowProc and
+                // was silently dropped, so the pulse never fired.
+                HandleRepaintTimer();
+                continue;
+            }
             switch (msg.message)
             {
+                case WmDisplayChange /* WM_DISPLAYCHANGE */:
+                    HandleDisplayChange();
+                    continue;
                 case 0x0007 /* WM_ACTIVATE */:
                 case 0x0021 /* WM_MOUSEACTIVATE */:
                     // Belt-and-braces: refuse activation even if something asks.
@@ -271,6 +285,7 @@ public sealed class ScreenOverlayWindow : IDisposable
             DispatchMessageW(ref msg);
         }
 
+        DisposePaintSurface(); // CJ-CR-2: free the persistent DIB/bitmap at teardown
         if (_classAtom != 0)
             UnregisterClassW(_classAtom, GetModuleHandleW(null));
         _hwnd = IntPtr.Zero;
@@ -299,10 +314,10 @@ public sealed class ScreenOverlayWindow : IDisposable
     private void StartRepaintTimer()
     {
         if (_hwnd != IntPtr.Zero)
-            SetTimerW(_hwnd, 1, 400, IntPtr.Zero); // gentle pulse, not a FPS race
+            SetTimerW(_hwnd, RepaintTimerId, 400, IntPtr.Zero); // gentle pulse, not a FPS race
     }
 
-    private void KillRepaintTimer() => KillTimerW(_hwnd, 1);
+    private void KillRepaintTimer() => KillTimerW(_hwnd, RepaintTimerId);
 
     // === Drawing (overlay thread only) ===
 
@@ -328,11 +343,25 @@ public sealed class ScreenOverlayWindow : IDisposable
 
             int w = _virtualBounds.Width, h = _virtualBounds.Height;
             Diag?.Invoke($"repaint: vis={_visible} state={_state} hl='{_highlightRef}' {(_highlightBounds.IsEmpty?"none":_highlightBounds.ToString())} notice='{_notice}'");
-            using var bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+
+            // CJ-CR-2: reuse one persistent paint surface + DIB section across
+            // repaints (only reallocated on WM_DISPLAYCHANGE / size change), so
+            // each frame no longer allocates and copies a fresh 32–130 MB bitmap.
+            EnsurePaintSurface(w, h);
+            if (_paintSurface is not { } bmp || _dibSection == IntPtr.Zero || _dibBits == IntPtr.Zero)
+                return;
+
             using (var g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                // CJ-CR-2: the bitmap's local origin is (0,0), but every overlay
+                // surface draws in PHYSICAL screen coordinates. The virtual
+                // desktop's origin is negative whenever a monitor sits left of /
+                // above the primary — translate so geometry lands where the user's
+                // monitors actually are instead of shifted / off-bitmap.
+                g.TranslateTransform(-_virtualBounds.X, -_virtualBounds.Y);
+                g.Clear(Color.Transparent); // persistent surface: must reset each frame
 
                 if (!_highlightBounds.IsEmpty && _highlightRef.Length > 0)
                     DrawHighlight(g, _highlightBounds, _highlightRef);
@@ -345,36 +374,29 @@ public sealed class ScreenOverlayWindow : IDisposable
             }
 
             var screenDc = GetDC(IntPtr.Zero);
-            var memDc = CreateCompatibleDCW(screenDc);
-            var hBitmap = IntPtr.Zero;
-            var hOld = IntPtr.Zero;
             var blend = Blend();
             // GDI+ Bitmap.GetHbitmap() does NOT preserve per-pixel alpha (classic
             // layered-window pitfall: the HBITMAP comes back with alpha=0 and ULW
             // renders everything fully transparent). Instead, copy the raw
-            // premultiplied ARGB bytes into a manually created top-down DIB
+            // premultiplied ARGB bytes into the persistent top-down DIB
             // section, which ULW consumes correctly with AC_SRC_ALPHA.
             var data = bmp.LockBits(new Rectangle(0, 0, w, h),
                 System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-            var bmi = new BITMAPINFO();
-            bmi.bmiHeader.biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>();
-            bmi.bmiHeader.biWidth = w;
-            bmi.bmiHeader.biHeight = -h; // negative = top-down rows
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = 0; // BI_RGB
             try
             {
-                hBitmap = CreateDIBSectionW(screenDc, ref bmi, 0, out IntPtr bits, IntPtr.Zero, 0);
-                if (hBitmap == IntPtr.Zero || bits == IntPtr.Zero)
-                {
-                    Diag?.Invoke($"CreateDIBSection failed err={Marshal.GetLastWin32Error()}");
-                    return;
-                }
                 int rowBytes = Math.Max(w * 4, Math.Abs(data.Stride));
-                for (int y = 0; y < h; y++)
-                    RtlMoveMemory(IntPtr.Add(bits, y * rowBytes),
-                        IntPtr.Add(data.Scan0, y * Math.Abs(data.Stride)), (nuint)rowBytes);
+                int srcRowBytes = Math.Abs(data.Stride);
+                if (srcRowBytes == rowBytes)
+                {
+                    // 32bpp has no padding: one block copy instead of per-row.
+                    RtlMoveMemory(_dibBits, data.Scan0, (nuint)(rowBytes * h));
+                }
+                else
+                {
+                    for (int y = 0; y < h; y++)
+                        RtlMoveMemory(IntPtr.Add(_dibBits, y * rowBytes),
+                            IntPtr.Add(data.Scan0, y * srcRowBytes), (nuint)rowBytes);
+                }
             }
             finally
             {
@@ -382,23 +404,124 @@ public sealed class ScreenOverlayWindow : IDisposable
             }
             try
             {
-                hOld = SelectObjectW(memDc, hBitmap);
                 var size = new SIZE { cx = w, cy = h };
                 var pptDst = new POINT { X = _virtualBounds.X, Y = _virtualBounds.Y };
                 var ptSrc = default(POINT);
                 // Failure is tolerated: the pulse timer repaints within 400 ms.
                 var ok = UpdateLayeredWindowW(_hwnd, screenDc, ref pptDst, ref size,
-                    memDc, ref ptSrc, 0, ref blend, UlwAlpha);
-                Diag?.Invoke($"ULW result={ok} err={Marshal.GetLastWin32Error()} w={w} h={h} bmp={hBitmap}");
+                    _memDc, ref ptSrc, 0, ref blend, UlwAlpha);
+                Diag?.Invoke($"ULW result={ok} err={Marshal.GetLastWin32Error()} w={w} h={h} dib={_dibSection}");
             }
             finally
             {
-                if (hOld != IntPtr.Zero) SelectObjectW(memDc, hOld);
-                if (hBitmap != IntPtr.Zero) DeleteObjectW(hBitmap);
-                if (memDc != IntPtr.Zero) DeleteDCW(memDc);
                 ReleaseDcW(IntPtr.Zero, screenDc);
             }
         }
+
+    /// <summary>
+    /// CJ-CR-2: WM_TIMER (id=<see cref="RepaintTimerId"/>, 400 ms pulse) body,
+    /// dispatched from the message loop. Internal + test-visible so the pulse
+    /// code path is unit-testable without a live window pump.
+    /// </summary>
+    internal void HandleRepaintTimer()
+    {
+        if (_visible) Repaint(); // pulse frame
+    }
+
+    /// <summary>
+    /// CJ-CR-2: WM_DISPLAYCHANGE — monitors were added/removed/resolution changed.
+    /// Re-query the virtual desktop, resize the window and drop the persistent
+    /// paint surface so the next repaint reallocates at the new geometry.
+    /// </summary>
+    private void HandleDisplayChange()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        var old = _virtualBounds;
+        _virtualBounds = new Rectangle(
+            GetSystemMetrics(SmXVirtualScreen),
+            GetSystemMetrics(SmYVirtualScreen),
+            GetSystemMetrics(SmCxVirtualScreen),
+            GetSystemMetrics(SmCyVirtualScreen));
+        if (old == _virtualBounds) return;
+        Diag?.Invoke($"displaychange: vbounds {old} -> {_virtualBounds}");
+        SetWindowPosW(_hwnd, HwndTopmost, _virtualBounds.X, _virtualBounds.Y,
+            Math.Max(1, _virtualBounds.Width), Math.Max(1, _virtualBounds.Height),
+            SwpNoActivate);
+        DisposePaintSurface();
+        if (_visible) ApplyVisibilityAndRepaint();
+        else UpdateLayeredEmpty();
+    }
+
+    // === Persistent paint surface (CJ-CR-2) ===
+
+    private Bitmap? _paintSurface;   // persistent per-size canvas (32bppPArgb)
+    private IntPtr _memDc;           // compatible DC with _dibSection selected
+    private IntPtr _dibSection;      // persistent top-down DIB section HBITMAP
+    private IntPtr _dibBits;         // pointer into the DIB's pixel memory
+    private int _surfaceW = -1, _surfaceH = -1;
+
+    /// <summary>Test-only seam (InternalsVisibleTo CloudJump.App.Tests).</summary>
+    internal int SurfaceAllocationCountForTests => _surfaceAllocations;
+    private int _surfaceAllocations;
+
+    /// <summary>Test-only seam: the live paint canvas (null before first repaint).</summary>
+    internal Bitmap? PaintSurfaceForTests => _paintSurface;
+
+    private void EnsurePaintSurface(int w, int h)
+    {
+        if (_paintSurface is not null && _surfaceW == w && _surfaceH == h && _dibSection != IntPtr.Zero)
+            return;
+        DisposePaintSurface();
+        _paintSurface = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        var screenDc = GetDC(IntPtr.Zero);
+        try
+        {
+            _memDc = CreateCompatibleDCW(screenDc);
+            var bmi = NewDibInfo(w, h);
+            _dibSection = CreateDIBSectionW(screenDc, ref bmi, 0, out IntPtr bits, IntPtr.Zero, 0);
+            if (_dibSection == IntPtr.Zero || bits == IntPtr.Zero)
+            {
+                Diag?.Invoke($"CreateDIBSection failed err={Marshal.GetLastWin32Error()}");
+                _dibBits = IntPtr.Zero;
+            }
+            else
+            {
+                _dibBits = bits;
+                // Keep the DIB selected for the surface's lifetime; ULW reads it.
+                SelectObjectW(_memDc, _dibSection);
+            }
+        }
+        finally
+        {
+            ReleaseDcW(IntPtr.Zero, screenDc);
+        }
+        _surfaceW = w;
+        _surfaceH = h;
+        _surfaceAllocations++;
+    }
+
+    private static BITMAPINFO NewDibInfo(int w, int h)
+    {
+        var bmi = new BITMAPINFO();
+        bmi.bmiHeader.biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>();
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h; // negative = top-down rows
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = 0; // BI_RGB
+        return bmi;
+    }
+
+    private void DisposePaintSurface()
+    {
+        if (_dibSection != IntPtr.Zero) { DeleteObjectW(_dibSection); _dibSection = IntPtr.Zero; }
+        _dibBits = IntPtr.Zero;
+        if (_memDc != IntPtr.Zero) { DeleteDCW(_memDc); _memDc = IntPtr.Zero; }
+        _paintSurface?.Dispose();
+        _paintSurface = null;
+        _surfaceW = -1;
+        _surfaceH = -1;
+    }
 
     private static BLENDFUNCTION Blend() => new()
     {
@@ -565,8 +688,10 @@ public sealed class ScreenOverlayWindow : IDisposable
 
     private static IntPtr WndProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
-        // Everything is handled by the message loop; the pulse timer fires here.
-        if (msg == WmRepaintTick)
+        // Everything is handled by the message loop (the pulse timer's WM_TIMER
+        // now included); consume here as well so a stray posted copy can't leak
+        // into DefWindowProc.
+        if (msg == WmRepaintTick || msg == WmTimer)
             return IntPtr.Zero;
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
