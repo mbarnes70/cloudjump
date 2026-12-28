@@ -414,14 +414,14 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
         if (_inputService is null)
             throw new PlanExecutionException("drag requires coordinate input (InputService not configured)");
 
-        // Parse drag arguments: start element, end element, steps (optional)
-        string? startRef = args["start"]?.ToString()?.Trim();
-        string? endRef = args["end"]?.ToString()?.Trim();
+        // Parse drag arguments: planner schema sends "from"/"to"; "start"/"end" accepted as legacy fallback.
+        string? startRef = (args["from"]?.ToString()?.Trim()) ?? (args["start"]?.ToString()?.Trim());
+        string? endRef = (args["to"]?.ToString()?.Trim()) ?? (args["end"]?.ToString()?.Trim());
 
         if (string.IsNullOrWhiteSpace(startRef))
-            throw new PlanExecutionException("drag start element reference is required");
+            throw new PlanExecutionException("drag 'from' (or legacy 'start') element reference is required");
         if (string.IsNullOrWhiteSpace(endRef))
-            throw new PlanExecutionException("drag end element reference is required");
+            throw new PlanExecutionException("drag 'to' (or legacy 'end') element reference is required");
 
         int steps = 10; // default interpolation steps
         if (args["steps"] is not null)

@@ -114,8 +114,11 @@ namespace CloudJump.App
                 () => targetHwnd,
                 (Func<IReadOnlyList<UiaNode>>)CreateSnapshot)!;
 
-            // Wrap with ActionDispatchExecutor to handle scroll/open without unfreezing
-            return new ActionDispatchExecutor(innerExecutor, _safety, _adapter, () => targetHwnd);
+            // Wrap with ActionDispatchExecutor to handle scroll/open without unfreezing.
+            // FIX CJ-CORE-5: Wire inputService and snapshotProvider to enable drag + coordinate scroll.
+            return new ActionDispatchExecutor(
+                innerExecutor, _safety, _adapter, () => targetHwnd,
+                inputService: _input, snapshotProvider: CreateSnapshot);
         }
 
         private static IUIAutomationAdapter CreateRealAdapter()

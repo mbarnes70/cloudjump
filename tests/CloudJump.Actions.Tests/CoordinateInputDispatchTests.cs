@@ -308,6 +308,42 @@ public class CoordinateInputDispatchTests
             Times.Never);
     }
 
+    // ===== 5b. Drag with planner schema (from/to) =====
+    // CJ-CORE-5: Verify drag accepts 'from'/'to' as primary args (planner schema),
+    // while 'start'/'end' remain as legacy fallback (for backwards compatibility).
+    [Fact]
+    public async Task Drag_WithFromToArgs_WorksAsExpected()
+    {
+        var f = CreateFixture(SessionMode.Drive, coordinateInputEnabled: true);
+        // Planner sends 'from' and 'to' (not 'start'/'end')
+        var args = Args(("from", "#1"), ("to", "#2"), ("steps", 3));
+
+        await f.Executor.ExecuteAsync(1, "call-1", "drag", args, null, CancellationToken.None);
+
+        f.Sink.CoordinateSendInputsCalls.Should().HaveCount(1);
+        var call = f.Sink.CoordinateSendInputsCalls[0];
+        call.DExtraInfo.Should().Be(InputService.DefaultTag);
+
+        var recs = call.Records;
+        recs.Should().HaveCount(5); // DOWN + 3 interpolated MOVEs + UP
+
+        // DOWN at the start element's center
+        recs[0].IsDown.Should().BeTrue();
+        recs[0].IsMove.Should().BeFalse();
+        recs[0].X.Should().Be(130);
+        recs[0].Y.Should().Be(220);
+
+        // Final record is the button-up at target
+        recs[4].IsDown.Should().BeFalse();
+        recs[4].IsMove.Should().BeFalse();
+        recs[4].X.Should().Be(330);
+        recs[4].Y.Should().Be(420);
+
+        // No keyboard fallback involved
+        f.Inner.Verify(e => e.ExecuteAsync(
+            It.IsAny<int>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<JsonObject>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
     // ===== 6. Drag truncation => compensating button-up + failure =====
 
     [Fact]

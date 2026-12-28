@@ -45,4 +45,35 @@ public sealed class RealSessionFactoryTests
 
         Assert.NotNull(provider);
     }
+
+    /// <summary>
+    /// Verify CJ-CORE-5 fix: RealSessionFactory.CreateExecutor wires inputService and snapshotProvider.
+    /// Without this wiring, drag would always throw "InputService not configured" in the real app.
+    /// Uses reflection to access the internal _inputService and _snapshotProvider fields of ActionDispatchExecutor.
+    /// </summary>
+    [Fact]
+    public void CreateExecutor_wiresInputServiceAndSnapshotProvider()
+    {
+        using var composition = SafetyComposition.Create(
+            AppSettings.CreateDefault()!, new SafetyConfig(), SessionMode.Drive);
+        var factory = new RealSessionFactory(composition.Input, composition.Safety);
+
+        var executor = factory.CreateExecutor(IntPtr.Zero);
+
+        // Use reflection to verify internal wiring
+        var executorType = executor.GetType();
+        var inputServiceField = executorType.GetField("_inputService",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var snapshotProviderField = executorType.GetField("_snapshotProvider",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+        Assert.NotNull(inputServiceField);
+        Assert.NotNull(snapshotProviderField);
+
+        var inputService = inputServiceField.GetValue(executor);
+        var snapshotProvider = snapshotProviderField.GetValue(executor);
+
+        Assert.NotNull(inputService); // enables drag + coordinate scroll
+        Assert.NotNull(snapshotProvider); // enables element resolution for drag
+    }
 }
