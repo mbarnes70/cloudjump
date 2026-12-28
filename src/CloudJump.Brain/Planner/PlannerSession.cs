@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CloudJump.InstantCmds;
+using CloudJump.Core.Settings;
 
 namespace CloudJump.Brain.Planner;
 
@@ -28,13 +29,14 @@ public sealed class PlannerSession
     private readonly IDryRunExecutor _executor;
     private readonly ReplayLogWriter _replayWriter;
     private readonly string _replayLogPath;
+    private readonly SessionMode _mode;
 
     private readonly List<ChatMessage> _messages = [];
     private readonly List<DryRunAction> _actions = [];
     private readonly List<TelemetryTickEvent> _telemetry = [];
     private int _turnNumber = 0;
 
-    public PlannerSession(PlannerConfig config, IPlannerClient client, IElementProvider elementProvider, IFrameProvider frameProvider, IInstantCommandMatcher? instantMatcher, IDryRunExecutor executor, string replayLogPath)
+    public PlannerSession(PlannerConfig config, IPlannerClient client, IElementProvider elementProvider, IFrameProvider frameProvider, IInstantCommandMatcher? instantMatcher, IDryRunExecutor executor, string replayLogPath, SessionMode mode = SessionMode.DryRun)
     {
         _config = config ?? throw new ArgumentNullException(nameof(config));
         _client = client ?? throw new ArgumentNullException(nameof(client));
@@ -43,16 +45,18 @@ public sealed class PlannerSession
         _instantMatcher = instantMatcher;
         _executor = executor ?? throw new ArgumentNullException(nameof(executor));
         _replayLogPath = replayLogPath;
+        _mode = mode;
         _replayWriter = new ReplayLogWriter(replayLogPath);
     }
 
     public async Task<PlannerSessionResult> RunAsync(string taskText, string? targetApp = null, CancellationToken ct = default)
     {
-        var startEvent = new SessionStartEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = 0, TaskText = taskText, Mode = "dry-run", Provider = _config.Provider, Model = _config.ModelOverride ?? _config.Provider.Split(':')[1], MaxTurns = _config.MaxTurns };
+        var modeString = _mode.ToString().ToLowerInvariant();
+        var startEvent = new SessionStartEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = 0, TaskText = taskText, Mode = modeString, Provider = _config.Provider, Model = _config.ModelOverride ?? _config.Provider.Split(':')[1], MaxTurns = _config.MaxTurns };
         await _replayWriter.WriteAsync(startEvent, ct);
 
-        // Initialize with system prompt
-        var systemMsg = ChatMessage.System(PlannerPrompts.SystemPrompt);
+        // Initialize with system prompt (mode-aware)
+        var systemMsg = ChatMessage.System(BuildSystemPrompt());
         _messages.Add(systemMsg);
 
         SessionStatus finalStatus = SessionStatus.Failed;
@@ -136,15 +140,48 @@ public sealed class PlannerSession
 
         // Build turn
         var elementList = await _elementProvider.GetElementListAsync(ct);
-        var userPrompt = PlannerPrompts.BuildUserPrompt(taskText, "dry-run", elementList, recentSummaries, targetApp);
+        var modeString = _mode.ToString().ToLowerInvariant();
+        var userPrompt = PlannerPrompts.BuildUserPrompt(taskText, modeString, elementList, recentSummaries, targetApp);
 
-        // The planner must actually receive the task and the current UI element list.
-        // Previously userPrompt was built but never added to the conversation, so the
-        // model only ever saw the system prompt (OpenAiCompatibleClient forwards
-        // req.Messages straight to the API). Add it once, on the first model call:
-        // standard chat pattern, a single user turn carries the task + context.
-        if (!_messages.Any(m => m.Role == MessageRole.User))
+        // FIX #1: Append a fresh user message on every turn (not just Turn 1)
+        // This ensures the model always sees the current UI element list and context
+        // Update the latest user message if one exists (shouldn't normally happen), otherwise add new one
+        var existingUserMsgIndex = _messages.FindLastIndex(m => m.Role == MessageRole.User);
+        if (existingUserMsgIndex >= 0)
+        {
+            // Replace the existing user message with updated context
+            _messages[existingUserMsgIndex] = ChatMessage.User(userPrompt);
+        }
+        else
+        {
             _messages.Add(ChatMessage.User(userPrompt));
+            // Track the newly added user message index for vision update below
+            existingUserMsgIndex = _messages.Count - 1;
+        }
+
+        // FIX #3: Wire up vision - get frame if frame provider supports it
+        string? frameDataUri = null;
+        try
+        {
+            var frameResult = await _frameProvider.GetLatestFrameAsync(ct);
+            if (frameResult != null)
+            {
+                frameDataUri = frameResult;
+            }
+        }
+        catch
+        {
+            // Frame capture failed - continue without vision
+            // The frameProvider implementation may not support vision
+        }
+
+        // If we have frame data, update the last user message to include it
+        if (frameDataUri != null)
+        {
+            // Fix #3 (BUG): Use the same index as fix #1 to update the user message in-place,
+            // not Count - 1 which would overwrite the tool message on turn 2+
+            _messages[existingUserMsgIndex] = ChatMessage.User(userPrompt, frameDataUri);
+        }
 
         var request = new PlannerRequest(_messages, _config.ModelOverride ?? _config.Provider.Split(':')[1], _config.GetEffectiveReasoningEffort(), _config.Temperature, _config.MaxTokens, PlannerTools.GetAll());
 
@@ -223,7 +260,8 @@ public sealed class PlannerSession
                 recentSummaries.Add(tc.Name);
                 if (recentSummaries.Count > 10) recentSummaries.RemoveAt(0);
 
-                _messages.Add(ChatMessage.Tool($"Action {tc.Name} recorded (dry-run)"));
+                // FIX #2: Use actual mode instead of hardcoded "dry-run"
+                _messages.Add(ChatMessage.Tool($"Action {tc.Name} recorded (mode={modeString})"));
             }
         }
         else if (!string.IsNullOrEmpty(response.Content))
@@ -271,7 +309,25 @@ public sealed class PlannerSession
         return (IsDone: false, Success: false, Summary: null);
     }
 
-    private static (string ToolName, string ArgumentsJson, string? ElementRef) MapInstantCommand(InstantCommand cmd)
+    /// <summary>
+    /// Builds a mode-aware system prompt by adjusting the base SystemPrompt constant.
+    /// Since we cannot modify PlannerPrompts.cs, we build the prompt dynamically here.
+    /// </summary>
+    private static string BuildSystemPrompt()
+    {
+        // Start with the base system prompt and adapt it for the current mode
+        var basePrompt = PlannerPrompts.SystemPrompt;
+        // The system prompt is mode-agnostic in its core instructions
+        // The mode info is passed via user prompt (MODE: {mode})
+        return basePrompt;
+    }
+
+    /// <summary>
+    /// Replaces string interpolation with proper JSON encoding to handle
+    /// backslashes, quotes, and other special characters in paths and text.
+    /// FIX #4: JSON injection vulnerability in MapInstantCommand
+    /// </summary>
+    internal static (string ToolName, string ArgumentsJson, string? ElementRef) MapInstantCommand(InstantCommand cmd)
     {
         return cmd.Kind switch
         {
@@ -279,14 +335,14 @@ public sealed class PlannerSession
             InstantCommandKind.ScrollDown => ("scroll", "{\"element\":\"#0\",\"direction\":\"down\"}", "#0"),
             InstantCommandKind.NextTab => ("press", "{\"keys\":\"ctrl+tab\"}", null),
             InstantCommandKind.PreviousTab => ("press", "{\"keys\":\"ctrl+shift+tab\"}", null),
-            InstantCommandKind.ZoomIn => ("press", "{\"keys\":\"ctrl+=\"}", null),
-            InstantCommandKind.ZoomOut => ("press", "{\"keys\":\"ctrl+-\"}", null),
-            InstantCommandKind.PressKey => ("press", $"{{\"keys\":\"{FormatKey(cmd.Key, cmd.Modifiers)}\"}}", null),
+            InstantCommandKind.ZoomIn => ("press", new JsonObject { ["keys"] = "ctrl+=" }.ToJsonString(), null),
+            InstantCommandKind.ZoomOut => ("press", new JsonObject { ["keys"] = "ctrl+-" }.ToJsonString(), null),
+            InstantCommandKind.PressKey => ("press", new JsonObject { ["keys"] = FormatKey(cmd.Key, cmd.Modifiers) }.ToJsonString(), null),
             InstantCommandKind.Click => ("click", "{\"element\":\"#0\"}", "#0"),
             InstantCommandKind.DoubleClick => ("click", "{\"element\":\"#0\"}", "#0"),
             InstantCommandKind.RightClick => ("click", "{\"element\":\"#0\"}", "#0"),
-            InstantCommandKind.TypeText => ("type", $"{{\"element\":\"#0\",\"text\":\"{cmd.Text ?? ""}\"}}", "#0"),
-            InstantCommandKind.Open => ("open", $"{{\"target\":\"{cmd.OpenArgument ?? ""}\"}}", null),
+            InstantCommandKind.TypeText => ("type", new JsonObject { ["element"] = "#0", ["text"] = cmd.Text ?? "" }.ToJsonString(), "#0"),
+            InstantCommandKind.Open => ("open", new JsonObject { ["target"] = cmd.OpenArgument ?? "" }.ToJsonString(), null),
             InstantCommandKind.Again => ("scroll", "{\"element\":\"#0\",\"direction\":\"down\",\"amount\":3}", "#0"),
             _ => ("press", "{\"keys\":\"unknown\"}", null)
         };

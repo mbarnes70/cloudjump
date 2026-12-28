@@ -354,6 +354,99 @@ public sealed class OpenAiCompatibleClientTests
         Assert.Null(caps.ContextWindow);
     }
 
+    // FIX #2: Test that ImageDataUri is serialized in OpenAI vision format
+    // When ImageDataUri is present, content should be an array with text and image_url parts
+    [Fact]
+    public async Task CompleteAsync_WithImageDataUri_SerializesVisionFormat()
+    {
+        string? capturedBody = null;
+        var handler = new MockHandler(async (req, ct) =>
+        {
+            capturedBody = await req.Content!.ReadAsStringAsync(ct);
+            var responseJson = JsonSerializer.Serialize(new ChatCompletionResponse
+            {
+                Object = "chat.completion",
+                Model = "test-model",
+                Choices = new List<ChatCompletionChoice>
+                {
+                    new()
+                    {
+                        Index = 0,
+                        Message = new WireMessage { Role = "assistant", Content = "I see the image!" },
+                        FinishReason = "stop"
+                    }
+                },
+                Usage = new ChatCompletionUsage { PromptTokens = 10, CompletionTokens = 5 }
+            });
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(responseJson, Encoding.UTF8, "application/json")
+            };
+        });
+
+        var client = CreateClient(handler);
+        var imageDataUri = "data:image/png;base64,abc123imaginaryframe";
+        var req = new PlannerRequest([ChatMessage.User("What do you see?", imageDataUri)], "test-model");
+
+        var result = await client.CompleteAsync(req, CancellationToken.None);
+
+        Assert.NotNull(capturedBody);
+
+        // Verify the content is serialized as an array (not a string)
+        Assert.Contains("\"content\":[", capturedBody);
+        Assert.Contains("\"type\":\"text\"", capturedBody);
+        Assert.Contains("\"type\":\"image_url\"", capturedBody);
+        Assert.Contains($"\"url\":\"{imageDataUri}\"", capturedBody);
+        Assert.Contains("What do you see?", capturedBody);
+
+        // Verify the response was parsed correctly
+        Assert.Equal("I see the image!", result.Content);
+    }
+
+    // FIX #2: Test that text-only messages (no ImageDataUri) serialize content as string (preserving byte-identical behavior)
+    [Fact]
+    public async Task CompleteAsync_WithoutImageDataUri_SerializesAsString()
+    {
+        string? capturedBody = null;
+        var handler = new MockHandler(async (req, ct) =>
+        {
+            capturedBody = await req.Content!.ReadAsStringAsync(ct);
+            var responseJson = JsonSerializer.Serialize(new ChatCompletionResponse
+            {
+                Object = "chat.completion",
+                Model = "test-model",
+                Choices = new List<ChatCompletionChoice>
+                {
+                    new()
+                    {
+                        Index = 0,
+                        Message = new WireMessage { Role = "assistant", Content = "Hello!" },
+                        FinishReason = "stop"
+                    }
+                },
+                Usage = new ChatCompletionUsage { PromptTokens = 5, CompletionTokens = 5 }
+            });
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(responseJson, Encoding.UTF8, "application/json")
+            };
+        });
+
+        var client = CreateClient(handler);
+        var req = new PlannerRequest([ChatMessage.User("Hello world")], "test-model");
+
+        var result = await client.CompleteAsync(req, CancellationToken.None);
+
+        Assert.NotNull(capturedBody);
+
+        // Verify the content is serialized as a string (not an array)
+        Assert.Contains("\"content\":\"Hello world\"", capturedBody);
+        Assert.DoesNotContain("\"content\":[", capturedBody);
+
+        // Verify the response was parsed correctly
+        Assert.Equal("Hello!", result.Content);
+    }
+
     [Fact]
     public async Task BuildUrl_HandlesVariousBaseUrls()
     {
@@ -425,7 +518,7 @@ internal record WireMessage
     public string Role { get; init; } = "assistant";
 
     [JsonPropertyName("content")]
-    public string Content { get; init; } = "";
+    public object? Content { get; init; } = "";
 }
 
 internal record WireToolCall

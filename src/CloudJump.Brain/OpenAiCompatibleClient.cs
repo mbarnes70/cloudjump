@@ -9,6 +9,7 @@ using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -68,8 +69,12 @@ internal class WireMessage
     /// <summary>One of "system", "user", "assistant", "tool".</summary>
     public string Role { get; set; } = "user";
 
-    /// <summary>The message text.</summary>
-    public string Content { get; set; } = string.Empty;
+    /// <summary>
+    /// The message content. For text-only messages, this is a JSON string.
+    /// For vision-enabled messages (with ImageDataUri), this is serialized as a JSON array
+    /// of content parts: [{"type":"text","text":...},{"type":"image_url","image_url":{"url":...}}].
+    /// </summary>
+    public JsonNode? Content { get; set; }
 }
 
 /// <summary>
@@ -93,7 +98,7 @@ internal class WireFunctionSpec
     public string Name { get; set; } = string.Empty;
 
     /// <summary>The JSON schema of the tool's parameters (raw JSON node).</summary>
-    public System.Text.Json.Nodes.JsonNode? Parameters { get; set; }
+    public JsonNode? Parameters { get; set; }
 }
 
 /// <summary>
@@ -106,7 +111,7 @@ internal class ResponseFormatWire
 
     /// <summary>The JSON schema (raw JSON node) the response content must conform to.</summary>
     [System.Text.Json.Serialization.JsonPropertyName("json_schema")]
-    public System.Text.Json.Nodes.JsonNode? JsonSchema { get; set; }
+    public JsonNode? JsonSchema { get; set; }
 }
 
 /// <summary>
@@ -249,11 +254,11 @@ public class OpenAiCompatibleClient
 
         var requestUrl = BuildUrl("/chat/completions");
 
-        // Build the request body
+        // Build the request body - FIX #2: Serialize ImageDataUri in OpenAI vision format
         var chatRequest = new ChatCompletionRequest
         {
             Model = req.Model,
-            Messages = req.Messages.Select(m => new WireMessage { Role = RoleToString(m.Role), Content = m.Content }).ToList(),
+            Messages = req.Messages.Select(MessageToWireMessage).ToList(),
             Temperature = req.Temperature,
             MaxTokens = req.MaxTokens
         };
@@ -267,7 +272,7 @@ public class OpenAiCompatibleClient
                     Function = new WireFunctionSpec
                     {
                         Name = td.Name,
-                        Parameters = System.Text.Json.Nodes.JsonNode.Parse(td.JsonSchema)
+                        Parameters = JsonNode.Parse(td.JsonSchema)
                     }
                 })
                 .ToList();
@@ -284,7 +289,7 @@ public class OpenAiCompatibleClient
         {
             chatRequest.ResponseFormat = new ResponseFormatWire
             {
-                JsonSchema = System.Text.Json.Nodes.JsonNode.Parse(req.JsonSchema)
+                JsonSchema = JsonNode.Parse(req.JsonSchema)
             };
         }
 
@@ -347,6 +352,45 @@ public class OpenAiCompatibleClient
     }
 
     /// <summary>
+    /// Converts a ChatMessage to a WireMessage for OpenAI API transport.
+    /// FIX #2: When ImageDataUri is present, serializes content as a JSON array
+    /// with both text and image_url parts (OpenAI vision format).
+    /// </summary>
+    private static WireMessage MessageToWireMessage(ChatMessage msg)
+    {
+        var wireMsg = new WireMessage { Role = RoleToString(msg.Role) };
+
+        if (!string.IsNullOrEmpty(msg.ImageDataUri))
+        {
+            // Vision format: content as array with text and image_url parts
+            var contentArray = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["type"] = "text",
+                    ["text"] = msg.Content
+                },
+                new JsonObject
+                {
+                    ["type"] = "image_url",
+                    ["image_url"] = new JsonObject
+                    {
+                        ["url"] = msg.ImageDataUri
+                    }
+                }
+            };
+            wireMsg.Content = contentArray;
+        }
+        else
+        {
+            // Text-only format: content as a JSON string (byte-identical to before)
+            wireMsg.Content = JsonValue.Create(msg.Content);
+        }
+
+        return wireMsg;
+    }
+
+    /// <summary>
     /// Probes the provider for its capabilities by querying GET {base}/v1/models.
     /// </summary>
     /// <param name="ct">Cancellation token.</param>
@@ -381,7 +425,7 @@ public class OpenAiCompatibleClient
         }
         catch (HttpRequestException)
         {
-            throw new ProviderUnreachableException(_baseUrl, $"Provider at {_baseUrl} is unreachable during probe.", null);
+            throw new ProviderUnreachableException(_baseUrl, $"{_baseUrl} is unreachable during probe.", null);
         }
     }
 
@@ -538,7 +582,7 @@ public class OpenAiCompatibleClient
 
         var choice = chatResponse is { Choices.Count: > 0 } ? chatResponse.Choices[0] : null;
 
-        var content = choice?.Message?.Content ?? string.Empty;
+        var content = choice?.Message?.Content?.ToString() ?? string.Empty;
         var finishReason = string.IsNullOrEmpty(choice?.FinishReason) ? "stop" : choice!.FinishReason!;
 
         // Parse tool calls if present (nested function object per OpenAI spec)
