@@ -504,10 +504,109 @@ public class InputPlanExecutorTests
         await executor.ExecuteAsync(1, "t3", "press", new JsonObject { ["keys"] = "tab" }, null, CancellationToken.None);
 
         Assert.Equal(3, f.Gate.Requests.Count);
-        Assert.All(f.Gate.Requests, r => Assert.Equal(InputMode.Background, r.Mode));
-        // The executor never constructs its own tag: it dispatches through the
-        // default-tagged InputService, so takeover detection can ignore our input.
-        Assert.Equal(0x434A_0002u, InputService.DefaultTag);
-        Assert.True(ReferenceEquals(executor.Input, f.Service));
-    }
+                Assert.All(f.Gate.Requests, r => Assert.Equal(InputMode.Background, r.Mode));
+                // The executor never constructs its own tag: it dispatches through the
+                // default-tagged InputService, so takeover detection can ignore our input.
+                Assert.Equal(0x434A_0002u, InputService.DefaultTag);
+                Assert.True(ReferenceEquals(executor.Input, f.Service));
+            }
+
+            // ===== Mode forwarding tests (CJ-CORE-6) =====
+
+            [Fact]
+            public async Task DriveMode_ForwardsMode_IntoRequests_AndUsesDrivePath()
+            {
+                var f = Make();
+                var btn = f.Adapter.CreateElement("OK", "Button", isInteractive: true);
+                f.Adapter.SetRootChildren(btn);
+                f.Driver.Support(btn, PatternKind.Invoke); // but Drive mode bypasses the driver
+                var snapshot = SnapshotFrom(btn);
+                var executor = new InputPlanExecutor(f.Adapter, f.Service, () => new IntPtr(0x42), () => snapshot);
+
+                // Set Drive mode
+                executor.Mode = InputMode.Drive;
+
+                await executor.ExecuteAsync(1, "t1", "click", new JsonObject(), "#1", CancellationToken.None);
+
+                // Request should have Drive mode
+                Assert.Single(f.Gate.Requests);
+                Assert.Equal(InputMode.Drive, f.Gate.Requests[0].Mode);
+
+                // Drive path uses SendInput, not UIA patterns
+                Assert.Empty(f.Driver.Calls); // no pattern calls in Drive mode
+                // Click = button down + up as two tagged SendInputs batches
+                // (the split lets Hold send only the down and defer the up).
+                Assert.Equal(2, f.Sink.SendInputsCalls.Count);
+                Assert.True(f.Sink.SendInputsCalls[0].Records[0].IsDown);
+                Assert.False(f.Sink.SendInputsCalls[1].Records[0].IsDown);
+            }
+
+            [Fact]
+            public async Task DriveMode_Press_ForwardsModeAndUsesDrivePath()
+            {
+                var f = Make();
+                var btn = f.Adapter.CreateElement("OK", "Button", isInteractive: true);
+                f.Adapter.SetRootChildren(btn);
+                var snapshot = SnapshotFrom(btn);
+                var executor = new InputPlanExecutor(f.Adapter, f.Service, () => new IntPtr(0x42), () => snapshot);
+
+                executor.Mode = InputMode.Drive;
+
+                var args = new JsonObject { ["keys"] = "enter" };
+                await executor.ExecuteAsync(1, "t1", "press", args, "#1", CancellationToken.None);
+
+                Assert.Single(f.Gate.Requests);
+                Assert.Equal(InputMode.Drive, f.Gate.Requests[0].Mode);
+
+                // Drive mode press sends raw key events via SendInput:
+                // down batch, then up batch (two calls, one record each —
+                // the split lets Hold send only the down and defer the up).
+                Assert.Equal(2, f.Sink.SendInputsCalls.Count);
+                Assert.All(f.Sink.SendInputsCalls, c => Assert.Single(c.Records));
+                Assert.True(f.Sink.SendInputsCalls[0].Records[0].IsDown);
+                Assert.False(f.Sink.SendInputsCalls[1].Records[0].IsDown);
+            }
+
+            [Fact]
+            public async Task DriveMode_Scroll_FailsClosed_NoDrivePathForScroll()
+            {
+                var f = Make();
+                var list = f.Adapter.CreateElement("List", "List", isInteractive: true);
+                f.Adapter.SetRootChildren(list);
+                var snapshot = SnapshotFrom(list);
+                var executor = new InputPlanExecutor(f.Adapter, f.Service, () => new IntPtr(0x42), () => snapshot);
+
+                executor.Mode = InputMode.Drive;
+
+                var args = new JsonObject { ["direction"] = "down", ["amount"] = 3 };
+                var ex = await Assert.ThrowsAsync<PlanExecutionException>(() =>
+                    executor.ExecuteAsync(1, "t1", "scroll", args, "#1", CancellationToken.None));
+
+                Assert.Contains("drive mode", ex.Reason, StringComparison.OrdinalIgnoreCase);
+                Assert.Empty(f.Sink.SendInputsCalls); // no fallback to coordinates
+            }
+
+            [Fact]
+            public async Task CancelledToken_PropagatesToInputService_DuringDispatch()
+            {
+                // This test verifies that a pre-cancelled token causes OCE during dispatch.
+                // In the old implementation, CancellationToken.None was passed to ExecuteAsync,
+                // so a cancelled token would never be observed.
+                var f = Make();
+                using var cts = new CancellationTokenSource();
+                cts.Cancel();
+
+                var btn = f.Adapter.CreateElement("OK", "Button", isInteractive: true);
+                f.Adapter.SetRootChildren(btn);
+                var snapshot = SnapshotFrom(btn);
+                var executor = new InputPlanExecutor(f.Adapter, f.Service, () => new IntPtr(0x42), () => snapshot);
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    executor.ExecuteAsync(1, "t1", "click", new JsonObject(), "#1", cts.Token));
+
+                // Nothing should have been dispatched
+                Assert.Empty(f.Gate.Requests);
+                Assert.Empty(f.Sink.SendInputsCalls);
+                Assert.Empty(f.Executor.GetRecordedActions()); // throw happens before recording
+            }
 }

@@ -31,11 +31,13 @@ public sealed class PlanExecutionException : Exception
 /// through <see cref="IUIAutomationAdapter.GetElementByRuntimeId"/> using the
 /// RuntimeId recorded in the snapshot's <see cref="UiaNode"/>. A ref that is
 /// malformed, out of range, or whose RuntimeId no longer resolves (stale tree)
-/// fails the step with a clear reason. Every request is dispatched in
-/// <see cref="InputMode.Background"/> — the pointer never moves — and goes
-/// through the InputService constructed with <see cref="InputService.DefaultTag"/>,
-/// so takeover detection can ignore our synthetic input. No tag override, no
-/// direct sink/driver access: InputService is the only dispatch path.
+/// fails the step with a clear reason. Every request is dispatched in the
+/// executor's configured <see cref="Mode"/> (default
+/// <see cref="InputMode.Background"/>, where the pointer never moves) and goes
+/// through the InputService constructed with
+/// <see cref="InputService.DefaultTag"/>, so takeover detection can ignore our
+/// synthetic input. No tag override, no direct sink/driver access:
+/// InputService is the only dispatch path.
 /// </para>
 /// </summary>
 public sealed class InputPlanExecutor : IDryRunExecutor
@@ -56,6 +58,16 @@ public sealed class InputPlanExecutor : IDryRunExecutor
     /// </summary>
     public InputService Input => _input;
 
+    /// <summary>
+    /// The input mode every request this executor dispatches carries
+    /// (CJ-CORE-6: previously hardcoded to <see cref="InputMode.Background"/>).
+    /// Defaults to Background — planner sessions never move the pointer.
+    /// Set to <see cref="InputMode.Drive"/> only when the session has
+    /// explicitly opted into drive mode; scroll then fails closed at the
+    /// service level ("drive mode cannot scroll").
+    /// </summary>
+    public InputMode Mode { get; set; } = InputMode.Background;
+
     /// <param name="adapter">UIA adapter used to resolve #N refs to live elements.</param>
     /// <param name="input">The gated InputService (must be constructed with the default tag).</param>
     /// <param name="rootWindowProvider">Returns the target's top-level window handle for the current session; may return IntPtr.Zero.</param>
@@ -73,7 +85,7 @@ public sealed class InputPlanExecutor : IDryRunExecutor
         _snapshotProvider = snapshotProvider;
     }
 
-    public Task<DryRunAction> ExecuteAsync(int turnNumber, string callId, string toolName,
+    public async Task<DryRunAction> ExecuteAsync(int turnNumber, string callId, string toolName,
         JsonObject arguments, string? elementRef, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -92,7 +104,7 @@ public sealed class InputPlanExecutor : IDryRunExecutor
 
         try
         {
-            ExecuteTool(toolName, arguments, elementRef, ct);
+            await ExecuteToolAsync(toolName, arguments, elementRef, ct).ConfigureAwait(false);
         }
         catch (PlanExecutionException)
         {
@@ -101,7 +113,7 @@ public sealed class InputPlanExecutor : IDryRunExecutor
         }
 
         _actions.Add(action);
-        return Task.FromResult(action);
+        return action;
     }
 
     public IReadOnlyList<DryRunAction> GetRecordedActions() => _actions.AsReadOnly();
@@ -110,18 +122,18 @@ public sealed class InputPlanExecutor : IDryRunExecutor
 
     // ===== Tool dispatch =====
 
-    private void ExecuteTool(string toolName, JsonObject args, string? elementRef, CancellationToken ct)
+    private async Task ExecuteToolAsync(string toolName, JsonObject args, string? elementRef, CancellationToken ct)
     {
         switch (toolName)
         {
             case "click":
-                Dispatch(BuildRequest(InputActionKind.Invoke, RequireElement(elementRef), text: null));
+                await DispatchAsync(BuildRequest(InputActionKind.Invoke, RequireElement(elementRef), text: null), ct).ConfigureAwait(false);
                 return;
 
             case "type":
             {
                 string text = RequireString(args, "text");
-                Dispatch(BuildRequest(InputActionKind.SetValue, RequireElement(elementRef), text));
+                await DispatchAsync(BuildRequest(InputActionKind.SetValue, RequireElement(elementRef), text), ct).ConfigureAwait(false);
                 return;
             }
 
@@ -133,7 +145,7 @@ public sealed class InputPlanExecutor : IDryRunExecutor
                 // check, which needs element bounds — anchor on the window's
                 // root element when the tool-call carries no element ref.
                 IUIElement? anchor = elementRef is null ? RootElement() : RequireElement(elementRef);
-                Dispatch(BuildRequest(InputActionKind.PressKey, anchor, text: null, virtualKey: vk));
+                await DispatchAsync(BuildRequest(InputActionKind.PressKey, anchor, text: null, virtualKey: vk), ct).ConfigureAwait(false);
                 return;
             }
 
@@ -144,7 +156,9 @@ public sealed class InputPlanExecutor : IDryRunExecutor
                     throw new PlanExecutionException($"'wait' ms must be >= 0 (got {ms})");
                 if (ms > MaxWaitMs)
                     throw new PlanExecutionException($"'wait' ms {ms} exceeds the {MaxWaitMs}ms cap");
-                Task.Delay(ms, ct).GetAwaiter().GetResult();
+                // CJ-CORE-6: await the delay (was GetAwaiter().GetResult() — a
+                // sync-over-async block that froze the calling thread).
+                await Task.Delay(ms, ct).ConfigureAwait(false);
                 return;
             }
 
@@ -175,7 +189,9 @@ public sealed class InputPlanExecutor : IDryRunExecutor
                 if (amount < 1 || amount > 20)
                     throw new PlanExecutionException($"scroll amount must be between 1 and 20 (got {amount})");
 
-                Dispatch(BuildScrollRequest(direction, amount, RequireElement(elementRef)));
+                // Drive-mode scroll fails closed at the service level
+                // ("drive mode cannot scroll") — the executor just forwards Mode.
+                await DispatchAsync(BuildScrollRequest(direction, amount, RequireElement(elementRef)), ct).ConfigureAwait(false);
                 return;
             }
 
@@ -187,12 +203,15 @@ public sealed class InputPlanExecutor : IDryRunExecutor
         }
     }
 
-    private void Dispatch(InputRequest request)
+    private async Task DispatchAsync(InputRequest request, CancellationToken ct)
     {
         InputResult result;
         try
         {
-            result = _input.ExecuteAsync(request, CancellationToken.None).GetAwaiter().GetResult();
+            // CJ-CORE-6: propagate the caller's cancellation token (was
+            // CancellationToken.None — a cancelled token was silently ignored,
+            // and the sync block risked thread-pool starvation under load).
+            result = await _input.ExecuteAsync(request, ct).ConfigureAwait(false);
         }
         catch (ObjectDisposedException disposed)
         {
@@ -217,7 +236,7 @@ public sealed class InputPlanExecutor : IDryRunExecutor
         return new InputRequest
         {
             Kind = kind,
-            Mode = InputMode.Background, // planner sessions never drive the pointer
+            Mode = Mode, // executor's configured mode (default Background: the pointer never moves)
             Element = element,
             Text = text,
             VirtualKey = virtualKey,
@@ -230,7 +249,7 @@ public sealed class InputPlanExecutor : IDryRunExecutor
         return new InputRequest
         {
             Kind = InputActionKind.Scroll,
-            Mode = InputMode.Background,
+            Mode = Mode,
             Element = element,
             TargetWindow = RootWindow(),
             ScrollDirection = direction,
