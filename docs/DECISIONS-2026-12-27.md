@@ -197,3 +197,30 @@ milestones; cron monitor stays on.
   test-stability REDO t_99f3c77f in flight — F2), CJ-PARITY-2, CJ-CR-6 (5589da3).
 - The 0.2.0 MSI chain (D-52) was built from a tree already containing 5589da3, so the
   built binaries reflect the full Phase C delivery.
+
+### D-54: 0.2.0 artifact discrepancy resolved; VM smoke PASS; publish held for user go (2026-12-28 ~17:30 ET)
+- **Discrepancy found during tick verification:** the 0.2.0 MSIs on disk were rebuilt
+  16:25–16:32 ET — AFTER D-52 (15:40) and D-53 (16:10) recorded their hashes. On-disk
+  signed hashes (x64 `f8f230bf...`, arm64 `5db78dfe...`) no longer matched the D-52
+  records (`3c2075d8...` / `de09610c...`) or the signed sidecars; the plain-x64 sidecar
+  also had CRLF endings breaking `sha256sum -c`. The update-manifest.json (16:32) DID
+  consistently reference the new signed-x64 hash, so the manifest↔asset chain was
+  coherent — the sidecars were the stale link. No decision-log entry recorded the
+  rebuild (gap noted; not blocking).
+- **Resolution:** all four `.sha256` sidecars rewritten (LF, sha256sum format),
+  `sha256sum -c` OK ×4. **GATE-1 re-run on CURRENT artifacts:** manifest sha256 ==
+  signed-x64 hash; URL pins .signed.msi; Ed25519 `openssl dgst -verify` Verified OK;
+  Authenticode CN=CloudJump Test Signing on both signed MSIs. **feed-smoke -SelfTest
+  GATE PASS** against packaging/out/updates.
+- **VM recovered:** ICMP still blocked (100% loss) but WinRM 5985 OPEN — prior "VM down"
+  was a ping-only conclusion. mike logged in (RDP session 1, Active).
+- **VM SMOKE PASS (runbook step 9, orchestrator-only):** trial-smoke.ps1 on signed x64
+  0.2.0 with -ExpectedSha256 f8f230bf... — all 9 steps PASS (~114 s): fail-closed hash,
+  silent install, interactive launch (session 1), boot.log 'OnLaunched: complete',
+  clean uninstall (pinned {C830BB12-...} exit 0; orphan 0.1.0 key 1605 benign), dirs
+  cleaned. VM left clean.
+- **DECISION: V1 pipeline complete except publish. Publish v0.2.0 HELD for explicit
+  user go (D-41).** 8 assets ready (runbook step 8). PTT/kill-switch SendInput spot
+  checks skipped in the automated pass (runbook gate = trial-smoke.ps1, passed;
+  SendInput is lock-state dependent — documented environmental); offered as optional
+  pre-publish check. Post-publish: feed-smoke against the LIVE feed, then STOP.
