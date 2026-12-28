@@ -12,6 +12,11 @@ namespace CloudJump.App.Confirmations
     /// Cancel (→ Denied) and Now (→ Allowed). Deliberately references no
     /// WinUI/XAML types so it stays unit-testable; UI-thread marshalling of
     /// PropertyChanged is injected via <c>marshal</c>.
+    /// <para>
+    /// CJ-CR-6 F2: <c>_stopped</c> and <c>_expiredRaised</c> are touched from both
+    /// the timer thread and the UI thread, so they are now <c>int</c> flags
+    /// manipulated with <see cref="Interlocked"/> — no torn or stale reads.
+    /// </para>
     /// </summary>
     public sealed class ConfirmationPillViewModel : INotifyPropertyChanged, IDisposable
     {
@@ -21,8 +26,9 @@ namespace CloudJump.App.Confirmations
         private readonly Timer _timer;
         private readonly long _startedAtMs = Environment.TickCount64;
         private int _remainingSeconds;
-        private bool _stopped;
-        private bool _expiredRaised;
+        // 0 = false, 1 = true. Interlocked-only access (timer thread + UI thread).
+        private int _stopped;
+        private int _expiredRaised;
 
         /// <summary>Raised on the marshalled thread when the countdown reaches zero.</summary>
         public event Action<ConfirmationPillViewModel>? CountdownExpired;
@@ -89,12 +95,14 @@ namespace CloudJump.App.Confirmations
 
         /// <summary>
         /// Stop ticking because the gate reported this confirmation resolved
-        /// (however it resolved). Idempotent; safe to call more than once.
+        /// (however it resolved). Idempotent; safe to call more than once and
+        /// from any thread.
         /// </summary>
         public void Stop()
         {
-            if (_stopped) return;
-            _stopped = true;
+            // Interlocked CAS so concurrent Stop()/OnTick races cannot double-run
+            // or observe a stale "not stopped" value (CJ-CR-6 F2).
+            if (Interlocked.CompareExchange(ref _stopped, 1, 0) != 0) return;
             _timer.Dispose();
         }
 
@@ -103,21 +111,23 @@ namespace CloudJump.App.Confirmations
 
         private void OnTick(object? state)
         {
-            if (_stopped || _expiredRaised) return;
+            if (Volatile.Read(ref _stopped) != 0) return;
 
             var elapsed = Environment.TickCount64 - _startedAtMs;
             var remaining = (int)Math.Ceiling((_request.CountdownMs - elapsed) / 1000.0);
             if (remaining < 0) remaining = 0;
 
-            if (remaining != _remainingSeconds)
+            if (remaining != Volatile.Read(ref _remainingSeconds))
             {
-                _remainingSeconds = remaining;
+                Volatile.Write(ref _remainingSeconds, remaining);
                 _marshal(() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DisplayText))));
             }
 
             if (remaining == 0)
             {
-                _expiredRaised = true;
+                // Interlocked.Exchange so a tick racing Stop()/another tick can
+                // never raise the expiry twice (CJ-CR-6 F2).
+                if (Interlocked.Exchange(ref _expiredRaised, 1) != 0) return;
                 _marshal(() => CountdownExpired?.Invoke(this));
             }
         }

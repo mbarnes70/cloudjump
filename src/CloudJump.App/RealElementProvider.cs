@@ -4,6 +4,10 @@
 // This implementation provides the IElementProvider interface for the planner
 // by using the RealUIAutomationAdapter to walk the UI tree of target windows.
 // It is only instantiated when SessionMode is Background or Drive (with opt-in).
+//
+// CJ-CR-6 F3: UIA exceptions are logged to BootLog (they used to be silently
+// swallowed), and the export result is cached so GetElementListAsync and
+// GetElementCountAsync share one tree walk instead of each re-walking.
 
 using System;
 using System.Threading;
@@ -22,6 +26,8 @@ namespace CloudJump.App
         private readonly IUIAutomationAdapter _adapter;
         private readonly Func<IntPtr> _hwndProvider;
         private readonly UiaTreeExporter _exporter;
+        private readonly object _cacheLock = new();
+        private UiaExportResult? _cachedExport;
 
         /// <summary>
         /// Creates a new RealElementProvider.
@@ -40,30 +46,8 @@ namespace CloudJump.App
             return Task.Run(() =>
             {
                 ct.ThrowIfCancellationRequested();
-
-                var hwnd = _hwndProvider();
-                if (hwnd == IntPtr.Zero)
-                {
-                    return string.Empty;
-                }
-
-                try
-                {
-                    var root = _adapter.GetRootElement(hwnd);
-                    if (root == null)
-                    {
-                        return string.Empty;
-                    }
-
-                    var result = _exporter.Export(root);
-                    return result.ExportText;
-                }
-                catch (Exception ex)
-                {
-                    // Return empty list on error; the executor will handle action failures.
-                    _ = ex; // silence unused variable warning (treated as error)
-                    return string.Empty;
-                }
+                var export = GetExportResult();
+                return export?.ExportText ?? string.Empty;
             }, ct);
         }
 
@@ -72,11 +56,30 @@ namespace CloudJump.App
             return Task.Run(() =>
             {
                 ct.ThrowIfCancellationRequested();
+                var export = GetExportResult();
+                return export?.TotalNodes ?? 0;
+            }, ct);
+        }
+
+        /// <summary>
+        /// CJ-CR-6 F3: performs the UIA tree walk once and caches the result, so
+        /// a list call followed by a count call does not walk the tree twice.
+        /// UIA exceptions are logged to BootLog instead of being swallowed, and
+        /// null is returned so callers fall back to the empty behavior.
+        /// </summary>
+        private UiaExportResult? GetExportResult()
+        {
+            lock (_cacheLock)
+            {
+                if (_cachedExport is not null)
+                {
+                    return _cachedExport;
+                }
 
                 var hwnd = _hwndProvider();
                 if (hwnd == IntPtr.Zero)
                 {
-                    return 0;
+                    return null;
                 }
 
                 try
@@ -84,17 +87,21 @@ namespace CloudJump.App
                     var root = _adapter.GetRootElement(hwnd);
                     if (root == null)
                     {
-                        return 0;
+                        return null;
                     }
 
                     var result = _exporter.Export(root);
-                    return result.TotalNodes;
+                    _cachedExport = result;
+                    return result;
                 }
-                catch
+                catch (Exception ex)
                 {
-                    return 0;
+                    // Return empty on error; the executor handles action failures.
+                    // CJ-CR-6 F3: no longer silent — record it in the boot log.
+                    BootLog.Info($"[element-provider] UIA tree walk failed (hwnd=0x{hwnd.ToInt64():X}): {ex.GetType().Name}: {ex.Message}");
+                    return null;
                 }
-            }, ct);
+            }
         }
     }
 }

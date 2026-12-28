@@ -149,7 +149,24 @@ public sealed class VoiceComposition : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            manager?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            // CJ-CR-6 F4: no sync-over-async. TryCreate is sync and must stay
+            // responsive, so dispose the half-built manager in the background
+            // (logged fire-and-forget) and dispose the mic synchronously.
+            if (manager is not null)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await manager.DisposeAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception disposeEx)
+                    {
+                        BootLog.Info($"[voice] server manager dispose failed during composition cleanup: {disposeEx.GetType().Name}: {disposeEx.Message}");
+                    }
+                });
+            }
+
             mic?.Dispose();
             return Fail(keyboardSource, $"Voice could not start: {ex.Message}");
         }
