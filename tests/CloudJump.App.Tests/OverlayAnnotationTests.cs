@@ -12,6 +12,7 @@ namespace CloudJump.App.Tests;
 /// The drawing paths are covered by code-path assertions; pixel rendering is
 /// exercised by the CJ-CR-2 timer tests' transformed-space checks.
 /// </summary>
+[Collection(nameof(OverlayWindowCollection))] // CJ-PARITY-1S: shares the ScreenOverlayWindow singleton with ScreenOverlayWindowTimerTests — must not run in parallel with it
 public sealed class OverlayAnnotationTests : IDisposable
 {
     private readonly ScreenOverlayWindow _overlay;

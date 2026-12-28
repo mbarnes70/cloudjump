@@ -19,6 +19,7 @@ namespace CloudJump.App.Tests;
 /// (the class is a process-wide singleton on its own message-pump thread),
 /// so they require an interactive Windows session.
 /// </summary>
+[Collection(nameof(OverlayWindowCollection))] // CJ-PARITY-1S: Dispose() tears down the shared ScreenOverlayWindow singleton — must not run in parallel with OverlayAnnotationTests
 public sealed class ScreenOverlayWindowTimerTests : IDisposable
 {
     private readonly ConcurrentQueue<string> _diag = new();
