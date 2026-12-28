@@ -1,3 +1,4 @@
+using CloudJump.Brain.Decider;
 using CloudJump.Capture;
 using CloudJump.Core.Settings;
 using CloudJump.Input;
@@ -24,9 +25,10 @@ namespace CloudJump.App;
 ///     (<see cref="SafetyService.StartMonitoring"/>) and stop on
 ///     <see cref="Dispose"/>.
 ///
-/// Deliberately NOT wired yet (documented deferrals):
-///   - riskAdvisor: wiring a LocalModelDecider needs endpoint settings (§6.10);
-///     SafetyService's built-in heuristic floor stays active regardless.
+///   - riskAdvisor: wired to DeciderRiskAdvisor when a decider endpoint is
+///     configured in <see cref="AppSettings.Connections.LlmEndpoint"/>; when
+///     null or empty, SafetyService runs Tier-1 heuristics only (advisor remains
+///     null, no network calls). Fail-closed: advisor errors are abstentions.
 ///   - uiaAdapter: RealUIAutomationAdapter is internal to CloudJump.Uia;
 ///     exposing it is a follow-up. InputService's own password refusal (P2-2)
 ///     stays in effect.
@@ -46,66 +48,52 @@ public sealed class SafetyComposition : IDisposable
     public CaptureService Capture { get; }
 
     /// <summary>
+    /// The risk advisor wired into <see cref="Safety"/>, or null when no decider
+    /// endpoint is configured (Tier-1 heuristics only). Exposed as an injection
+    /// seam for testing.
+    /// </summary>
+    public IRiskAdvisor? RiskAdvisor { get; }
+
+    /// <summary>
     /// The gate the confirmation pill UI binds to (same object as
     /// <see cref="Safety.Confirmations"/>), so pills raised by the real safety
     /// flow render through the existing presenter.
     /// </summary>
     public ConfirmationGate PillGate => Safety.Confirmations;
 
-    private SafetyComposition(SafetyService safety, InputService input, CaptureService capture)
+    private SafetyComposition(SafetyService safety, InputService input, CaptureService capture, IRiskAdvisor? riskAdvisor)
     {
         Safety = safety;
         Input = input;
         Capture = capture;
-    }
-
-    public static SafetyComposition Create(SafetyConfig safetyConfig, SessionMode initialMode, ICapturePolicy? capturePolicy = null)
-    {
-        ArgumentNullException.ThrowIfNull(safetyConfig);
-
-        // Create InputService with coordinate input setting from AppSettings (default false)
-        // Note: AppSettings is not passed here; CoordinateInputEnabled defaults to false in InputService.
-        // Caller can set Input.CoordinateInputEnabled after creation if needed.
-        InputService? input = null;
-
-        // SafetyService first: releaseHeldInput resolves `input` lazily — the
-        // closure reads the variable at call time, and the kill switch / takeover
-        // can only fire after both exist. The Win32 raw-input monitor is REQUIRED
-        // for the kill switch: StartMonitoring fails closed (HookFailure stop)
-        // without it, so it must be composed here, not left null.
-        var safety = new SafetyService(
-            config: safetyConfig,
-            initialMode: initialMode,
-            releaseHeldInput: () => input?.ForceReleaseAll(),
-            syntheticInputTag: InputService.DefaultTag,
-            rawInputMonitor: new Win32RawInputMonitor());
-
-        // Every planner-requested action passes through SafetyService.Decide.
-        // tag defaults to InputService.DefaultTag, which is the syntheticInputTag
-        // SafetyService uses to distinguish our injected input from the user's.
-        input = new InputService(
-            driver: new RealUIAPatternDriver(),
-            sink: new RealInputSink(),
-            gate: safety);
-
-        // Policy: caller-supplied (live, e.g. MainWindow's MutableExcludeListCapturePolicy
-        // fed by CaptureExclusionStore) or an empty user list — the hard-refusal
-        // floor applies in both cases.
-        var policy = capturePolicy ?? new ExcludeListCapturePolicy(Array.Empty<string>());
-        var capture = new CaptureService(policy);
-
-        return new SafetyComposition(safety, input, capture);
+        RiskAdvisor = riskAdvisor;
     }
 
     /// <summary>
-    /// Creates a SafetyComposition with explicit AppSettings, wiring the
-    /// CoordinateInputEnabled kill-switch to InputService.
+    /// Creates a SafetyComposition without settings-aware features.
+    /// Forwards to the settings-accepting overload with null settings.
     /// </summary>
-    public static SafetyComposition Create(AppSettings settings, SafetyConfig safetyConfig, SessionMode initialMode, ICapturePolicy? capturePolicy = null)
+    public static SafetyComposition Create(SafetyConfig safetyConfig, SessionMode initialMode, ICapturePolicy? capturePolicy = null)
+        => Create(settings: null, safetyConfig, initialMode, capturePolicy);
+
+    /// <summary>
+    /// Creates a SafetyComposition with explicit AppSettings, wiring the
+    /// CoordinateInputEnabled kill-switch to InputService and, when configured,
+    /// a DeciderRiskAdvisor into SafetyService.
+    /// </summary>
+    /// <param name="settings">AppSettings; if null, defaults apply (no advisor, coordinate input off).</param>
+    public static SafetyComposition Create(
+        AppSettings? settings,
+        SafetyConfig safetyConfig,
+        SessionMode initialMode,
+        ICapturePolicy? capturePolicy = null)
     {
-        ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(safetyConfig);
 
+        // Build risk advisor: null when no endpoint configured ensures Tier-1 behavior unchanged.
+        IRiskAdvisor? riskAdvisor = BuildRiskAdvisor(settings?.Connections);
+
+        // InputService: lazily captured for releaseHeldInput closure.
         InputService? input = null;
 
         var safety = new SafetyService(
@@ -113,20 +101,61 @@ public sealed class SafetyComposition : IDisposable
             initialMode: initialMode,
             releaseHeldInput: () => input?.ForceReleaseAll(),
             syntheticInputTag: InputService.DefaultTag,
-            rawInputMonitor: new Win32RawInputMonitor());
+            rawInputMonitor: new Win32RawInputMonitor(),
+            riskAdvisor: riskAdvisor);
 
         input = new InputService(
             driver: new RealUIAPatternDriver(),
             sink: new RealInputSink(),
             gate: safety);
 
-        // Wire the coordinate input kill-switch from settings
-        input.CoordinateInputEnabled = settings.General.CoordinateInputEnabled;
+        // Wire CoordinateInputEnabled from settings (if any).
+        if (settings is not null)
+            input.CoordinateInputEnabled = settings.General.CoordinateInputEnabled;
 
+        // Capture policy: caller-supplied or empty floor (hard refusals still apply).
         var policy = capturePolicy ?? new ExcludeListCapturePolicy(Array.Empty<string>());
         var capture = new CaptureService(policy);
 
-        return new SafetyComposition(safety, input, capture);
+        return new SafetyComposition(safety, input, capture, riskAdvisor);
+    }
+
+    /// <summary>
+    /// Builds a DeciderRiskAdvisor when a decider endpoint is configured.
+    /// Returns null (Tier-1 only, no network calls) when the endpoint is not set.
+    /// </summary>
+    private static IRiskAdvisor? BuildRiskAdvisor(ConnectionSettings? connections)
+    {
+        if (connections is null) return null;
+        if (string.IsNullOrWhiteSpace(connections.LlmEndpoint)) return null;
+
+        // Construct DeciderConfig from connection settings, mirroring MainWindow's planner build.
+        var deciderConfig = new DeciderConfig
+        {
+            Provider = $"openai-compatible:{connections.LlmEndpoint}",
+            ModelOverride = connections.LlmModel,
+            Endpoint = connections.LlmEndpoint,
+            ApiKeyEnvironmentVariable = connections.ApiKeyEnvVar,
+            DefaultTimeoutSeconds = connections.TimeoutSeconds > 0 ? connections.TimeoutSeconds : 30,
+            HopTimeoutMilliseconds = 5000  // aligned with DeciderChain default
+        };
+
+        try
+        {
+            var localDecider = LocalModelDecider.CreateFromConfig(deciderConfig);
+            var chain = new DeciderChain(
+                local: localDecider,
+                planner: null,
+                heuristics: new HeuristicDecider());
+
+            return new DeciderRiskAdvisor(chain);
+        }
+        catch
+        {
+            // Fail-closed: any construction error (malformed config) disables the advisor,
+            // leaving Tier-1 heuristics as the safety floor. This preserves existing behavior.
+            return null;
+        }
     }
 
     public void Dispose()
