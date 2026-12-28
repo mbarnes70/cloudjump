@@ -145,3 +145,43 @@ milestones; cron monitor stays on.
   Waiting for CJ-CR-6 (which has no retry path) would stall the release indefinitely.
 - Scope: build x64 + arm64 MSI, sign, rewrite `.sha256` sidecars, regenerate update
   manifest + sig, run GATE-1 verify, then VM smoke test against 192.168.5.79.
+
+### D-51: CJ-PARITY-1R verification FAILED — overlay test flaky under load; REDO filed (2026-12-28 ~15:30 ET)
+- Orchestrator verification of t_0d5c8e89 (done 14:55, commit 07d6e50, test-file-only
+  scope clean): `OverlayAnnotationTests` filter = 9/9 pass, but FULL App.Tests project
+  failed **2 of 3 consecutive runs** — `ShowAnnotations_ReplacesExistingAnnotations`
+  times out in WaitUntil (5 s, annotations empty) at OverlayAnnotationTests.cs:111
+  (the replacement wait; the FIRST ShowAnnotations' wait had passed).
+- Isolated single-test runs: 5/5 pass (78-263 ms). Machine idle during failing runs;
+  the ~15:05 full ci-local.sh exit 0 was a lucky pass. => cross-test interference
+  under xunit parallel load; the WaitUntil fix is NOT stably green.
+- DECISION: evidence comment posted on t_0d5c8e89; REDO task **t_99f3c77f** (CJ-PARITY-1S,
+  P1, freellmapi-2) filed — root-cause the interference test-side; gate = 3 consecutive
+  full-project App.Tests greens + ci-local exit 0; do NOT merely raise the timeout.
+  Production ANTI-REVERT unchanged (a3af80e + 07d6e50).
+- Task created blocked (MSBuild lock contention with the MSI build in flight), unblocked
+  ~15:40 ET after the 0.2.0 build chain completed.
+- Release impact: NONE on the MSI itself — the flake is test-side; production API verified
+  working in isolation. The MSI 0.2.0 chain (D-52) proceeded per D-50.
+
+### D-52: MSI 0.2.0 built + signed + gated; VM smoke BLOCKED (VM down); publish held (2026-12-28 ~15:40 ET)
+- Version bumped 0.1.2 -> 0.2.0 (`a336374`, single source of truth csproj).
+- x64 MSI: `CloudJump-0.2.0-x64.msi` 93,077,694 B (sha256 c953e370...095d); signed
+  93,081,600 B (sha256 3c2075d8aef027549cbb6860ada1bd235ecf34e73c801857a523851a1dfefb46).
+  Whisper bundle staged (16 files; pinned asset sha256 ecca07b2...582b verified).
+- arm64 MSI: `CloudJump-0.2.0-arm64.msi` 85,055,806 B (sha256 a86ef42f...601a); signed
+  85,061,632 B (sha256 de09610cfd3ab19ea1c6195143ce86b39e9127f491393c88a2755d47b9a4e15a).
+  Identity verify step passed (pinned ProductCode + distinct UpgradeCode).
+- Sidecars: `<signed>.msi.sha256` written for BOTH (lowercase hex, two-space format,
+  sha256sum -c OK, certutil cross-check OK).
+- Manifest: update-manifest.json regenerated for 0.2.0 (URL pins the SIGNED x64 MSI),
+  Ed25519 sig verified by sign-update.ps1 post-write guard AND independently
+  (`openssl dgst -verify` => Verified OK).
+- GATE-1 (runbook step 6): manifest sha256 == signed-MSI hash OK; URL ends .signed.msi OK;
+  Ed25519 OK; Authenticode signer CN=CloudJump Test Signing on both (self-signed trust
+  failure EXPECTED per docs/SIGNING.md).
+- Feed gate (runbook step 7): `feed-smoke.ps1 -FeedBase file:///<staging> -SelfTest` =>
+  GATE PASS (tamper detection verified; MSI leg vacuous pre-publish as documented).
+- **VM smoke BLOCKED:** 192.168.5.79 unreachable (ping 100% loss at ~15:10 and ~15:35 ET).
+  Retry on a later tick; trial-smoke.ps1 command staged in handoff item 72.
+- Publish: NOT done — requires user go (D-41) + VM smoke. v0.1.2 feed stays live/untouched.
