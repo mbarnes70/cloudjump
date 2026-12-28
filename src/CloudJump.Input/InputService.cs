@@ -553,9 +553,14 @@ public sealed class InputService
         for (int i = 0; i < records.Count; i++)
         {
             var r = records[i];
-            if (r.X < 0 || r.X > 65535 || r.Y < 0 || r.Y > 65535)
+            // CJ-CORE-6: validate against the signed 16-bit pixel space, not 0..65535:
+            // monitors left of / above the primary report negative physical pixels
+            // (e.g. X = -960). RealInputSink.NormalizeAbsolute subtracts
+            // SM_XVIRTUALSCREEN/SM_YVIRTUALSCREEN, so negative input is valid — the
+            // old gate rejected it before normalization.
+            if (r.X < -32768 || r.X > 65535 || r.Y < -32768 || r.Y > 65535)
                 return InputResult.Fail(InputFailReason.InvalidArgument,
-                    $"record {i}: coordinates out of range 0..65535 (X={r.X}, Y={r.Y})");
+                    $"record {i}: coordinates out of range -32768..65535 (X={r.X}, Y={r.Y})");
         }
 
         // 2. Kill-switch: CoordinateInputEnabled must be true

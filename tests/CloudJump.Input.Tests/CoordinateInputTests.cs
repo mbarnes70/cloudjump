@@ -323,7 +323,8 @@ public class CoordinateInputTests
     public async Task ExecuteCoordinateInputAsync_CoordinatesOutOfRange_ReturnsInvalidArgument()
     {
         var (_, _, svc, _) = Make(coordinateInputEnabled: true);
-        var records = new[] { new CoordinateInputRecord(X: -1, Y: 200) }; // X < 0
+        // X = -32769 is below signed pixel lower bound (-32768..65535)
+        var records = new[] { new CoordinateInputRecord(X: -32769, Y: 200) };
 
         var result = await svc.ExecuteCoordinateInputAsync(records);
 
@@ -359,6 +360,93 @@ public class CoordinateInputTests
 
         Assert.True(result.Succeeded);
         Assert.Equal(2, sink.CoordinateSendInputsCalls[0].Records.Count);
+    }
+
+    // ===== 8b. Negative coordinates (virtual desktop) accepted =====
+
+    [Fact]
+    public async Task ExecuteCoordinateInputAsync_NegativeCoordsWithinVirtualDesktop_Accepted()
+    {
+        var (_, sink, svc, _) = Make(coordinateInputEnabled: true);
+        // Monitors to the left/above the primary report negative physical pixels
+        // (e.g. X = -960 on a 2560-wide secondary left of the primary)
+        var records = new[]
+        {
+            CoordinateInputRecord.Move(-960, -1080, 0x123),      // realistic negative
+            CoordinateInputRecord.Move(-32768, -32768, 0x123),  // signed lower bound
+        };
+
+        var result = await svc.ExecuteCoordinateInputAsync(records);
+
+        Assert.True(result.Succeeded);
+        var sent = sink.CoordinateSendInputsCalls[0].Records;
+        Assert.Equal(-960, sent[0].X);
+        Assert.Equal(-32768, sent[1].X);
+    }
+
+    [Fact]
+    public async Task ExecuteCoordinateInputAsync_YAboveUpperBound_ReturnsInvalidArgument()
+    {
+        var (_, _, svc, _) = Make(coordinateInputEnabled: true);
+        var records = new[] { new CoordinateInputRecord(X: 100, Y: 65536) };
+
+        var result = await svc.ExecuteCoordinateInputAsync(records);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(InputFailReason.InvalidArgument, result.FailReason);
+        Assert.Contains("out of range", result.Detail);
+    }
+
+    // ===== 2b. HWheel flag tests =====
+
+    [Fact]
+    public void CoordinateInputRecord_HWheel_MapsToHWheelFlag()
+    {
+        var rec = CoordinateInputRecord.HWheel(100, 200, 120, 0xDEADBEEF);
+
+        Assert.Equal(100, rec.X);
+        Assert.Equal(200, rec.Y);
+        uint expectedFlags = CoordinateInputRecord.MouseEventFlags.HWheel |
+                             CoordinateInputRecord.MouseEventFlags.Absolute |
+                             CoordinateInputRecord.MouseEventFlags.VirtualDesk;
+        Assert.Equal(expectedFlags, rec.Flags);
+        Assert.Equal(120u, rec.Data);
+        Assert.Equal(0xDEADBEEF, rec.ExtraInfo);
+        Assert.True(rec.IsHWheel);
+    }
+
+    [Fact]
+    public void CoordinateInputRecord_NegativeHWheelDelta_DataWrapsAsUint()
+    {
+        var rec = CoordinateInputRecord.HWheel(10, 20, -120);
+        // (uint)-120 wraps as expected for the mouseData field
+        Assert.Equal(unchecked((uint)(-120)), rec.Data);
+        uint expectedFlags = CoordinateInputRecord.MouseEventFlags.HWheel |
+                             CoordinateInputRecord.MouseEventFlags.Absolute |
+                             CoordinateInputRecord.MouseEventFlags.VirtualDesk;
+        Assert.Equal(expectedFlags, rec.Flags);
+    }
+
+    [Fact]
+    public void CoordinateInputRecord_VerticalWheel_KeepsVerticalWheelFlag_NotHWheel()
+    {
+        var rec = CoordinateInputRecord.Wheel(100, 200, -120);
+        uint flags = rec.Flags;
+        Assert.True((flags & CoordinateInputRecord.MouseEventFlags.Wheel) != 0,
+            "vertical wheel must keep MOUSEEVENTF_WHEEL");
+        Assert.True((flags & CoordinateInputRecord.MouseEventFlags.HWheel) == 0,
+            "vertical wheel must NOT carry MOUSEEVENTF_HWHEEL");
+        Assert.Equal(unchecked((uint)(-120)), rec.Data);
+    }
+
+    [Fact]
+    public void CoordinateInputRecord_HWheel_IsHWheelPropertyTrue()
+    {
+        var hWheelRec = CoordinateInputRecord.HWheel(50, 60, 30);
+        Assert.True(hWheelRec.IsHWheel);
+
+        var wheelRec = CoordinateInputRecord.Wheel(50, 60, 30);
+        Assert.False(wheelRec.IsHWheel);
     }
 
     // ===== 9. ExecuteCoordinateScrollAsync =====

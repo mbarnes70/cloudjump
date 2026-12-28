@@ -11,14 +11,20 @@ namespace CloudJump.Input;
 /// <param name="IsMouse">True for mouse events, false for keyboard.</param>
 /// <param name="Button">Which mouse button (Left/Right/Middle).</param>
 /// <param name="Hold">True to hold the button down (no corresponding up event).</param>
-/// <param name="X">Absolute screen X coordinate in PIXELS (sanity-checked 0..65535 at
-/// the gated entry; normalized to the virtual desktop 0..65535 space inside the sink).</param>
-/// <param name="Y">Absolute screen Y coordinate in PIXELS (sanity-checked 0..65535 at
-/// the gated entry; normalized to the virtual desktop 0..65535 space inside the sink).</param>
+/// <param name="X">Absolute screen X coordinate in physical PIXELS (sanity-checked
+/// -32768..65535 at the gated entry; normalized to the virtual desktop 0..65535 space
+/// inside the sink, which subtracts SM_XVIRTUALSCREEN — so negative X/Y for monitors
+/// left of / above the primary are valid input).</param>
+/// <param name="Y">Absolute screen Y coordinate in physical PIXELS (sanity-checked
+/// -32768..65535 at the gated entry; normalized to the virtual desktop 0..65535 space
+/// inside the sink, which subtracts SM_YVIRTUALSCREEN — so negative X/Y for monitors
+/// left of / above the primary are valid input).</param>
 /// <param name="WheelDelta">Wheel delta (positive = forward/away, negative = backward/toward).</param>
 /// <param name="IsMove">True for a pure move event (no button state change).</param>
 /// <param name="Time">Optional timestamp (0 = let system stamp).</param>
 /// <param name="ExtraInfo">Tag injected via dwExtraInfo (e.g. InputService.DefaultTag).</param>
+/// <param name="IsHWheel">True for horizontal-wheel records (selects MOUSEEVENTF_HWHEEL 0x1000
+/// instead of MOUSEEVENTF_WHEEL 0x0800); only meaningful when <c>WheelDelta != 0</c>.</param>
 public sealed record CoordinateInputRecord(
     bool IsDown = false,
     uint Vk = 0,
@@ -30,7 +36,8 @@ public sealed record CoordinateInputRecord(
     int WheelDelta = 0,
     bool IsMove = false,
     uint Time = 0,
-    ulong ExtraInfo = 0
+    ulong ExtraInfo = 0,
+    bool IsHWheel = false
 )
 {
     /// <summary>
@@ -88,7 +95,8 @@ public sealed record CoordinateInputRecord(
     /// <param name="delta">Wheel delta (positive = right, negative = left).</param>
     public static CoordinateInputRecord HWheel(int x, int y, int delta, ulong extraInfo = 0) =>
         new(IsDown: false, Vk: 0, IsMouse: true, Button: MouseButton.Left, Hold: false,
-            X: x, Y: y, WheelDelta: delta, IsMove: false, Time: 0, ExtraInfo: extraInfo);
+            X: x, Y: y, WheelDelta: delta, IsMove: false, Time: 0, ExtraInfo: extraInfo,
+            IsHWheel: true);
 
     /// <summary>
     /// Computes MOUSEEVENTF_* flags from semantic fields.
@@ -107,7 +115,12 @@ public sealed record CoordinateInputRecord(
             return 0x0001u | Absolute | VirtualDesk; // MOUSEEVENTF_MOVE
 
         if (WheelDelta != 0)
-            return 0x0800u | Absolute | VirtualDesk; // MOUSEEVENTF_WHEEL
+        {
+            // CJ-CORE-6: horizontal wheel maps to MOUSEEVENTF_HWHEEL (0x1000),
+            // vertical stays MOUSEEVENTF_WHEEL (0x0800) — the shared Data field
+            // is the wheel delta in both cases; only the flag selects the axis.
+            return (IsHWheel ? 0x1000u : 0x0800u) | Absolute | VirtualDesk;
+        }
 
         // Button down/up
         return Button switch
