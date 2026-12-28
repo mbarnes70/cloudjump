@@ -18,7 +18,8 @@ public class VoiceSession : IDisposable
     private readonly object _gate = new();
     private bool _disposed;
 
-    // Collect WAV chunks during capture (stored as arrays for easy combination)
+    // Collect raw PCM chunks during capture (CJ-CORE-1: IMicCapture emits raw
+    // 16 kHz/16-bit/mono PCM; VoiceSession wraps the whole recording once).
     private readonly List<byte[]> _capturedChunks = [];
 
     // Cancellation for current recording
@@ -69,10 +70,23 @@ public class VoiceSession : IDisposable
         {
             if (_disposed) return;
 
-            // Start capture
+            // Start capture. Fail-closed (P2-38 / v0.50): if the microphone
+            // cannot start in this environment (no input device/driver, or an
+            // OS-level capture fault), this turn simply produces no audio and
+            // release is a silent no-op — never a crash.
             _captureCts = new CancellationTokenSource();
             _capturedChunks.Clear();
-            _micCapture.Start();
+            try
+            {
+                _micCapture.Start();
+            }
+            catch
+            {
+                // Capture unavailable this turn; the pending release will find
+                // no chunks and discard silently.
+                _captureCts?.Dispose();
+                _captureCts = null;
+            }
         }
     }
 
@@ -115,22 +129,38 @@ public class VoiceSession : IDisposable
                 return;
             }
 
-            // Combine chunks into single WAV byte array
+            // CJ-CORE-1: chunks are raw 16 kHz/16-bit/mono PCM. Normalize any
+            // legacy WAV-wrapped chunk (pre-CJ-CORE-1 emitters put a 44-byte
+            // header on every frame, which corrupted byte-for-byte
+            // concatenation), then wrap the whole recording in exactly one
+            // WAV header.
+            var pcmChunks = new List<byte[]>(_capturedChunks.Count);
             int totalLength = 0;
             foreach (var chunk in _capturedChunks)
             {
-                totalLength += chunk.Length;
+                byte[] pcm = AudioFrameConverter.StripWavHeaderIfPresent(chunk);
+                pcmChunks.Add(pcm);
+                totalLength += pcm.Length;
             }
 
-            byte[] combined = new byte[totalLength];
-            int offset = 0;
-            foreach (var chunk in _capturedChunks)
+            if (totalLength == 0)
             {
-                Array.Copy(chunk, 0, combined, offset, chunk.Length);
-                offset += chunk.Length;
+                // Chunks carried no usable PCM: PTT-while-silent no-op
+                // (v0.50 constraint) — discard without transcribing.
+                _capturedChunks.Clear();
+                _captureCts?.Cancel(); _captureCts?.Dispose(); _captureCts = null;
+                return;
             }
 
-            wavData = combined;
+            var combinedPcm = new byte[totalLength];
+            int offset = 0;
+            foreach (var pcm in pcmChunks)
+            {
+                Array.Copy(pcm, 0, combinedPcm, offset, pcm.Length);
+                offset += pcm.Length;
+            }
+
+            wavData = AudioFrameConverter.ToWav(combinedPcm);
             _capturedChunks.Clear();
             ct = _captureCts?.Token ?? CancellationToken.None;
         }

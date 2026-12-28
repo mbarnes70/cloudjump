@@ -2,25 +2,25 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
-using Windows.Media.Capture;
-using Windows.Media.Devices;
 
 namespace CloudJump.Voice;
 
 /// <summary>
-/// Provides microphone capture using WinRT Audio APIs (Windows.Media.Capture).
-/// Records audio as WAV format: 16 kHz, 16-bit, mono PCM.
-/// Uses MediaCapture for simpler audio recording in .NET 10.
+/// Provides microphone capture. Recording format: 16 kHz, 16-bit, mono PCM.
 /// </summary>
 public interface IMicCapture : IDisposable
 {
     /// <summary>
-    /// Raised when a chunk of audio is recorded (as WAV bytes).
+    /// Raised when a chunk of audio is recorded. Chunks are RAW PCM bytes
+    /// (NOT WAV-wrapped); the consumer concatenates all chunks of a recording
+    /// and wraps the result in a single WAV header (see
+    /// <see cref="AudioFrameConverter.ToWav(byte[])"/>).
     /// </summary>
     event Action<ReadOnlyMemory<byte>>? OnAudioCaptured;
 
     /// <summary>
-    /// Starts audio capture. Throws if microphone is unavailable or already in use.
+    /// Starts audio capture. Throws if the microphone is unavailable or
+    /// already in use, or if capture is already running.
     /// </summary>
     void Start();
 
@@ -38,10 +38,12 @@ public interface IMicCapture : IDisposable
 /// <summary>
 /// Helper to create WAV headers for raw PCM data.
 /// WAV format: 16 kHz, 16-bit, mono PCM.
-/// Used by tests to generate sample audio data.
 /// </summary>
 public static class AudioFrameConverter
 {
+    /// <summary>Size in bytes of the RIFF/fmt/data header produced by <see cref="ToWav(byte[])"/>.</summary>
+    public const int WavHeaderSize = 44;
+
     /// <summary>
     /// Wraps raw PCM bytes in a valid WAV header.
     /// Expects PCM data at 16000 Hz, 16-bit, mono.
@@ -49,7 +51,7 @@ public static class AudioFrameConverter
     public static byte[] ToWav(byte[] pcmData)
     {
         int dataSize = pcmData.Length;
-        int fileSize = 44 + dataSize;
+        int fileSize = WavHeaderSize + dataSize;
         byte[] wav = new byte[fileSize];
 
         // RIFF header
@@ -71,9 +73,60 @@ public static class AudioFrameConverter
         wav[36] = (byte)'d'; wav[37] = (byte)'a'; wav[38] = (byte)'t'; wav[39] = (byte)'a';
         WriteUInt32LE(wav, 40, dataSize);
 
-        Array.Copy(pcmData, 0, wav, 44, dataSize);
+        Array.Copy(pcmData, 0, wav, WavHeaderSize, dataSize);
         return wav;
     }
+
+    /// <summary>
+    /// Strips a leading 44-byte RIFF/WAVE header from a chunk that carries one.
+    /// Pre-CJ-CORE-1 capture emitters wrapped every ~100 ms frame in its own
+    /// WAV header, which corrupts byte-for-byte concatenation. This strips
+    /// such a header so both raw-PCM and legacy WAV-wrapped chunks can be
+    /// combined into one valid WAV.
+    /// Returns <c>chunk</c> unchanged when it does NOT begin with a valid
+    /// 44-byte WAV header (i.e. it is already raw PCM).
+    /// </summary>
+    public static byte[] StripWavHeaderIfPresent(byte[] chunk)
+    {
+        if (!IsWavWrapped(chunk)) return chunk;
+        int pcmLen = chunk.Length - WavHeaderSize;
+        byte[] pcm = new byte[pcmLen];
+        Array.Copy(chunk, WavHeaderSize, pcm, 0, pcmLen);
+        return pcm;
+    }
+
+    /// <summary>
+    /// True when <paramref name="chunk"/> begins with the exact 44-byte
+    /// RIFF/WAVE header that <see cref="ToWav(byte[])"/> produces:
+    /// "RIFF" + (totalSize-8), "WAVE", "fmt " (size 16, PCM, mono, 16 kHz),
+    /// "data" (size = chunk.Length - 44).
+    /// </summary>
+    public static bool IsWavWrapped(ReadOnlySpan<byte> chunk)
+    {
+        if (chunk.Length < WavHeaderSize) return false;
+        if (chunk[0] != (byte)'R' || chunk[1] != (byte)'I' || chunk[2] != (byte)'F' || chunk[3] != (byte)'F') return false;
+        if (chunk[8] != (byte)'W' || chunk[9] != (byte)'A' || chunk[10] != (byte)'V' || chunk[11] != (byte)'E') return false;
+        if (chunk[12] != (byte)'f' || chunk[13] != (byte)'m' || chunk[14] != (byte)'t' || chunk[15] != (byte)' ') return false;
+        int fmtSize = ReadUInt32LE(chunk, 16);
+        if (fmtSize != 16) return false;
+        int audioFormat = ReadUInt16LE(chunk, 20);
+        if (audioFormat != 1) return false; // PCM
+        int channels = ReadUInt16LE(chunk, 22);
+        if (channels != 1) return false; // mono
+        int sampleRate = ReadUInt32LE(chunk, 24);
+        if (sampleRate != 16000) return false;
+        int bits = ReadUInt16LE(chunk, 34);
+        if (bits != 16) return false;
+        if (chunk[36] != (byte)'d' || chunk[37] != (byte)'a' || chunk[38] != (byte)'t' || chunk[39] != (byte)'a') return false;
+        int dataSize = ReadUInt32LE(chunk, 40);
+        return dataSize == chunk.Length - WavHeaderSize;
+    }
+
+    private static int ReadUInt16LE(ReadOnlySpan<byte> buf, int off) =>
+        (int)(buf[off] | (buf[off + 1] << 8));
+
+    private static int ReadUInt32LE(ReadOnlySpan<byte> buf, int off) =>
+        (int)(buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24));
 
     private static void WriteUInt32LE(byte[] buf, int off, int value)
     {
@@ -92,18 +145,43 @@ public static class AudioFrameConverter
 
 #if !EXCLUDE_WINRT_MICROPHONE_CODE
 /// <summary>
-/// Microphone capture using WinRT MediaCapture API.
-/// Requires Windows 10 version 1809 or later.
-/// WAV format: 16 kHz, 16-bit, mono PCM.
+/// Real microphone capture via the Win32 waveIn (winmm.dll) API:
+/// 16 kHz, 16-bit, mono PCM delivered as 3200-byte (100 ms) RAW-PCM chunks.
+/// <para>
+/// The type keeps the name <c>WinrtMicCapture</c> because existing
+/// composition (CloudJump.App/VoiceComposition.cs) instantiates it. The old
+/// stub that emitted 44-byte-header-wrapped silence is gone: each
+/// <see cref="IMicCapture.OnAudioCaptured"/> chunk is now real raw PCM, and
+/// <c>VoiceSession</c> wraps the concatenated recording in exactly one WAV
+/// header before transcription.
+/// </para>
 /// </summary>
 public sealed class WinrtMicCapture : IMicCapture
 {
-    private readonly object _gate = new();
-    private bool _disposed;
-    private MediaCapture? _capture;
-    private bool _isCapturing;
-    private CancellationTokenSource? _cts;
-    private Thread? _captureThread;
+    private const int WAVE_FORMAT_PCM = 0x0001;
+        // MM_WIM_DATA: Message sent to the callback function when the capture buffer is filled.
+        // Source: mmsystem.h (Windows SDK) - Message block: MM_WOM_OPEN=0x3BB, MM_WOM_CLOSE=0x3BC,
+        // MM_WOM_DONE=0x3BD, MM_WIM_OPEN=0x3BE, MM_WIM_CLOSE=0x3BF, MM_WIM_DATA=0x3C0.
+        private const uint MM_WIM_DATA = 0x3C0;
+        private const int MMSYSERR_NOERROR = 0;
+        private const int MMSYSERR_NODRIVER = 0x00000004;
+        private const int CALLBACK_FUNCTION = 0x00000003;
+        // WAVE_MAPPER: Predefined device id meaning "the system default capture device".
+        // Source: mmsystem.h - #define WAVE_MAPPER (-1) → 0xFFFFFFFF as uint.
+        private static readonly uint WAVE_MAPPER = unchecked((uint)-1); // 0xFFFFFFFF
+        private const int SampleRate = 16000;
+        private const int BitDepth = 16;
+        private const int Channels = 1;
+        private const int ChunkSizeBytes = 3200; // 16000 samples/s * 2 bytes/sample * 0.1 s
+        private const int BufferCount = 8; // ~800 ms of capture buffering
+
+        private readonly object _gate = new();
+        private readonly WaveInProc _waveInCallback; // kept alive for the P/Invoke callback
+        private volatile bool _disposed;
+        private volatile bool _isCapturing;
+        private IntPtr _waveInHandle = IntPtr.Zero;
+        private WAVEHDR[] _headers = [];
+        private IntPtr[] _bufferMemory = [];
 
     public event Action<ReadOnlyMemory<byte>>? OnAudioCaptured;
 
@@ -111,81 +189,224 @@ public sealed class WinrtMicCapture : IMicCapture
 
     public WinrtMicCapture()
     {
-        // Constructor
+        _waveInCallback = WaveInProcHandler;
     }
+
+    // ---- Win32 types & P/Invoke ----
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WAVEFORMATEX
+    {
+        public ushort wFormatTag;
+        public ushort nChannels;
+        public uint nSamplesPerSec;
+        public uint nAvgBytesPerSec;
+        public ushort nBlockAlign;
+        public ushort wBitsPerSample;
+        public ushort cbSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+        private struct WAVEHDR
+        {
+            public IntPtr lpData;
+            public int dwBufferLength;
+            public int dwBytesRecorded;
+            public IntPtr dwUser;
+            public IntPtr dwFlags;
+            public IntPtr dwLoops;
+            public IntPtr lpNext;
+            public IntPtr reserved;
+        }
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate void WaveInProc(IntPtr hWaveIn, uint uMsg, IntPtr dwInstance, IntPtr dwParam1, IntPtr dwParam2);
+
+    [DllImport("winmm.dll", EntryPoint = "waveInOpen", SetLastError = true)]
+    private static extern int waveInOpen(ref IntPtr hWaveIn, uint uDeviceID, ref WAVEFORMATEX pwfFormat,
+        IntPtr dwCallback, IntPtr dwInstance, int uCallbackType);
+
+    [DllImport("winmm.dll", EntryPoint = "waveInClose", SetLastError = true)]
+    private static extern int waveInClose(IntPtr hWaveIn);
+
+    [DllImport("winmm.dll", EntryPoint = "waveInStart", SetLastError = true)]
+    private static extern int waveInStart(IntPtr hWaveIn);
+
+    [DllImport("winmm.dll", EntryPoint = "waveInStop", SetLastError = true)]
+    private static extern int waveInStop(IntPtr hWaveIn);
+
+    [DllImport("winmm.dll", EntryPoint = "waveInPrepareHeader", SetLastError = true)]
+    private static extern int waveInPrepareHeader(IntPtr hWaveIn, ref WAVEHDR pWaveHeader, int cbHeaderSize);
+
+    [DllImport("winmm.dll", EntryPoint = "waveInUnprepareHeader", SetLastError = true)]
+    private static extern int waveInUnprepareHeader(IntPtr hWaveIn, ref WAVEHDR pWaveHeader, int cbHeaderSize);
+
+    [DllImport("winmm.dll", EntryPoint = "waveInAddBuffer", SetLastError = true)]
+    private static extern int waveInAddBuffer(IntPtr hWaveIn, ref WAVEHDR pWaveHeader, int cbHeaderSize);
+
+    [DllImport("winmm.dll", EntryPoint = "waveInGetNumDevs", SetLastError = true)]
+    private static extern uint waveInGetNumDevs();
+
+    // ---- IMicCapture ----
 
     public void Start()
-    {
-        lock (_gate)
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(WinrtMicCapture));
-            if (_isCapturing) throw new InvalidOperationException("Microphone is already capturing.");
-
-            _capture = new MediaCapture();
-            
-            // Initialize for audio recording with default device
-            var initSettings = new MediaCaptureInitializationSettings
+            lock (_gate)
             {
-                StreamingCaptureMode = StreamingCaptureMode.Audio
-            };
-            
+                if (_disposed) throw new ObjectDisposedException(nameof(WinrtMicCapture));
+                if (_isCapturing) throw new InvalidOperationException("Microphone is already capturing.");
+
+                if (waveInGetNumDevs() == 0)
+                    throw new InvalidOperationException("No audio capture devices are available.");
+
+                int rc;
+                WAVEFORMATEX format = new()
+                {
+                    wFormatTag = (ushort)WAVE_FORMAT_PCM,
+                    nChannels = Channels,
+                    nSamplesPerSec = SampleRate,
+                    nAvgBytesPerSec = SampleRate * BitDepth * Channels / 8,
+                    nBlockAlign = (ushort)(BitDepth * Channels / 8),
+                    wBitsPerSample = (ushort)BitDepth,
+                    cbSize = 0,
+                };
+
+                IntPtr callbackPtr = Marshal.GetFunctionPointerForDelegate(_waveInCallback);
+                IntPtr handle = IntPtr.Zero;
+                // WAVE_MAPPER selects the user's default capture device. Note the
+                // sample-rate/channel format is passed as requested; Windows
+                // silently resamples/converts the device stream to the requested
+                // WAVEFORMATEX, so 16 kHz/16-bit/mono PCM is guaranteed.
+                rc = waveInOpen(ref handle, WAVE_MAPPER, ref format, callbackPtr, IntPtr.Zero, CALLBACK_FUNCTION);
+                if (rc != MMSYSERR_NOERROR)
+                    throw new InvalidOperationException(
+                        rc == MMSYSERR_NODRIVER
+                            ? "No audio input driver is available (MMSYSERR_NODRIVER)."
+                            : $"waveInOpen failed (MMSYSERR {rc}, Win32 {Marshal.GetLastWin32Error()}).");
+                if (handle == IntPtr.Zero)
+                    throw new InvalidOperationException(
+                        "waveInOpen reported success but returned no handle — the OS did not " +
+                        "complete the callback-enabled device open in this environment. " +
+                        "Microphone capture is unavailable.");
+                _waveInHandle = handle;
+
+                int headerSize = Marshal.SizeOf<WAVEHDR>();
+                _headers = new WAVEHDR[BufferCount];
+                _bufferMemory = new IntPtr[BufferCount];
+                try
+                {
+                    for (int i = 0; i < BufferCount; i++)
+                    {
+                        _bufferMemory[i] = Marshal.AllocHGlobal(ChunkSizeBytes);
+                        _headers[i] = new WAVEHDR
+                        {
+                            lpData = _bufferMemory[i],
+                            dwBufferLength = ChunkSizeBytes,
+                            dwUser = (IntPtr)i,
+                        };
+                        rc = waveInPrepareHeader(_waveInHandle, ref _headers[i], headerSize);
+                        if (rc != MMSYSERR_NOERROR)
+                            throw new InvalidOperationException($"waveInPrepareHeader failed (MMSYSERR {rc}).");
+                        rc = waveInAddBuffer(_waveInHandle, ref _headers[i], headerSize);
+                        if (rc != MMSYSERR_NOERROR)
+                            throw new InvalidOperationException($"waveInAddBuffer failed (MMSYSERR {rc}).");
+                    }
+
+                    rc = waveInStart(_waveInHandle);
+                    if (rc != MMSYSERR_NOERROR)
+                        throw new InvalidOperationException($"waveInStart failed (MMSYSERR {rc}).");
+                }
+                catch
+                {
+                    // HGlobal leak fix: if any post-alloc step fails, free all allocated buffers
+                    // and reset state to prevent memory leaks.
+                    foreach (IntPtr memory in _bufferMemory)
+                    {
+                        if (memory != IntPtr.Zero) Marshal.FreeHGlobal(memory);
+                    }
+                    _bufferMemory = [];
+                    _headers = [];
+                    _ = waveInClose(_waveInHandle);
+                    _waveInHandle = IntPtr.Zero;
+                    throw;
+                }
+                _isCapturing = true;
+            }
+        }
+
+    private void WaveInProcHandler(IntPtr hWaveIn, uint uMsg, IntPtr dwInstance, IntPtr dwParam1, IntPtr dwParam2)
+        {
+            if (uMsg != MM_WIM_DATA) return;
+            if (_disposed || !_isCapturing) return;
+            if (dwParam1 == IntPtr.Zero) return;
+
+            // Snapshot the arrays once: StopInternal may swap in empty arrays
+            // concurrently; operating on one consistent snapshot is safe (a
+            // stale re-queue simply fails on the stopped handle and is ignored).
+            WAVEHDR[] headers = _headers;
+            IntPtr[] buffers = _bufferMemory;
+
+            WAVEHDR header = Marshal.PtrToStructure<WAVEHDR>(dwParam1);
+            int index = (int)header.dwUser;
+            if (index < 0 || index >= buffers.Length || buffers[index] == IntPtr.Zero) return;
+
+            int recorded = header.dwBytesRecorded;
+            if (recorded < 0 || recorded > ChunkSizeBytes) recorded = ChunkSizeBytes;
+            byte[] pcm = new byte[recorded];
+            if (recorded > 0)
+            {
+                Marshal.Copy(buffers[index], pcm, 0, recorded);
+            }
+
             try
             {
-                var task = _capture.InitializeAsync(initSettings);
-                task.AsTask().GetAwaiter().GetResult();
+                OnAudioCaptured?.Invoke(new ReadOnlyMemory<byte>(pcm));
             }
-            catch (UnauthorizedAccessException)
+            catch
             {
-                throw new InvalidOperationException("Microphone access denied. Please grant permission.");
+                // A subscriber error must never crash the OS callback thread.
             }
-            catch (COMException ex) when (ex.HResult == unchecked((int)0x8007048F)) // DEVICE_IN_USE
-            {
-                throw new InvalidOperationException("Microphone is already in use by another application.");
-            }
-            
-            _isCapturing = true;
-            _cts = new CancellationTokenSource();
-            
-            // Start capture thread that reads from microphone
-            _captureThread = new Thread(CaptureLoop)
-            {
-                IsBackground = true
-            };
-            _captureThread.Start(_cts.Token);
-        }
-    }
 
-    private void CaptureLoop(object? state)
-    {
-        var token = (CancellationToken?)state ?? CancellationToken.None;
-        
-        while (!token.IsCancellationRequested && _isCapturing)
-        {
-            try
-            {
-                // TODO: Read actual audio from MediaCapture frame reader
-                // For now, emit placeholder WAV data
-                // In production, would use MediaCapture.FrameReader and convert frames to PCM
-                byte[] silentFrame = new byte[3200]; // 16000 Hz, 16-bit, mono, 100ms = 3200 bytes
-                var wav = AudioFrameConverter.ToWav(silentFrame);
-                
-                OnAudioCaptured?.Invoke(new ReadOnlyMemory<byte>(wav));
-                Thread.Sleep(100);
-            }
-            catch (Exception)
-            {
-                // Log or handle capture errors, but don't crash the capture loop
-            }
+            // Re-queue the buffer so the device keeps streaming. If the handle was
+            // stopped/closed in the meantime this simply fails and we stop.
+            int headerSize = Marshal.SizeOf<WAVEHDR>();
+            _ = waveInAddBuffer(_waveInHandle, ref headers[index], headerSize);
         }
-    }
 
     public void Stop()
     {
         lock (_gate)
         {
-            _isCapturing = false;
+            StopInternal();
         }
     }
+
+    /// <summary>Calls waveInStop + waveInUnprepareHeader + waveInClose. Must hold _gate.</summary>
+        private void StopInternal()
+        {
+            _isCapturing = false;
+            if (_waveInHandle == IntPtr.Zero) return;
+
+            _ = waveInStop(_waveInHandle);
+
+            int headerSize = Marshal.SizeOf<WAVEHDR>();
+            // Unconditionally unprepare all headers to avoid use-after-free from in-flight
+            // OS callbacks. Ignore MMSYSERR_INVALHDR: some buffers may already be unprepared.
+            foreach (ref WAVEHDR header in _headers.AsSpan())
+            {
+                _ = waveInUnprepareHeader(_waveInHandle, ref header, headerSize);
+            }
+
+            _ = waveInClose(_waveInHandle);
+            _waveInHandle = IntPtr.Zero;
+
+            foreach (IntPtr memory in _bufferMemory)
+            {
+                if (memory != IntPtr.Zero) Marshal.FreeHGlobal(memory);
+            }
+            _bufferMemory = [];
+            _headers = [];
+        }
 
     public void Dispose()
     {
@@ -193,11 +414,7 @@ public sealed class WinrtMicCapture : IMicCapture
         {
             if (_disposed) return;
             _disposed = true;
-            _isCapturing = false;
-            _cts?.Cancel();
-            _cts?.Dispose();
-            _captureThread?.Join(TimeSpan.FromMilliseconds(100));
-            _capture?.Dispose();
+            StopInternal();
         }
 
         GC.SuppressFinalize(this);
@@ -206,7 +423,8 @@ public sealed class WinrtMicCapture : IMicCapture
 #endif
 
 /// <summary>
-/// In-memory fake microphone capture for testing.
+/// In-memory fake microphone capture for testing. Preloaded chunks are
+/// delivered verbatim (callers decide raw PCM vs. legacy WAV-wrapped bytes).
 /// </summary>
 public sealed class FakeMicCapture : IMicCapture
 {
@@ -219,7 +437,7 @@ public sealed class FakeMicCapture : IMicCapture
     public bool IsCapturing { get; private set; }
 
     /// <summary>
-    /// Creates a fake mic with pre-loaded WAV chunks.
+    /// Creates a fake mic with pre-loaded chunks (usually raw PCM).
     /// </summary>
     public FakeMicCapture(IEnumerable<ReadOnlyMemory<byte>> chunks)
     {
@@ -228,17 +446,18 @@ public sealed class FakeMicCapture : IMicCapture
     }
 
     /// <summary>
-    /// Creates a fake mic that generates silent WAV chunks.
+    /// Creates a fake mic that generates silent RAW-PCM chunks (no WAV header —
+    /// the consumer wraps the concatenated recording exactly once).
     /// Use for testing "audio present" scenarios without real audio.
     /// </summary>
-    /// <param name="frameSizeBytes">Size of each silent frame in bytes (before WAV header).</param>
+    /// <param name="frameSizeBytes">Size of each raw-PCM frame in bytes (e.g. 3200 = 100 ms at 16 kHz/16-bit/mono).</param>
     /// <param name="chunkCount">Number of silent chunks to generate.</param>
     public FakeMicCapture(int frameSizeBytes, int chunkCount) : this(Enumerable.Empty<ReadOnlyMemory<byte>>())
     {
         if (frameSizeBytes <= 0) throw new ArgumentOutOfRangeException(nameof(frameSizeBytes));
         byte[] silent = new byte[frameSizeBytes];
         for (int i = 0; i < chunkCount; i++)
-            _generated.Enqueue(AudioFrameConverter.ToWav(silent));
+            _generated.Enqueue(new ReadOnlyMemory<byte>(silent));
     }
 
     /// <summary>
