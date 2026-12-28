@@ -185,3 +185,15 @@ milestones; cron monitor stays on.
 - **VM smoke BLOCKED:** 192.168.5.79 unreachable (ping 100% loss at ~15:10 and ~15:35 ET).
   Retry on a later tick; trial-smoke.ps1 command staged in handoff item 72.
 - Publish: NOT done — requires user go (D-41) + VM smoke. v0.1.2 feed stays live/untouched.
+
+### D-53: CJ-CR-6 unblocked and landed; Phase C 5/5 complete (2026-12-28 ~16:10 ET)
+- D-49 recorded CJ-CR-6 (t_c9d8fc50) as blocked with "no retry path". That premise was
+  wrong: `hermes kanban unblock` works. A parallel orchestrator session unblocked it
+  ~15:52 ET; F1 run #428 (525 s) verified the delivery and completed the task.
+- Orchestrator re-verification: 5589da3 (on main since 13:58) carries exactly the 4
+  owned files (+107/-42, no scope violations). Gate per F1: build 0W/0E + App.Tests
+  241 passed (Category!=E2E). CJ-CR-6 ACCEPTED as done.
+- Phase C 5/5 complete: CJ-CORE-7, CJ-PARITY-1 (a3af80e), CJ-PARITY-1R (07d6e50;
+  test-stability REDO t_99f3c77f in flight — F2), CJ-PARITY-2, CJ-CR-6 (5589da3).
+- The 0.2.0 MSI chain (D-52) was built from a tree already containing 5589da3, so the
+  built binaries reflect the full Phase C delivery.
