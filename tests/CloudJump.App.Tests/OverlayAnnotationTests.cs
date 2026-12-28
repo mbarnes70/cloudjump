@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Threading;
 using CloudJump.App.Overlay;
 using Xunit;
 
@@ -63,6 +64,23 @@ public sealed class OverlayAnnotationTests : IDisposable
     }
 
     // === ShowAnnotations plumbing tests ===
+    //
+    // ShowAnnotations / ClearAnnotations / Hide marshal their state changes onto
+    // the overlay thread via a posted WM_INVOKE, so `AnnotationsForTests` can lag
+    // behind the call by a few message-pump cycles. These tests poll the visible
+    // state with a timeout instead of reading it once and asserting.
+
+    private static void WaitUntil(Func<bool> condition, string what, ScreenOverlayWindow overlay)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition()) return;
+            Thread.Sleep(25);
+        }
+        Assert.True(condition(),
+            $"Timed out after 5 s waiting for: {what} (overlay annotations = {string.Join("; ", overlay.AnnotationsForTests)}).");
+    }
 
     [Fact]
     public void ShowAnnotations_StoresAnnotations()
@@ -76,6 +94,7 @@ public sealed class OverlayAnnotationTests : IDisposable
 
         _overlay.ShowAnnotations(list);
 
+        WaitUntil(() => _overlay.AnnotationsForTests.Count == 3, "3 annotations to be stored", _overlay);
         var stored = _overlay.AnnotationsForTests;
         Assert.Equal(3, stored.Count);
         Assert.Equal(OverlayAnnotationMode.Callout, stored[0].Mode);
@@ -89,6 +108,11 @@ public sealed class OverlayAnnotationTests : IDisposable
         _overlay.ShowAnnotations(new[] { OverlayAnnotation.Callout(new Rectangle(1, 1, 5, 5), "old") });
         _overlay.ShowAnnotations(new[] { OverlayAnnotation.StepBadge(new Rectangle(2, 2, 5, 5), 7) });
 
+        WaitUntil(() =>
+        {
+            var s = _overlay.AnnotationsForTests;
+            return s.Count == 1 && s[0].StepNumber == 7;
+        }, "replacement (1 badge, step 7) to be stored", _overlay);
         var stored = _overlay.AnnotationsForTests;
         Assert.Single(stored);
         Assert.Equal(7, stored[0].StepNumber);
@@ -98,16 +122,25 @@ public sealed class OverlayAnnotationTests : IDisposable
     public void ClearAnnotations_RemovesAll()
     {
         _overlay.ShowAnnotations(new[] { OverlayAnnotation.Callout(new Rectangle(1, 1, 5, 5), "x") });
+        WaitUntil(() => _overlay.AnnotationsForTests.Count == 1, "annotation to be stored", _overlay);
         _overlay.ClearAnnotations();
 
+        WaitUntil(() => _overlay.AnnotationsForTests.Count == 0, "annotations to be cleared", _overlay);
         Assert.Empty(_overlay.AnnotationsForTests);
     }
 
     [Fact]
     public void ShowAnnotations_NullArgument_YieldsEmpty()
     {
+        // Prime one annotation so the null-show produces an observable transition
+        // (empty -> 1 -> empty) instead of asserting on a value that already is
+        // empty and the posted work may not have run yet.
+        _overlay.ShowAnnotations(new[] { OverlayAnnotation.Callout(new Rectangle(1, 1, 5, 5), "x") });
+        WaitUntil(() => _overlay.AnnotationsForTests.Count == 1, "annotation to be stored", _overlay);
+
         _overlay.ShowAnnotations(null!);
 
+        WaitUntil(() => _overlay.AnnotationsForTests.Count == 0, "annotations to be cleared", _overlay);
         Assert.Empty(_overlay.AnnotationsForTests);
     }
 
@@ -115,8 +148,10 @@ public sealed class OverlayAnnotationTests : IDisposable
     public void Hide_ClearsAnnotations()
     {
         _overlay.ShowAnnotations(new[] { OverlayAnnotation.Callout(new Rectangle(1, 1, 5, 5), "x") });
+        WaitUntil(() => _overlay.AnnotationsForTests.Count == 1, "annotation to be stored", _overlay);
         _overlay.Hide();
 
+        WaitUntil(() => _overlay.AnnotationsForTests.Count == 0, "annotations to be cleared", _overlay);
         Assert.Empty(_overlay.AnnotationsForTests);
     }
 
