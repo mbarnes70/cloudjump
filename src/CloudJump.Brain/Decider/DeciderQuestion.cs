@@ -1,7 +1,6 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Unicode;
 
 namespace CloudJump.Brain.Decider;
 
@@ -38,12 +37,13 @@ internal static class DeciderPromptJson
     // (byte-identical to the pre-fix hand-rolled output), while control
     // characters U+0000-U+001F — which the old code left raw, producing
     // invalid JSON — are escaped as \uXXXX. Non-ASCII passes through as
-    // UTF-8, also matching the old behavior. The default encoder would
-    // emit \u0022 for quotes and HTML-escape more aggressively, changing
-    // the prompt shape for inputs that were already valid.
+    // UTF-8, also matching the old behavior. The default encoder AND
+    // JavaScriptEncoder.Create(UnicodeRanges.All) both emit \u0022 for
+    // quotes and HTML-escape more aggressively, which would change the
+    // prompt shape for inputs that were already valid (CJ-CR-3 REDO probe).
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
-        Encoder = JavaScriptEncoder.Create(UnicodeRanges.All),
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     /// <summary>Serializes an ordered property list as compact JSON.</summary>
