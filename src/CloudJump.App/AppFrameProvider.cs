@@ -20,6 +20,8 @@ public sealed class AppFrameProvider : IFrameProvider, IDisposable
     private Task? _consumerTask;
     private readonly object _lock = new();
     private FrameData? _latestFrame;
+    private FrameData? _cachedFrame;
+    private string? _cachedFrameB64;
     private bool _disposed;
 
     /// <summary>
@@ -112,15 +114,33 @@ public sealed class AppFrameProvider : IFrameProvider, IDisposable
         if (_disposed) return Task.FromResult<string?>(null);
         
         FrameData? frame;
+        string? cached;
         lock (_lock)
         {
             frame = _latestFrame;
+            // CJ-PARITY-2: reuse the cached base64 string while the latest frame
+            // reference is unchanged; it is only re-encoded when a new frame arrives.
+            cached = ReferenceEquals(frame, _cachedFrame) ? _cachedFrameB64 : null;
         }
         
         if (frame == null || frame.JpegBytes.Length == 0)
             return Task.FromResult<string?>(null);
         
-        return Task.FromResult<string?>(Convert.ToBase64String(frame.JpegBytes));
+        if (cached != null)
+            return Task.FromResult<string?>(cached);
+        
+        var b64 = Convert.ToBase64String(frame.JpegBytes);
+        lock (_lock)
+        {
+            // Only store the cache if the frame we encoded is still the latest,
+            // so a frame arriving mid-encode cannot poison the cache.
+            if (ReferenceEquals(_latestFrame, frame))
+            {
+                _cachedFrame = frame;
+                _cachedFrameB64 = b64;
+            }
+        }
+        return Task.FromResult<string?>(b64);
     }
 
     /// <inheritdoc />
