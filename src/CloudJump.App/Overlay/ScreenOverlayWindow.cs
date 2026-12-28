@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
@@ -19,6 +20,40 @@ public enum OverlayAgentState
     Acting,
     Error,
     Done,
+}
+
+/// <summary>
+/// CJ-PARITY-1: Session state snapshot for overlay annotation (Skydive parity).
+/// Shows detailed session info on screen: turn number, mode, and phase.
+/// </summary>
+public sealed class OverlaySessionState
+{
+    public int TurnNumber { get; init; }
+    public string Mode { get; init; } = "";
+    public string Phase { get; init; } = "";
+    
+    /// <summary>Formats the session state as a compact display string.</summary>
+    public string ToDisplayString()
+    {
+        var parts = new List<string>(3);
+        if (TurnNumber > 0) parts.Add($"turn {TurnNumber}");
+        if (!string.IsNullOrEmpty(Mode)) parts.Add(Mode);
+        if (!string.IsNullOrEmpty(Phase)) parts.Add(Phase);
+        return parts.Count == 0 ? "" : string.Join(" · ", parts);
+    }
+}
+
+/// <summary>
+/// CJ-PARITY-1: Risk pill data for overlay display (Skydive parity).
+/// Shows active confirmation requests directly on the overlay screen.
+/// </summary>
+public sealed class OverlayRiskPill
+{
+    public string Title { get; init; } = "";
+    public string? Reason { get; init; }
+    public string ActionLabel { get; init; } = "Run";
+    public int? SecondsRemaining { get; init; }
+    public bool IsConfirmable { get; init; }
 }
 
 /// <summary>
@@ -77,6 +112,9 @@ public sealed class ScreenOverlayWindow : IDisposable
     private string _highlightRef = "";
     private Rectangle _highlightBounds;      // physical screen px
     private string _notice = "";
+    private OverlaySessionState _sessionState = new();
+    private OverlayRiskPill? _activeRiskPill;
+    private IReadOnlyList<OverlayAnnotation> _annotations = Array.Empty<OverlayAnnotation>(); // CJ-PARITY-1
     private Rectangle _virtualBounds;        // physical screen px
     private bool _disposed;
 
@@ -123,6 +161,39 @@ public sealed class ScreenOverlayWindow : IDisposable
         });
 
     /// <summary>
+    /// CJ-PARITY-1: Updates the session state display on the overlay.
+    /// Shows turn number, mode, and phase for Skydive parity.
+    /// </summary>
+    public void SetSessionState(OverlaySessionState sessionState)
+        => Invoke(() =>
+        {
+            _sessionState = sessionState ?? new OverlaySessionState();
+            ApplyVisibilityAndRepaint();
+        });
+
+    /// <summary>
+    /// CJ-PARITY-1: Shows a risk confirmation pill on the overlay.
+    /// Used when the agent needs user confirmation for risky actions.
+    /// </summary>
+    public void ShowRiskPill(OverlayRiskPill? pill)
+        => Invoke(() =>
+        {
+            _activeRiskPill = pill;
+            _visible = true;
+            ApplyVisibilityAndRepaint();
+        });
+
+    /// <summary>
+    /// CJ-PARITY-1: Clears the active risk pill from the overlay.
+    /// </summary>
+    public void ClearRiskPill()
+        => Invoke(() =>
+        {
+            _activeRiskPill = null;
+            Repaint();
+        });
+
+    /// <summary>
     /// Shows (or moves) the highlight rectangle over the #N UIA element the agent
     /// is about to act on. <paramref name="physicalBounds"/> is the element
     /// bounding rectangle from CloudJump.Uia (physical screen pixels, origin at
@@ -144,6 +215,29 @@ public sealed class ScreenOverlayWindow : IDisposable
         {
             _highlightRef = "";
             _highlightBounds = Rectangle.Empty;
+            Repaint();
+        });
+
+    /// <summary>
+    /// CJ-PARITY-1: Shows overlay annotations (callouts, step badges, narration bubbles).
+    /// Replaces any existing annotations. Annotations are rendered anchored to their
+    /// element rectangles in physical screen pixels, with text scaled by DPI.
+    /// </summary>
+    public void ShowAnnotations(IReadOnlyList<OverlayAnnotation> annotations)
+        => Invoke(() =>
+        {
+            _annotations = annotations ?? Array.Empty<OverlayAnnotation>();
+            _visible = _annotations.Count > 0 || _visible;
+            ApplyVisibilityAndRepaint();
+        });
+
+    /// <summary>
+    /// CJ-PARITY-1: Clears all overlay annotations.
+    /// </summary>
+    public void ClearAnnotations()
+        => Invoke(() =>
+        {
+            _annotations = Array.Empty<OverlayAnnotation>();
             Repaint();
         });
 
@@ -177,6 +271,9 @@ public sealed class ScreenOverlayWindow : IDisposable
             _highlightRef = "";
             _highlightBounds = Rectangle.Empty;
             _notice = "";
+            _sessionState = new OverlaySessionState();
+            _activeRiskPill = null;
+            _annotations = Array.Empty<OverlayAnnotation>(); // CJ-PARITY-1
             ApplyVisibilityAndRepaint();
         });
 
@@ -369,6 +466,10 @@ public sealed class ScreenOverlayWindow : IDisposable
                 if (_notice.Length > 0)
                     DrawNotice(g, _notice);
 
+                // CJ-PARITY-1: Draw annotations (callouts, step badges, narration bubbles)
+                foreach (var ann in _annotations)
+                    DrawAnnotation(g, ann);
+
                 if (_state != OverlayAgentState.Hidden)
                     DrawStateIndicator(g);
             }
@@ -466,6 +567,9 @@ public sealed class ScreenOverlayWindow : IDisposable
 
     /// <summary>Test-only seam: the live paint canvas (null before first repaint).</summary>
     internal Bitmap? PaintSurfaceForTests => _paintSurface;
+
+    /// <summary>Test-only seam (CJ-PARITY-1): annotations currently on the overlay.</summary>
+    internal IReadOnlyList<OverlayAnnotation> AnnotationsForTests => _annotations;
 
     private void EnsurePaintSurface(int w, int h)
     {
@@ -625,6 +729,81 @@ public sealed class ScreenOverlayWindow : IDisposable
         {
             g.FillRectangle(pillBrush, pillRect);
             g.DrawString(text, font, textBrush, pillRect.X + pad, pillRect.Y + pad / 2);
+        }
+    }
+
+    /// <summary>
+    /// CJ-PARITY-1: Draws one overlay annotation (callout, step badge, or
+    /// narration bubble) anchored to its element rectangle. Geometry in physical
+    /// pixels; text sized by the DPI of the monitor under the anchor.
+    /// </summary>
+    private void DrawAnnotation(Graphics g, OverlayAnnotation ann)
+    {
+        if (ann is null || string.IsNullOrEmpty(ann.Text))
+            return;
+        var r = ann.AnchorRect;
+        if (r.IsEmpty)
+            return;
+
+        float dpi = DpiForPoint(r.Location);
+        float scale = dpi / 96f;
+        float pad = 6f * scale;
+
+        if (ann.Mode == OverlayAnnotationMode.StepBadge)
+        {
+            // Numbered badge: circle at the anchor's top-left corner.
+            float d = 22f * scale;
+            float cx = r.Left - d / 2f;
+            float cy = r.Top - d / 2f;
+            if (cx < _virtualBounds.Left + 2) cx = r.Left + 2;
+            if (cy < _virtualBounds.Top + 2) cy = r.Top + 2;
+
+            using var fill = new SolidBrush(Color.FromArgb(235, 0, 174, 255));
+            g.FillEllipse(fill, cx, cy, d, d);
+            using var font = new Font("Segoe UI", 12f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
+            var ts = g.MeasureString(ann.Text, font);
+            using var textBrush = new SolidBrush(Color.White);
+            g.DrawString(ann.Text, font, textBrush,
+                cx + (d - ts.Width) / 2f, cy + (d - ts.Height) / 2f);
+            return;
+        }
+
+        // Callout / narration: pill bubble anchored near the rect. Narration
+        // prefers the right of the anchor; callout sits above it (flipping
+        // below when clipped at the top of the virtual screen).
+        float fontSize = 13f * scale;
+        using var annFont = new Font("Segoe UI", fontSize, FontStyle.Regular, GraphicsUnit.Pixel);
+        var textSize = g.MeasureString(ann.Text, annFont);
+        var pillRect = new RectangleF(
+            ann.Mode == OverlayAnnotationMode.Narration
+                ? r.Right + pad
+                : r.Left,
+            ann.Mode == OverlayAnnotationMode.Narration
+                ? r.Top
+                : r.Top - textSize.Height - 2 * pad,
+            textSize.Width + 2 * pad,
+            textSize.Height + pad);
+        // Keep inside the virtual desktop: flip left/below when clipped.
+        if (pillRect.Right > _virtualBounds.Right - 2)
+            pillRect.X = r.Left - pillRect.Width - pad;
+        if (pillRect.X < _virtualBounds.Left + 2)
+            pillRect.X = _virtualBounds.Left + 2;
+        if (pillRect.Top < _virtualBounds.Top + 2)
+            pillRect.Y = r.Bottom + pad;
+
+        using (var pillBrush = new SolidBrush(
+                   ann.Mode == OverlayAnnotationMode.Narration
+                       ? Color.FromArgb(225, 8, 48, 32)
+                       : Color.FromArgb(225, 16, 16, 16)))
+        using (var textBrush = new SolidBrush(
+                   ann.Mode == OverlayAnnotationMode.Narration
+                       ? Color.FromArgb(255, 105, 240, 174)
+                       : Color.White))
+        using (var borderPen = new Pen(Color.FromArgb(160, 0, 174, 255), 1.5f))
+        {
+            g.FillRectangle(pillBrush, pillRect);
+            g.DrawRectangle(borderPen, Rectangle.Round(pillRect));
+            g.DrawString(ann.Text, annFont, textBrush, pillRect.X + pad, pillRect.Y + pad / 2);
         }
     }
 
