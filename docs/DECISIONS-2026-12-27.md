@@ -58,3 +58,32 @@ milestones; cron monitor stays on.
 - Each entry: timestamp, decision, rationale, scope limits. Handoff doc gets a summary
   line + pointer to this doc at each milestone. User reads both on return.
 - Rationale: user directive "keep a log of any decisions"; precedent D-40 format worked.
+
+## D-46 (2026-12-28 03:36 ET) — CJ-CR-3 LOST delivery found; REDO filed; Phase C batch filed
+- Tick verification: Phase B is 4/5 committed and scope-clean — CJ-CR-5 `9f3063b`,
+  CJ-CORE-5 `49ad160`, plus CJ-CR-4 `3ecf685` and CJ-CORE-6 `8488144`+`0d8e55d` (the
+  latter three landed 03:18-03:19 by a parallel session; each touches only its owned
+  files, no violations). Working tree clean, `git stash list` empty.
+- CRITICAL FINDING — CJ-CR-3 (t_36644490, done + reviewer-approved 219/219) is a LOST
+  delivery: HEAD `DeciderQuestion.cs` STILL has the buggy hand-rolled `.Replace` escaping;
+  the test file `DeciderQuestionJsonEscapingTests.cs` was never committed and is not on
+  disk; `git log` shows the file never modified since creation `45eb569`. The fix survives
+  only in dangling stash commit `06b5399`. The parallel session's stash cleanup (which
+  committed CR-4/CORE-6) dropped it WITHOUT preserving CR-3. This is the SECOND loss — the
+  implementer flagged a first revert at 21:15 on 2026-12-27.
+- DECISION 1: filed REDO `t_1a90b0f8` (parent t_36644490, assignee freellmapi-4, P1,
+  idempotency key cj-cr-3-redo-20261228) with the full prior analysis inline plus an
+  authorized single-path recovery `git checkout 06b5399 --
+  src/CloudJump.Brain/Decider/DeciderQuestion.cs` (a rescue exception to ANTI-REVERT); the
+  test file must be rewritten from scratch per the reviewer's spec.
+- DECISION 2: filed Phase C per task instruction #3 + the user's standing no-idle-agents
+  policy (Phase C files are disjoint from the REDO's, so parallel work is safe):
+  CJ-CR-6 `t_c9d8fc50`→F1, CJ-CORE-7 `t_77d4e865`→F2 (scoped unfreeze
+  Safety/ConfirmationGate.cs), CJ-PARITY-1 `t_f429f234`→F3, CJ-PARITY-2 `t_b7f513cd`→F4
+  (queues behind the REDO under F4's 1-concurrent cap). Specs from the Gemini report
+  (lines 172-175).
+- Rationale: a lost P1 delivery must be re-landed before the MSI / full-suite gate; Phase C
+  can proceed in parallel because its file set does not overlap the REDO.
+- Scope limits: orchestrator filed tasks + updated docs ONLY; no source edits, no
+  builds/tests. Next tick: confirm REDO + Phase C pickup; once all 5 commits land → full
+  suite green → build MSI 0.2.0 → VM smoke (D-41) → STOP before publish (D-41).
