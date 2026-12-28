@@ -26,6 +26,8 @@ internal sealed class ReplayTailReader : IDisposable
     private readonly string _path;
     private readonly Stream _stream;
     private readonly byte[] _buffer = new byte[16 * 1024];
+    private readonly char[] _charBuffer = new char[16 * 1024];
+    private readonly Decoder _decoder = Encoding.UTF8.GetDecoder();
     private readonly StringBuilder _lineBuffer = new();
     private long _processedBytes;
 
@@ -60,7 +62,8 @@ internal sealed class ReplayTailReader : IDisposable
             }
 
             _processedBytes += read;
-            var chunk = Encoding.UTF8.GetString(_buffer, 0, read);
+            int charCount = _decoder.GetChars(_buffer, 0, read, _charBuffer, 0, flush: false);
+            var chunk = new string(_charBuffer, 0, charCount);
             foreach (var c in chunk)
             {
                 if (c == '\n')
