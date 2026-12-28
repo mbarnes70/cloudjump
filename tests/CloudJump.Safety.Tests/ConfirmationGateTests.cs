@@ -151,4 +151,75 @@ public class ConfirmationGateTests
         gate.CancelAllPending(); // must not throw
         Assert.Equal(0, gate.PendingCount);
     }
+
+    // ===== CTS disposal (CJ-CORE-7) =====
+    //
+    // There is no seam exposing Pending.Cts, so disposal is asserted through its
+    // observable effect: the countdown token handed to the injected delay IS the
+    // linked CTS's token. Once the gate disposes that CTS, reading WaitHandle on
+    // that token throws ObjectDisposedException (even though the token is already
+    // cancelled, which short-circuits Register); a live CTS would return a handle.
+
+    private static Task CapturingDelay(int ms, CancellationToken ct)
+    {
+        capturedCountdownTokens.Add(ct);
+        return Task.Delay(Timeout.InfiniteTimeSpan, ct);
+    }
+
+    private static readonly List<CancellationToken> capturedCountdownTokens = new();
+
+    [Fact]
+    public async Task Resolve_DisposesCts()
+    {
+        var gate = new ConfirmationGate(new SafetyConfig(), CapturingDelay);
+        var task = gate.RequestAsync(Req());
+
+        Assert.True(gate.Resolve("id1", ConfirmationOutcome.Allowed));
+        await task;
+
+        Assert.Throws<ObjectDisposedException>(() => capturedCountdownTokens[^1].WaitHandle);;
+    }
+
+    [Fact]
+    public async Task CancelAllPending_DisposesCts()
+    {
+        var gate = new ConfirmationGate(new SafetyConfig(), CapturingDelay);
+        var task = gate.RequestAsync(Req());
+
+        gate.CancelAllPending();
+        await task;
+
+        Assert.Throws<ObjectDisposedException>(() => capturedCountdownTokens[^1].WaitHandle);;
+    }
+
+    [Fact]
+    public async Task GateDispose_DisposesCtsOfPendingRequests()
+    {
+        var gate = new ConfirmationGate(new SafetyConfig(), CapturingDelay);
+        _ = gate.RequestAsync(Req("d1"));
+        _ = gate.RequestAsync(Req("d2"));
+
+        gate.Dispose();
+
+        Assert.Equal(0, gate.PendingCount);
+        Assert.Throws<ObjectDisposedException>(() => capturedCountdownTokens[^1].WaitHandle);;
+        Assert.Throws<ObjectDisposedException>(() => capturedCountdownTokens[^2].WaitHandle);;
+    }
+
+    [Fact]
+    public void GateDispose_NothingPending_NoOp()
+    {
+        var gate = new ConfirmationGate(new SafetyConfig());
+        gate.Dispose(); // must not throw
+        gate.Dispose(); // and is idempotent
+    }
+
+    [Fact]
+    public async Task GateDispose_DoesNotThrowWhileCountdownInFlight()
+    {
+        var gate = new ConfirmationGate(new SafetyConfig { CountdownAutoProceeds = true }, FastDelay);
+        _ = gate.RequestAsync(Req("race"));
+        await Task.Delay(20); // let the countdown resolve (or nearly resolve)
+        gate.Dispose(); // must not throw even if a CTS was just disposed by Complete
+    }
 }

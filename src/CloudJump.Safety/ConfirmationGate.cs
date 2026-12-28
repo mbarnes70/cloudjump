@@ -1,3 +1,5 @@
+using System;
+
 namespace CloudJump.Safety;
 
 /// <summary>The effective outcome of a confirmation request.</summary>
@@ -52,7 +54,7 @@ public sealed record ConfirmationResult
 /// All public state is guarded by a lock; resolution is idempotent (the first
 /// resolver wins, later calls are no-ops).
 /// </remarks>
-public sealed class ConfirmationGate
+public sealed class ConfirmationGate : IDisposable
 {
     private readonly SafetyConfig _config;
     private readonly Func<int, CancellationToken, Task> _delay;
@@ -142,6 +144,7 @@ public sealed class ConfirmationGate
                 Request = p.Request,
             };
             p.Cts?.Cancel();
+            p.Cts?.Dispose();
             Resolved?.Invoke(result); // notify subscribers before releasing the waiter
             p.Tcs.TrySetResult(result);
         }
@@ -185,9 +188,31 @@ public sealed class ConfirmationGate
         };
 
         pending.Cts?.Cancel(); // stop the countdown delay (no-op if it already elapsed)
+        pending.Cts?.Dispose();
         Resolved?.Invoke(result); // notify subscribers before releasing the waiter
         pending.Tcs.TrySetResult(result);
         return result;
+    }
+
+    /// <summary>
+    /// Disposes the gate, cancelling and disposing any remaining pending CTS to prevent
+    /// resource leaks. No further requests will be processed after disposal.
+    /// </summary>
+    public void Dispose()
+    {
+        Pending[] snapshot;
+        lock (_gate)
+        {
+            if (_pending.Count == 0) return;
+            snapshot = _pending.Values.ToArray();
+            _pending.Clear();
+        }
+
+        foreach (Pending p in snapshot)
+        {
+            p.Cts?.Cancel();
+            p.Cts?.Dispose();
+        }
     }
 
     private sealed class Pending

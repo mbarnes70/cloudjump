@@ -135,11 +135,48 @@ public class SttServiceTests
 
     [Theory]
     [InlineData("""{"text":"hi"}""", "hi")]
-    [InlineData("""{"text":"say \"ok\" now"}""", "say \"ok\" now")]
-    [InlineData("""{"text":"line\nbreak"}""", "line\nbreak")]
+    [InlineData("""{"text":"say \"ok\" now"}""", """say "ok" now""")]
+    [InlineData("""{"text":"café \u00e9\u00fc"}""", "café éü")]
     [InlineData("""{"other":1}""", "")]
     public void ExtractTextField_ParsesOpenAIResponseShape(string json, string expected)
     {
         Assert.Equal(expected, WhisperSttClient.ExtractTextField(json));
+    }
+
+    [Fact]
+    public void ExtractTextField_DecodesStandardEscapes()
+    {
+        Assert.Equal("line\nbreak\tand\r", WhisperSttClient.ExtractTextField(
+            """{"text":"line\nbreak\tand\r"}"""));
+    }
+
+    [Fact]
+    public void ExtractTextField_IgnoresNestedObjects_TakesTopLevelText()
+    {
+        string json = """{"nested":{"text":"inner"},"text":"outer"}""";
+        Assert.Equal("outer", WhisperSttClient.ExtractTextField(json));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not json at all")]
+    [InlineData("""{"text": 123}""")] // non-string "text" — fail safe to empty
+    public void ExtractTextField_FailsSafeOnMalformedOrUnexpectedJson(string json)
+    {
+        Assert.Equal(string.Empty, WhisperSttClient.ExtractTextField(json));
+    }
+
+    [Fact]
+    public void ExtractTextField_RoundTripsThroughJsonDocumentParse()
+    {
+        // Serialize an object through System.Text.Json (which escapes quotes
+        // and non-ASCII), then require ExtractTextField to decode it exactly.
+        string transcript = "say \"ok\" — café ☕";
+        string json = System.Text.Json.JsonSerializer.Serialize(new { text = transcript });
+        Assert.Equal(transcript, WhisperSttClient.ExtractTextField(json));
+
+        // And the produced JSON must itself be valid per JsonDocument.Parse.
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        Assert.Equal(transcript, doc.RootElement.GetProperty("text").GetString());
     }
 }

@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace CloudJump.Voice;
 
 /// <summary>One transcription result delivered by an STT provider.</summary>
@@ -150,62 +152,31 @@ public sealed class WhisperSttClient : ISttProvider
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
     /// <summary>
-    /// Pulls the "text" field out of the OpenAI-compatible JSON response with a
-    /// minimal parser — the harness avoids a JSON dependency and only ever
-    /// needs this one field.
+    /// Pulls the "text" field out of the OpenAI-compatible JSON response via
+    /// <see cref="JsonDocument.Parse"/>, so all JSON escapes (<c>\"</c>,
+    /// <c>\uXXXX</c>, …) are decoded correctly instead of by a hand-rolled
+    /// scanner.
     /// </summary>
     public static string ExtractTextField(string json)
     {
-        // Robust enough for the OpenAI transcription schema: {"text": "..."}
-        const string key = "\"text\"";
-        int keyIndex = json.IndexOf(key, StringComparison.Ordinal);
-        if (keyIndex < 0)
+        if (string.IsNullOrWhiteSpace(json))
         {
             return string.Empty;
         }
 
-        int colon = json.IndexOf(':', keyIndex + key.Length);
-        if (colon < 0)
+        try
         {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.TryGetProperty("text", out var text) &&
+                   text.ValueKind == JsonValueKind.String
+                ? text.GetString() ?? string.Empty
+                : string.Empty;
+        }
+        catch (JsonException)
+        {
+            // Malformed response: fail safe with an empty transcript rather than
+            // leaking a parse error into the recognition pipeline.
             return string.Empty;
         }
-
-        int start = colon + 1;
-        while (start < json.Length && char.IsWhiteSpace(json[start]))
-        {
-            start++;
-        }
-
-        if (start >= json.Length || json[start] != '"')
-        {
-            return string.Empty;
-        }
-
-        var sb = new System.Text.StringBuilder();
-        for (int i = start + 1; i < json.Length; i++)
-        {
-            char c = json[i];
-            if (c == '"' && json[i - 1] != '\\')
-            {
-                return sb.ToString();
-            }
-
-            if (c == '\\' && i + 1 < json.Length)
-            {
-                i++;
-                sb.Append(json[i] switch
-                {
-                    'n' => '\n',
-                    't' => '\t',
-                    'r' => '\r',
-                    var other => other,
-                });
-                continue;
-            }
-
-            sb.Append(c);
-        }
-
-        return sb.ToString();
     }
 }
