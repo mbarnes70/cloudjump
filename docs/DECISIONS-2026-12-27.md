@@ -285,3 +285,19 @@ milestones; cron monitor stays on.
   (Gemini's ~1,294 count reconciles as an earlier-commit run.)
 - **NEXT:** rebuild + sign x64/arm64 MSIs from a9a3ff6 → regenerate manifest + .sig →
   feed-smoke -SelfTest → VM trial-smoke → hand signed MSIs to user. Publish user-gated (D-41).
+
+### D-57: 0.2.0 MSIs rebuilt from the Gemini fix batch — ALL GATES GREEN; ready for user test run (2026-12-29 ~13:45 ET)
+- **Fresh artifacts from HEAD a9a3ff6** (tree clean, 13/13 test projects green):
+  - x64 unsigned `9463a274…633cd` → **signed x64 `7e75ac9b0e89f9a5f65056f0fbfe5476ac9d3770f406c240cae2026f4ac1042f`**
+  - arm64 unsigned `86e75d18…bcc8` → **signed arm64 `3ecb41c6d651579449173a0b48810e8a79f249383d6b143cd1047bc912c048c1`**
+  - Signer CN=CloudJump Test Signing on both (self-signed UnknownError EXPECTED per docs/SIGNING.md:48-54)
+- **Manifest regenerated** from the NEW signed x64 (pins `CloudJump-0.2.0-x64.signed.msi`,
+  sha256 `7e75ac9b…`); Ed25519 `openssl dgst -verify` **Verified OK** (no -sha256 flag).
+- **feed-smoke -SelfTest GATE PASS** against packaging/out/updates (tamper detection verified).
+- **VM TRIAL-SMOKE 9/9 PASS** (trial-smoke.ps1 -ExpectedSha256 7e75ac9b…): staged-hash
+  fail-closed check, silent install, interactive launch (PID 6900, session 1), boot.log
+  'OnLaunched: complete', clean uninstall (0.2.0 key {C830BB12…} exit 0; orphan 0.1.0 key
+  exit 1605 benign — pre-existing cruft per D-54), dirs cleaned. VM left clean.
+- **DELIVERABLE:** signed x64 + arm64 MSIs + sidecars + manifest/.sig in packaging/out/
+  ready for the user's manual test run. **PUBLISH REMAINS USER-GATED (D-41)** — 8-asset
+  `gh release create v0.2.0` only on explicit user go.
