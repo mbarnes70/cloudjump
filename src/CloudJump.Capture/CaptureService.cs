@@ -168,8 +168,12 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
     {
         try
         {
-            var screenW = SystemInformation.VirtualScreen.Width;
-            var screenH = SystemInformation.VirtualScreen.Height;
+            // Virtual screen may not start at the origin (negative coords or a
+            // secondary monitor left/above the primary), so the copy SOURCE origin
+            // must be VirtualScreen.Left/Top, not a hardcoded (0,0) (P1-2 fix).
+            var virtualScreen = SystemInformation.VirtualScreen;
+            int screenW = virtualScreen.Width;
+            int screenH = virtualScreen.Height;
             if (screenW <= 0 || screenH <= 0)
             {
                 return Task.FromResult<FrameData?>(null);
@@ -177,7 +181,7 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
 
             using var bmp = new Bitmap(screenW, screenH);
             using var g = Graphics.FromImage(bmp);
-            g.CopyFromScreen(0, 0, 0, 0, bmp.Size);
+            g.CopyFromScreen(virtualScreen.Left, virtualScreen.Top, 0, 0, bmp.Size);
 
             // Extract BGRA32 pixel data via LockBits
             var rect = new Rectangle(0, 0, screenW, screenH);

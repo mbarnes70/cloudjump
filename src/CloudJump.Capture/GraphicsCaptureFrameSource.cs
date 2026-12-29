@@ -26,8 +26,23 @@ using WinRT;
 
 public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
 {
-    private readonly Channel<FrameData> _channel = Channel.CreateUnbounded<FrameData>(
-        new UnboundedChannelOptions { SingleReader = false, SingleWriter = true });
+    /// <summary>
+    /// Maximum frames buffered while a (slow or stalled) consumer drains.
+    /// Bounded with DropOldest — "newest wins": when the buffer is full the OLDEST
+    /// queued frame is dropped so the freshest screen state is retained. Screen
+    /// content is a live feed; stale frames are less useful than current ones, and
+    /// this policy guarantees the producer's TryWrite never blocks and memory stays
+    /// bounded even if the reader stalls (P1-3 fix: was an unbounded channel).
+    /// </summary>
+    public const int MaxQueuedFrames = 4;
+
+    private readonly Channel<FrameData> _channel = Channel.CreateBounded<FrameData>(
+        new BoundedChannelOptions(MaxQueuedFrames)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest, // newest wins; producer never blocks
+            SingleReader = false,
+            SingleWriter = true
+        });
     private readonly IntPtr _hmonitor;
     private readonly int _maxWidth;
     private readonly ICapturePolicy? _policy;
@@ -36,6 +51,13 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
     private ID3D11Device? _device;
     private ID3D11DeviceContext? _context;
     private ID3D11Texture2D? _staging;
+    // Cached dimensions/format of the current _staging texture; the staging texture
+    // is RECREATED (old one disposed) when an incoming frame's description differs —
+    // e.g. after a monitor DPI/resolution change (P1-3 fix: was created once, then
+    // CopyResource hit a size mismatch).
+    private uint _stagingWidth;
+    private uint _stagingHeight;
+    private Vortice.DXGI.Format _stagingFormat;
     private Direct3D11CaptureFramePool? _framePool;
     private GraphicsCaptureSession? _session;
     private GraphicsCaptureItem? _item;
@@ -216,13 +238,19 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
 
             lock (_lock)
             {
-                // Ensure a matching CPU-readable staging texture.
-                if (_staging == null)
+                // Ensure a matching CPU-readable staging texture. Recreate it when the
+                // incoming frame's dimensions/format differ from the cached staging
+                // description (monitor DPI / resolution change), disposing the old one.
+                if (_staging == null
+                    || _stagingWidth != desc.Width
+                    || _stagingHeight != desc.Height
+                    || _stagingFormat != desc.Format)
                 {
+                    _staging?.Dispose();
                     _staging = _device!.CreateTexture2D(new Texture2DDescription
                     {
-                        Width = (uint)width,
-                        Height = (uint)height,
+                        Width = desc.Width,
+                        Height = desc.Height,
                         MipLevels = 1,
                         ArraySize = 1,
                         Format = desc.Format,
@@ -232,6 +260,9 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
                         CPUAccessFlags = CpuAccessFlags.Read,
                         MiscFlags = ResourceOptionFlags.None
                     });
+                    _stagingWidth = desc.Width;
+                    _stagingHeight = desc.Height;
+                    _stagingFormat = desc.Format;
                 }
 
                 _context!.CopyResource(_staging!, tex);

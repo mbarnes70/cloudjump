@@ -66,7 +66,9 @@ public static class AverageHash
         {
             if (luminance[i] > average)
             {
-                hash |= (ulong)(1u << (63 - i));
+                // 1UL (not 1u): shifts >= 32 on a 32-bit int wrap, aliasing the
+                // upper-half cells onto the lower 32 bits (P1-2 fix).
+                hash |= 1UL << (63 - i);
             }
         }
 
