@@ -147,14 +147,19 @@ public class PlannerSessionTests
 
         var result = await session.RunAsync("next tab", targetApp: null, CancellationToken.None);
 
-        // Provider called only once (turn 2), NOT on turn 1 where instant command matched
-        Assert.Equal(1, fakeProvider.RecordedRequestsCount);
-        
-        // Session completed with 2 actions: press (instant) + done (turn 2)
+        // The instant command handles the whole task: the provider is never called.
+        Assert.Equal(0, fakeProvider.RecordedRequestsCount);
+
+        // Session ends immediately with the single instant action (old behavior
+        // continued into model turns after the instant command; fixed GEM-P1-1).
         Assert.Equal(SessionStatus.Completed, result.Status);
-        Assert.Equal(2, result.Actions.Count);
+        Assert.Single(result.Actions);
         Assert.Equal("press", result.Actions[0].ActionType);
-        Assert.Equal("done", result.Actions[1].ActionType);
+
+        // Replay log carries a DoneEvent for the instant command.
+        await Task.Delay(50);
+        var events = await ReplayReader.ReadAllAsync(replayPath);
+        Assert.Contains(events, e => e is DoneEvent { Success: true });
 
         var dir = Path.GetDirectoryName(replayPath);
         if (dir != null && Directory.Exists(dir)) Directory.Delete(dir, true);
@@ -393,6 +398,90 @@ public class PlannerSessionTests
         Assert.Single(doneEvents);
         Assert.True(telemetryEvents.Count >= 2);
     }
+
+    // GEM-P1-1 fix 3: the system prompt must be mode-aware — it must never claim
+    // DRY-RUN while the session runs in a live mode.
+    [Theory]
+    [InlineData(CloudJump.Core.Settings.SessionMode.DryRun)]
+    [InlineData(CloudJump.Core.Settings.SessionMode.Guide)]
+    [InlineData(CloudJump.Core.Settings.SessionMode.Background)]
+    [InlineData(CloudJump.Core.Settings.SessionMode.Drive)]
+    public void BuildSystemPrompt_IsModeAware_NeverClaimsDryRunInLiveModes(CloudJump.Core.Settings.SessionMode mode)
+    {
+        var prompt = PlannerPrompts.BuildSystemPrompt(mode);
+
+        if (mode == CloudJump.Core.Settings.SessionMode.DryRun)
+        {
+            Assert.Contains("DRY-RUN", prompt);
+        }
+        else
+        {
+            // Live modes must name their own mode and never claim DRY-RUN.
+            Assert.DoesNotContain("DRY-RUN", prompt);
+            Assert.Contains(mode.ToString().ToUpperInvariant(), prompt);
+        }
+
+        // All modes describe honest execution semantics.
+        if (mode is CloudJump.Core.Settings.SessionMode.Background or CloudJump.Core.Settings.SessionMode.Drive)
+        {
+            Assert.Contains("Real actions ARE executed", prompt);
+        }
+        else
+        {
+            Assert.DoesNotContain("Real actions ARE executed", prompt);
+            // Dry-run explicitly states nothing is sent; Guide states it never acts.
+            Assert.Contains(mode == CloudJump.Core.Settings.SessionMode.Guide ? "never acts" : "NO real clicks", prompt);
+        }
+    }
+
+    // GEM-P1-1 fix 3: the session must send the mode-aware prompt it builds.
+    [Fact]
+    public async Task SystemPrompt_SentToProvider_ReflectsSessionMode()
+    {
+        var config = PlannerConfig.CreateFake();
+        var replayPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString(), "replay.jsonl");
+        var systemMessages = new List<string>();
+        var recordingProvider = new SystemRecordingProvider(systemMessages, new PlannerResponse(
+            "done", new[] { new ToolCall("call_1", "done", "{\"summary\": \"ok\", \"success\": true}") }, "stop", new Usage(1, 2)));
+
+        var session = new PlannerSession(config, recordingProvider, new EmptyElementProvider(),
+            new EmptyFrameProvider(), null, new RecordingDryRunExecutor(), replayPath,
+            CloudJump.Core.Settings.SessionMode.Background);
+
+        await session.RunAsync("Do the thing", targetApp: null, CancellationToken.None);
+
+        Assert.Single(systemMessages);
+        Assert.Contains("MODE: BACKGROUND", systemMessages[0]);
+        Assert.DoesNotContain("DRY-RUN", systemMessages[0]);
+
+        var dir = Path.GetDirectoryName(replayPath);
+        if (dir != null && Directory.Exists(dir)) Directory.Delete(dir, true);
+    }
+}
+
+// Helper: records system messages from the session so the prompt can be asserted verbatim.
+public sealed class SystemRecordingProvider : IPlannerClient
+{
+    private readonly List<string> _systemMessages;
+    private readonly PlannerResponse _response;
+
+    public SystemRecordingProvider(List<string> systemMessages, PlannerResponse response)
+    {
+        _systemMessages = systemMessages;
+        _response = response;
+    }
+
+    public Task<PlannerResponse> CompleteAsync(PlannerRequest req, CancellationToken ct)
+    {
+        foreach (var m in req.Messages.Where(m => m.Role == MessageRole.System))
+        {
+            _systemMessages.Add(m.Content);
+        }
+        return Task.FromResult(_response);
+    }
+
+    public Task<ProviderCapabilities> ProbeAsync(CancellationToken ct)
+        => Task.FromResult(new ProviderCapabilities(supportsTools: true, supportsVision: false, contextWindow: null));
 }
 
 // Helper: element provider returning a fixed, distinctive element list (regression test)

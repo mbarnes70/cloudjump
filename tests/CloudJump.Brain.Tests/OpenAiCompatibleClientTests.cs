@@ -208,6 +208,65 @@ public sealed class OpenAiCompatibleClientTests
         Assert.Equal("Retry worked", result.Content);
     }
 
+    // GEM-P1-1 fix 1: the 400 retry must preserve every field of the original request
+    // (Model, Messages, Tools, ResponseFormat, Temperature, MaxTokens) except reasoning_effort.
+    [Fact]
+    public async Task CompleteAsync_400Retry_PreservesToolsAndOtherFields()
+    {
+        var successJson = JsonSerializer.Serialize(new ChatCompletionResponse
+        {
+            Object = "chat.completion",
+            Model = "test-model",
+            Choices = new List<ChatCompletionChoice>
+            {
+                new()
+                {
+                    Index = 0,
+                    Message = new WireMessage { Role = "assistant", Content = "Retry worked" },
+                    FinishReason = "stop"
+                }
+            },
+            Usage = new ChatCompletionUsage { PromptTokens = 10, CompletionTokens = 10 }
+        });
+
+        int attempt = 0;
+        var handler = new MockHandler(async (req, ct) =>
+        {
+            attempt++;
+            var body = await req.Content!.ReadAsStringAsync(ct);
+            if (attempt == 1)
+            {
+                Assert.Contains("reasoning_effort", body);
+                return new HttpResponseMessage(HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent("{\"error\":\"reasoning_effort not supported\"}", Encoding.UTF8, "application/json")
+                };
+            }
+            // Retry request must still carry the tool schema and the response_format,
+            // while reasoning_effort is gone.
+            Assert.DoesNotContain("reasoning_effort", body);
+            Assert.Contains("\"tools\"", body);
+            Assert.Contains("get_weather", body);
+            Assert.Contains("\"response_format\"", body);
+            Assert.Contains("temperature", body);
+            Assert.Contains("max_tokens", body);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(successJson, Encoding.UTF8, "application/json")
+            };
+        });
+
+        var client = CreateClient(handler);
+        var toolDef = new ToolDefinition("get_weather", "{\"type\":\"object\",\"properties\":{\"location\":{\"type\":\"string\"}}}");
+        var req = new PlannerRequest([ChatMessage.User("Think")], "test-model",
+            reasoningEffort: "medium", toolDefinitions: [toolDef], jsonSchema: "{\"type\":\"object\"}");
+
+        var result = await client.CompleteAsync(req, CancellationToken.None);
+
+        Assert.Equal(2, attempt);
+        Assert.Equal("Retry worked", result.Content);
+    }
+
     [Fact]
     public async Task CompleteAsync_400WithoutReasoningEffort_ThrowsProviderBadResponseException()
     {

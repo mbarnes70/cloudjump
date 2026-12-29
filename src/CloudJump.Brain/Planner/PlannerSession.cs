@@ -56,7 +56,7 @@ public sealed class PlannerSession
         await _replayWriter.WriteAsync(startEvent, ct);
 
         // Initialize with system prompt (mode-aware)
-        var systemMsg = ChatMessage.System(BuildSystemPrompt());
+        var systemMsg = ChatMessage.System(PlannerPrompts.BuildSystemPrompt(_mode));
         _messages.Add(systemMsg);
 
         SessionStatus finalStatus = SessionStatus.Failed;
@@ -135,7 +135,11 @@ public sealed class PlannerSession
             recentSummaries.Add($"{toolName} (instant)");
             if (recentSummaries.Count > 10) recentSummaries.RemoveAt(0);
 
-            return (IsDone: false, Success: false, Summary: null);
+            // The instant command already handled the whole task: end the session now
+            // (no further model turns). Write the DoneEvent so the replay log is complete.
+            var icSummary = $"Instant command executed: {toolName}";
+            await _replayWriter.WriteAsync(new DoneEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = turnNum, Summary = icSummary, Success = true }, ct);
+            return (IsDone: true, Success: true, Summary: icSummary);
         }
 
         // Build turn
@@ -307,19 +311,6 @@ public sealed class PlannerSession
         }
 
         return (IsDone: false, Success: false, Summary: null);
-    }
-
-    /// <summary>
-    /// Builds a mode-aware system prompt by adjusting the base SystemPrompt constant.
-    /// Since we cannot modify PlannerPrompts.cs, we build the prompt dynamically here.
-    /// </summary>
-    private static string BuildSystemPrompt()
-    {
-        // Start with the base system prompt and adapt it for the current mode
-        var basePrompt = PlannerPrompts.SystemPrompt;
-        // The system prompt is mode-agnostic in its core instructions
-        // The mode info is passed via user prompt (MODE: {mode})
-        return basePrompt;
     }
 
     /// <summary>

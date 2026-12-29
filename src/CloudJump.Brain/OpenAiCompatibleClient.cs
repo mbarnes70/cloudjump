@@ -309,11 +309,14 @@ public class OpenAiCompatibleClient
                 if (response.StatusCode == System.Net.HttpStatusCode.BadRequest &&
                     !string.IsNullOrEmpty(chatRequest.ReasoningEffort))
                 {
-                    // Retry without reasoning_effort
+                    // Retry without reasoning_effort — preserve EVERY other field of the
+                    // original request (Model, Messages, Tools, ResponseFormat, Temperature,
+                    // MaxTokens). Only ReasoningEffort is dropped.
                     var retryRequest = new ChatCompletionRequest
                     {
                         Model = chatRequest.Model,
                         Messages = chatRequest.Messages,
+                        Tools = chatRequest.Tools,
                         Temperature = chatRequest.Temperature,
                         MaxTokens = chatRequest.MaxTokens,
                         ResponseFormat = chatRequest.ResponseFormat
