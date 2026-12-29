@@ -216,4 +216,51 @@ public class ConfirmationPillAndElementProviderTests
         Assert.Equal(0, await provider.GetElementCountAsync(CancellationToken.None));
         Assert.Equal(0, adapter.GetRootElementCalls);
     }
+
+    // ===== GEM-P0-2: stale-cache invalidation (TTL + hwnd) =====
+
+    [Fact]
+    public async Task ElementProvider_ExportBeyondTtl_ReExports()
+    {
+        var adapter = new CountingAdapter();
+        var provider = new RealElementProvider(adapter, () => (IntPtr)1234);
+
+        _ = await provider.GetElementListAsync(CancellationToken.None);
+        Assert.Equal(1, adapter.GetRootElementCalls);
+
+        // TTL is 250 ms; wait comfortably past it before the next call.
+        await Task.Delay(400);
+        _ = await provider.GetElementCountAsync(CancellationToken.None);
+
+        Assert.Equal(2, adapter.GetRootElementCalls);
+    }
+
+    [Fact]
+    public async Task ElementProvider_WithinTtl_SingleExport()
+    {
+        var adapter = new CountingAdapter();
+        var provider = new RealElementProvider(adapter, () => (IntPtr)1234);
+
+        _ = await provider.GetElementListAsync(CancellationToken.None);
+        _ = await provider.GetElementCountAsync(CancellationToken.None);
+        _ = await provider.GetElementListAsync(CancellationToken.None);
+
+        Assert.Equal(1, adapter.GetRootElementCalls);
+    }
+
+    [Fact]
+    public async Task ElementProvider_ChangedTargetHwnd_ReExportsEvenWithinTtl()
+    {
+        var adapter = new CountingAdapter();
+        var hwnd = (IntPtr)1234;
+        var provider = new RealElementProvider(adapter, () => hwnd);
+
+        _ = await provider.GetElementListAsync(CancellationToken.None);
+        Assert.Equal(1, adapter.GetRootElementCalls);
+
+        hwnd = (IntPtr)5678; // window switch, still inside the 250 ms TTL
+        _ = await provider.GetElementCountAsync(CancellationToken.None);
+
+        Assert.Equal(2, adapter.GetRootElementCalls);
+    }
 }

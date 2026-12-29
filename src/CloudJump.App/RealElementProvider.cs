@@ -28,6 +28,15 @@ namespace CloudJump.App
         private readonly UiaTreeExporter _exporter;
         private readonly object _cacheLock = new();
         private UiaExportResult? _cachedExport;
+        private long _cachedExportTickCount;
+        private IntPtr _cachedExportHwnd;
+
+        /// <summary>
+        /// GEM-P0-2: how long a cached UIA export stays valid. The provider lives
+        /// for the whole session, so without expiry turns 2..N would observe turn
+        /// 1's stale element tree and never see the result of their own actions.
+        /// </summary>
+        private static readonly long CacheTtlMilliseconds = 250;
 
         /// <summary>
         /// Creates a new RealElementProvider.
@@ -64,22 +73,30 @@ namespace CloudJump.App
         /// <summary>
         /// CJ-CR-6 F3: performs the UIA tree walk once and caches the result, so
         /// a list call followed by a count call does not walk the tree twice.
-        /// UIA exceptions are logged to BootLog instead of being swallowed, and
-        /// null is returned so callers fall back to the empty behavior.
+        /// GEM-P0-2: the cache is invalidated when it is older than the TTL
+        /// (Environment.TickCount64) or when the resolved target hwnd differs
+        /// from the hwnd the cached export was built for, so a long-lived
+        /// provider still observes fresh element trees across turns and window
+        /// switches. UIA exceptions are logged to BootLog instead of being
+        /// swallowed, and null is returned so callers fall back to the empty
+        /// behavior.
         /// </summary>
         private UiaExportResult? GetExportResult()
         {
             lock (_cacheLock)
             {
-                if (_cachedExport is not null)
-                {
-                    return _cachedExport;
-                }
-
                 var hwnd = _hwndProvider();
                 if (hwnd == IntPtr.Zero)
                 {
+                    _cachedExport = null;
                     return null;
+                }
+
+                if (_cachedExport is not null
+                    && hwnd == _cachedExportHwnd
+                    && Environment.TickCount64 - _cachedExportTickCount < CacheTtlMilliseconds)
+                {
+                    return _cachedExport;
                 }
 
                 try
@@ -92,6 +109,8 @@ namespace CloudJump.App
 
                     var result = _exporter.Export(root);
                     _cachedExport = result;
+                    _cachedExportTickCount = Environment.TickCount64;
+                    _cachedExportHwnd = hwnd;
                     return result;
                 }
                 catch (Exception ex)
