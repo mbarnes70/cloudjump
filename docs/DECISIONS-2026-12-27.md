@@ -224,3 +224,44 @@ milestones; cron monitor stays on.
   checks skipped in the automated pass (runbook gate = trial-smoke.ps1, passed;
   SendInput is lock-state dependent — documented environmental); offered as optional
   pre-publish check. Post-publish: feed-smoke against the LIVE feed, then STOP.
+
+### D-55: Gemini pre-publish audit batch — user-approved; 5 fix tasks filed to f1–f4 (2026-12-29)
+- **Audit verdict (delivered 2026-12-29):** 13 of 14 Gemini sub-findings CONFIRMED
+  against real source; 1 REJECTED — the "x64 WAVEHDR managed/native misalignment"
+  claim (the struct's IntPtr fields correctly match native DWORD_PTR; no SDK headers
+  exist on this box to disprove it; per the audit-verification rule, unsubstantiated
+  marshalling claims are refused and the struct layout is NOT touched).
+- **Severity re-grade:** ship-blocking = NEW-P0-2 (stale UIA element tree breaks
+  Background/Drive observe→act→observe) + NEW-P0-1 mic buffer pinning (LIVE: the PTT
+  fix b577ae9 makes the mic path reachable via Ctrl+Space). Config-dependent =
+  CaptureService (0,0) origin, OpenAi Tools-strip on 400-retry. Latent =
+  GraphicsCapture channel/_staging (test-only code). Rest = prompt/UX/wiring.
+  NO safety-gate holes (kill switch + SafetyService enforce real mode independently
+  of prompt text).
+- **USER APPROVED the full agreed batch** (message 2026-12-29): "address all of the
+  issues that gemini raised that you agree with... Queue all of the work for agents
+  f1-f4... verify all work before you committ it."
+- **Filed (board cloudjump; shared tree; file-ownership walls + ANTI-REVERT clauses
+  in every body; workers do NOT commit — orchestrator verifies then commits
+  selectively):**
+  - t_3dbd4d74 (P0) GEM-P0-1 MicCapture: pin winmm buffers for capture lifetime +
+    waveInReset on stop — freellmapi-1
+  - t_b7216738 (P0) GEM-P0-2 RealElementProvider: cache TTL (~250ms) + hwnd-change
+    invalidation — freellmapi-2
+  - t_477dd6fa (P1) GEM-P1-1 Brain trio: Tools preserved on 400-retry; pure instant
+    command returns IsDone; mode-aware system prompt — freellmapi-3
+  - t_dbdedd34 (P1) GEM-P1-2/3 Capture: AverageHash 1UL; VirtualScreen.Left/Top copy
+    origin; GraphicsCapture bounded channel + staging recreate — freellmapi-4
+  - t_54a08086 (P2) GEM-P2-1: InstantCmds "pagedown" alias; McpSession passes mode +
+    inputService — freellmapi-4 (dispatcher started THIS one first; t_dbdedd34 queued
+    next — same worker, cap 1, zero file overlap, so ordering is harmless)
+- **Baseline:** b577ae9 (PTT hook fix, verified, committed) landed BEFORE filing so
+  every worker diff is attributable; unpushed at filing time.
+- **15-min monitor cron:** approval card TIMED OUT (user absent) — NOT saved, not
+  retried per tool directive; will re-fire on the user's word. Verification/commit/
+  VM-smoke/MSI cadence is orchestrator-side regardless.
+- **Endgame (orchestrator-only, per user):** verify each delivery (diff vs owned paths
+  + real build/test tails) → selective commit → full-solution build + all 13 test
+  projects → rebuild + sign x64/arm64 MSIs + regenerate manifest/.sig → feed-smoke
+  -SelfTest → VM trial-smoke → hand signed MSIs to user for their test run. Publish
+  remains user-gated (D-41).
