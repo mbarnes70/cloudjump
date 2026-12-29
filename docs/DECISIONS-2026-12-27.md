@@ -265,3 +265,23 @@ milestones; cron monitor stays on.
   projects → rebuild + sign x64/arm64 MSIs + regenerate manifest/.sig → feed-smoke
   -SelfTest → VM trial-smoke → hand signed MSIs to user for their test run. Publish
   remains user-gated (D-41).
+
+### D-56: Gemini audit fix batch VERIFIED + committed; full gate green; MSI pipeline starting (2026-12-29 ~13:00 ET)
+- **All 5 worker deliveries independently verified** (orchestrator, not worker claims):
+  diff scoped to owned paths (no violations, no stash, clean tree), per-project
+  `dotnet build` 0 errors, per-project `dotnet test` real tails:
+  Voice 111/111 (+6), App 247/247 (+6), Brain 229/229 (+19), Capture 68/68 (+2),
+  InstantCmds 138/138, Mcp.Server 42/42 (+3).
+- **Notable review catch:** f1's own review round 1 found a teardown hazard in the
+  Start() catch path (pin/HGlobal freed before waveInClose); round 2 routed it through
+  StopInternal() — verified in the final diff. WAVEHDR layout untouched (rejected
+  claim stayed rejected).
+- **Committed + pushed (5 commits):** be43fb4 (P0-1 Voice), f42211e (P0-2 App),
+  c5f3a8a (P1-1 Brain), 84498de (P1-2/3 Capture), a9a3ff6 (P2-1 InstantCmds+Mcp).
+  Board comments posted on all 5 tasks crediting workers.
+- **FULL GATE GREEN at a9a3ff6:** solution build 0 errors; ALL 13 test projects pass
+  (1,321 tests total: App 247, Brain 229, Voice 111, Safety 112, Core 100, Input 85,
+  InstantCmds 138, Actions 70, Capture 68, Protocol 65, Uia 31, Mcp 23, Mcp.Server 42).
+  (Gemini's ~1,294 count reconciles as an earlier-commit run.)
+- **NEXT:** rebuild + sign x64/arm64 MSIs from a9a3ff6 → regenerate manifest + .sig →
+  feed-smoke -SelfTest → VM trial-smoke → hand signed MSIs to user. Publish user-gated (D-41).
