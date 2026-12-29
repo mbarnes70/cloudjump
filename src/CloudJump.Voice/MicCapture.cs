@@ -165,6 +165,11 @@ public sealed class WinrtMicCapture : IMicCapture
         private const uint MM_WIM_DATA = 0x3C0;
         private const int MMSYSERR_NOERROR = 0;
         private const int MMSYSERR_NODRIVER = 0x00000004;
+        // WAVERR_STILLPLAYING: A buffer header is still queued for playback/
+        // recording, so it cannot be unprepared yet (mmsystem.h: #define
+        // WAVERR_STILLPLAYING (0x21)). The stop path retries unprepare until
+        // the driver drains it.
+        private const int WAVERR_STILLPLAYING = 0x21;
         private const int CALLBACK_FUNCTION = 0x00000003;
         // WAVE_MAPPER: Predefined device id meaning "the system default capture device".
         // Source: mmsystem.h - #define WAVE_MAPPER (-1) → 0xFFFFFFFF as uint.
@@ -182,6 +187,20 @@ public sealed class WinrtMicCapture : IMicCapture
         private IntPtr _waveInHandle = IntPtr.Zero;
         private WAVEHDR[] _headers = [];
         private IntPtr[] _bufferMemory = [];
+        // GEM-P0-1: lifetime pin over _headers. winmm retains the ADDRESS of
+        // each WAVEHDR after waveInAddBuffer returns and writes into it
+        // (dwBytesRecorded etc.) from the callback thread until
+        // waveInUnprepareHeader / waveInClose. Pinning that lasts only for a
+        // single P/Invoke call (ref at the call site) is not enough: a GC
+        // compaction in that window moves the array and the driver would DMA
+        // into relocated heap memory. The GCHandle holds the array at a fixed
+        // address for the full capture lifetime and is freed exactly once on
+        // stop/dispose (after waveInClose), so the pinned array and the
+        // element addresses handed to winmm stay valid end-to-end.
+        //
+        // The PCM data buffers themselves are unmanaged (Marshal.AllocHGlobal)
+        // and never move, so they need no GC pin — only the headers do.
+        private GCHandle _headersPin;
 
     public event Action<ReadOnlyMemory<byte>>? OnAudioCaptured;
 
@@ -234,6 +253,9 @@ public sealed class WinrtMicCapture : IMicCapture
 
     [DllImport("winmm.dll", EntryPoint = "waveInStop", SetLastError = true)]
     private static extern int waveInStop(IntPtr hWaveIn);
+
+    [DllImport("winmm.dll", EntryPoint = "waveInReset", SetLastError = true)]
+    private static extern int waveInReset(IntPtr hWaveIn);
 
     [DllImport("winmm.dll", EntryPoint = "waveInPrepareHeader", SetLastError = true)]
     private static extern int waveInPrepareHeader(IntPtr hWaveIn, ref WAVEHDR pWaveHeader, int cbHeaderSize);
@@ -293,6 +315,9 @@ public sealed class WinrtMicCapture : IMicCapture
                 int headerSize = Marshal.SizeOf<WAVEHDR>();
                 _headers = new WAVEHDR[BufferCount];
                 _bufferMemory = new IntPtr[BufferCount];
+                // GEM-P0-1: pin the WAVEHDR array BEFORE any header address is
+                // handed to winmm (see field comment for the lifetime hazard).
+                _headersPin = GCHandle.Alloc(_headers, GCHandleType.Pinned);
                 try
                 {
                     for (int i = 0; i < BufferCount; i++)
@@ -318,16 +343,18 @@ public sealed class WinrtMicCapture : IMicCapture
                 }
                 catch
                 {
-                    // HGlobal leak fix: if any post-alloc step fails, free all allocated buffers
-                    // and reset state to prevent memory leaks.
-                    foreach (IntPtr memory in _bufferMemory)
-                    {
-                        if (memory != IntPtr.Zero) Marshal.FreeHGlobal(memory);
-                    }
-                    _bufferMemory = [];
-                    _headers = [];
-                    _ = waveInClose(_waveInHandle);
-                    _waveInHandle = IntPtr.Zero;
+                    // GEM-P0-1 (round-2 review fix): a throw here means some
+                    // headers may already be prepared/queued with winmm via
+                    // waveInPrepareHeader/waveInAddBuffer. The driver still
+                    // holds (and writes into) those headers, so we must tear
+                    // down in the exact same order as StopInternal —
+                    // waveInStop → waveInReset → unprepare → waveInClose →
+                    // free the lifetime pin → free the PCM HGlobal buffers —
+                    // NOT free buffers/pin before close (that would recreate
+                    // the lifetime-pinning hazard). _waveInHandle is non-zero
+                    // here and Stop/Dispose teardown has not run, so
+                    // StopInternal cannot double-free anything.
+                    StopInternal();
                     throw;
                 }
                 _isCapturing = true;
@@ -381,24 +408,55 @@ public sealed class WinrtMicCapture : IMicCapture
         }
     }
 
-    /// <summary>Calls waveInStop + waveInUnprepareHeader + waveInClose. Must hold _gate.</summary>
+    /// <summary>
+    /// GEM-P0-1 teardown, in order: waveInStop → waveInReset (flush every
+    /// buffer still queued with the driver) → waveInUnprepareHeader (retrying
+    /// while the driver reports WAVERR_STILLPLAYING) → waveInClose → release
+    /// the lifetime header pin → free the PCM memory. Must hold _gate.
+    /// </summary>
         private void StopInternal()
         {
             _isCapturing = false;
             if (_waveInHandle == IntPtr.Zero) return;
 
             _ = waveInStop(_waveInHandle);
+            // GEM-P0-1: waveInReset returns every buffer still queued with the
+            // driver (firing MM_WIM_DATA for each), so no header stays
+            // prepared/queued when we unprepare and close below.
+            _ = waveInReset(_waveInHandle);
 
             int headerSize = Marshal.SizeOf<WAVEHDR>();
             // Unconditionally unprepare all headers to avoid use-after-free from in-flight
             // OS callbacks. Ignore MMSYSERR_INVALHDR: some buffers may already be unprepared.
+            // Retry on WAVERR_STILLPLAYING while the driver is still draining a
+            // buffer (Reset/Stop complete asynchronously); give up after ~0.5 s
+            // rather than spinning forever — waveInClose below will also wait
+            // for in-flight callbacks.
             foreach (ref WAVEHDR header in _headers.AsSpan())
             {
-                _ = waveInUnprepareHeader(_waveInHandle, ref header, headerSize);
+                int rc;
+                int attempts = 0;
+                do
+                {
+                    rc = waveInUnprepareHeader(_waveInHandle, ref header, headerSize);
+                    if (rc != WAVERR_STILLPLAYING) break;
+                    attempts++;
+                    if (attempts > 50) break;
+                    Thread.Sleep(10);
+                }
+                while (rc == WAVERR_STILLPLAYING);
             }
 
             _ = waveInClose(_waveInHandle);
             _waveInHandle = IntPtr.Zero;
+
+            // GEM-P0-1: winmm no longer references the headers (device closed) —
+            // release the lifetime pin exactly once, before dropping the array.
+            if (_headersPin.IsAllocated)
+            {
+                _headersPin.Free();
+                _headersPin = default;
+            }
 
             foreach (IntPtr memory in _bufferMemory)
             {
