@@ -23,6 +23,7 @@ public sealed class VoiceComposition : IAsyncDisposable
     private readonly WinrtMicCapture? _mic;
     private readonly PushToTalkController _ptt;
     private readonly VoiceSession? _session;
+    private readonly IDisposable? _keyboardSource;
     private bool _disposed;
 
     /// <summary>The composed session, or null when voice is unavailable.</summary>
@@ -42,12 +43,14 @@ public sealed class VoiceComposition : IAsyncDisposable
         WhisperServerManager? serverManager,
         WinrtMicCapture? mic,
         PushToTalkController ptt,
-        string? error)
+        string? error,
+        IDisposable? keyboardSource = null)
     {
         _session = session;
         _serverManager = serverManager;
         _mic = mic;
         _ptt = ptt;
+        _keyboardSource = keyboardSource;
         Error = error;
     }
 
@@ -133,9 +136,31 @@ public sealed class VoiceComposition : IAsyncDisposable
         WhisperServerManager? manager = null;
         WinrtMicCapture? mic = null;
         PushToTalkController ptt;
+        var effectiveKeyboardSource = keyboardSource;
+        IDisposable? ownedKeyboardSource = null;
+        bool hookStarted = false;
         try
         {
-            ptt = new PushToTalkController(keyboardSource ?? new Win32KeyboardEventSource());
+            // CJ-PTT-FIX: the production keyboard source must have its low-level
+            // hook INSTALLED (TryStart), not merely constructed — the controller
+            // constructor only subscribes to events. Fail closed when the hook
+            // cannot be installed: a silently-dead Ctrl+Space hotkey is worse
+            // than an honest "voice: unavailable".
+            if (effectiveKeyboardSource is null)
+            {
+                ownedKeyboardSource = new Win32KeyboardEventSource();
+                effectiveKeyboardSource = (Win32KeyboardEventSource)ownedKeyboardSource;
+            }
+            if (effectiveKeyboardSource is Win32KeyboardEventSource win32Source)
+            {
+                if (!win32Source.TryStart(out string? hookError))
+                {
+                    ownedKeyboardSource?.Dispose();
+                    return Fail(null, $"Keyboard hook could not be installed — push-to-talk is unavailable: {hookError}");
+                }
+                hookStarted = true;
+            }
+            ptt = new PushToTalkController(effectiveKeyboardSource);
             manager = new WhisperServerManager(config);
             var stt = new WhisperSttClient(manager, LoopbackHttpClientFactory.Create(config.BaseUrl), modelPath);
             mic = new WinrtMicCapture();
@@ -145,7 +170,8 @@ public sealed class VoiceComposition : IAsyncDisposable
                 decider ?? new HeuristicDecider(),
                 ptt,
                 config);
-            return new VoiceComposition(session, manager, mic, ptt, null);
+            return new VoiceComposition(session, manager, mic, ptt, null,
+                hookStarted ? ownedKeyboardSource : null);
         }
         catch (Exception ex)
         {
@@ -168,6 +194,13 @@ public sealed class VoiceComposition : IAsyncDisposable
             }
 
             mic?.Dispose();
+            // Only dispose the keyboard source if we own it (i.e., TryStart
+            // succeeded and we created it); otherwise it is the caller's.
+            if (hookStarted)
+            {
+                ownedKeyboardSource?.Dispose();
+                ownedKeyboardSource = null;
+            }
             return Fail(keyboardSource, $"Voice could not start: {ex.Message}");
         }
     }
@@ -275,6 +308,7 @@ public sealed class VoiceComposition : IAsyncDisposable
         _session?.Dispose();
         _mic?.Dispose();
         _ptt.Dispose();
+        _keyboardSource?.Dispose();
         if (_serverManager is not null)
             await _serverManager.DisposeAsync();
     }

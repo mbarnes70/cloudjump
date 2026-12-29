@@ -150,6 +150,11 @@ public sealed class PushToTalkController : IDisposable
 /// only: every callback forwards via <c>CallNextHookEx</c>, so Ctrl+Space keeps
 /// reaching the foreground application unchanged.
 /// </summary>
+/// <remarks>
+/// CJ-PTT-FIX: The constructor only subscribes to events; the caller MUST
+/// call <see cref="TryStart"/> to actually install the hook thread. Without
+/// <see cref="TryStart"/>, the hotkey is silently dead.
+/// </remarks>
 public sealed class Win32KeyboardEventSource : IKeyboardEventSource, IDisposable
 {
     private const int WH_KEYBOARD_LL = 13;
