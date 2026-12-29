@@ -323,7 +323,7 @@ public sealed class InstantCommandMatcher
         if (Eq(span, "home")) { key = KeyName.Home; return true; }
         if (Eq(span, "end")) { key = KeyName.End; return true; }
         if (Eq(span, "pageup")) { key = KeyName.PageUp; return true; }
-        if (Eq(span, "pagedn")) { key = KeyName.PageDown; return true; }
+        if (Eq(span, "pagedn") || Eq(span, "pagedown")) { key = KeyName.PageDown; return true; }
         if (Eq(span, "left")) { key = KeyName.Left; return true; }
         if (Eq(span, "right")) { key = KeyName.Right; return true; }
         if (Eq(span, "up")) { key = KeyName.Up; return true; }

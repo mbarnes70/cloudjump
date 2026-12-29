@@ -165,6 +165,9 @@ public sealed class InstantCommandMatcherTests
     [InlineData("press end", KeyName.End)]
     [InlineData("press pageup", KeyName.PageUp)]
     [InlineData("press pagedn", KeyName.PageDown)]
+    [InlineData("press pagedown", KeyName.PageDown)]
+    [InlineData("press PageDown", KeyName.PageDown)]
+    [InlineData("press PAGEDOWN", KeyName.PageDown)]
     [InlineData("press left", KeyName.Left)]
     [InlineData("press right", KeyName.Right)]
     [InlineData("press up", KeyName.Up)]
@@ -178,6 +181,23 @@ public sealed class InstantCommandMatcherTests
         var cmd = AssertMatch(m, input, InstantCommandKind.PressKey);
         Assert.Equal(expected, cmd.Key);
         Assert.Equal(ModifierMask.None, cmd.Modifiers);
+    }
+
+    /// <summary>
+    /// GEM-P2-1: "pagedown" is an alias of the abbreviated "pagedn" — both must map
+    /// to KeyName.PageDown (vocabulary symmetry with "pageup").
+    /// </summary>
+    [Fact]
+    public void Press_PageDownAliases_MapToSameKey()
+    {
+        var (m, _) = NewMatcher();
+        Assert.True(m.TryMatch("press pagedn", out var abbreviated));
+        Assert.True(m.TryMatch("press pagedown", out var full));
+        Assert.NotNull(abbreviated);
+        Assert.NotNull(full);
+        Assert.Equal(KeyName.PageDown, abbreviated!.Key);
+        Assert.Equal(KeyName.PageDown, full!.Key);
+        Assert.Equal(InstantCommandKind.PressKey, full.Kind);
     }
 
     [Theory]

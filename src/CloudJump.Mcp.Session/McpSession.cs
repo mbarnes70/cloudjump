@@ -14,7 +14,40 @@ using CloudJump.Protocol;
 using CloudJump.Safety;
 using CloudJump.Uia;
 
+// GEM-P2-1: expose the internal McpSession constructor + McpSessionWiringRecord seam
+// to the test project that exercises McpSession (mirrors CloudJump.Brain's pattern).
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("CloudJump.Mcp.Server.Tests")]
+
 namespace CloudJump.Mcp.Session;
+
+/// <summary>
+/// Test-only observable seam (GEM-P2-1). McpSession records the composition wiring it
+/// applies at construction time here so tests can pin that the session mode is passed
+/// through to PlannerSession and the session's InputService instance is passed to
+/// ActionDispatchExecutor. Supplied via the optional internal constructor parameter;
+/// production code (McpSessionManager) never provides one.
+/// </summary>
+internal sealed class McpSessionWiringRecord
+{
+    /// <summary>The SessionMode value passed to the PlannerSession constructor.</summary>
+    public SessionMode? PlannerMode { get; private set; }
+
+    /// <summary>The executor instance handed to PlannerSession.</summary>
+    public IDryRunExecutor? Executor { get; private set; }
+
+    /// <summary>
+    /// The InputService instance passed to ActionDispatchExecutor's inputService parameter
+    /// (null when the real-executor path was not taken, i.e. DryRun or no adapter).
+    /// </summary>
+    public InputService? ExecutorInputService { get; private set; }
+
+    internal void Record(SessionMode plannerMode, IDryRunExecutor executor, InputService? executorInputService)
+    {
+        PlannerMode = plannerMode;
+        Executor = executor;
+        ExecutorInputService = executorInputService;
+    }
+}
 
 /// <summary>
 /// Represents a running MCP session with safety gate enforcement.
@@ -42,7 +75,8 @@ public sealed class McpSession : IDisposable
         IInstantCommandMatcher? instantMatcher = null,
         IUIAutomationAdapter? adapter = null,
         string? replayLogPath = null,
-        IRawInputMonitor? rawInputMonitor = null)
+        IRawInputMonitor? rawInputMonitor = null,
+        McpSessionWiringRecord? wiringRecord = null)
     {
         Id = id;
         TaskText = taskText;
@@ -77,6 +111,7 @@ public sealed class McpSession : IDisposable
         IDryRunExecutor executor;
         elementProvider ??= new EmptyElementProvider();
         frameProvider ??= new EmptyFrameProvider();
+        InputService? executorInputService = null; // GEM-P2-1: InputService handed to the real executor (wiring record)
 
         if (mode == SessionMode.Background && adapter != null)
         {
@@ -90,8 +125,18 @@ public sealed class McpSession : IDisposable
                 input: input,
                 rootWindowProvider: () => GetForegroundWindow());
             
-            // Wrap with ActionDispatchExecutor to handle scroll/open without unfreezing
-            executor = new ActionDispatchExecutor(innerExecutor, _safetyService, adapter, () => GetForegroundWindow());
+            // Wrap with ActionDispatchExecutor to handle scroll/open without unfreezing.
+            // GEM-P2-1: pass the session's InputService so drag / coordinate-input actions
+            // work in Background sessions (previously threw "InputService not configured").
+            // snapshotProvider stays unwired: no UiaNode-list provider is in scope here
+            // (McpElementProvider exports text, not IReadOnlyList<UiaNode>).
+            executor = new ActionDispatchExecutor(
+                innerExecutor,
+                _safetyService,
+                adapter,
+                () => GetForegroundWindow(),
+                inputService: input);
+            executorInputService = input;
             
             // Replace the empty provider with the real one for Background mode
             elementProvider = elementProviderForReal;
@@ -112,7 +157,10 @@ public sealed class McpSession : IDisposable
         // Ensure directory exists
         Directory.CreateDirectory(Path.GetDirectoryName(replayLogPath)!);
 
-        // Create PlannerSession
+        // Create PlannerSession.
+        // GEM-P2-1: thread the session mode through to the planner. Omitting it made the
+        // planner default to SessionMode.DryRun even when the session ran in Background,
+        // so the planner believed it was in dry-run during live execution.
         _plannerSession = new PlannerSession(
             plannerConfig,
             plannerClient,
@@ -120,7 +168,11 @@ public sealed class McpSession : IDisposable
             frameProvider,
             instantMatcher,
             executor,
-            replayLogPath);
+            replayLogPath,
+            mode);
+
+        // Record the composition wiring for the test-only observable seam (no-op in production).
+        wiringRecord?.Record(mode, executor, executorInputService);
 
         // Start execution
         _executionTask = ExecuteAsync(_cts.Token);
