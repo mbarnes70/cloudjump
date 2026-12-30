@@ -1325,8 +1325,19 @@ namespace CloudJump.App
                 // the "Download Voice Server" hint when the server is absent.
                 var settingsForVoice = _configStore.Load().Settings;
                 var currentVoiceModelId = settingsForVoice.Voice.Model.ToString().ToLowerInvariant();
+                // RM-0.2.0 follow-up (t_fc7d265f): inject the bundled path
+                // (whisper\whisper-server.exe under the install dir, staged
+                // x64-only) so a fresh MSI install with the shipped whisper
+                // copy is correctly reported as present. The resolver's
+                // precedence rules (configured > canonical > bundled, empty
+                // when nothing exists) are unchanged and unit-tested in
+                // CloudJump.Core.Tests; the check remains honest — when no
+                // location has the exe, Resolve returns "" and the onboarding
+                // hint still tells the user to install it.
                 var voiceServerPresent = !string.IsNullOrWhiteSpace(
-                    WhisperServerPathResolver.Resolve(settingsForVoice.Voice.ServerExecutablePath));
+                    WhisperServerPathResolver.Resolve(
+                        settingsForVoice.Voice.ServerExecutablePath,
+                        bundledPath: BundledWhisperServerPath()));
 
                 // Provider is fixed to "openai-compatible" (V1.1)
                 var dialog = new Onboarding.OnboardingDialog(

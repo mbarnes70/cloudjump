@@ -124,7 +124,10 @@ public sealed class OnboardingDialog
         }
         else
         {
-            _voiceServerHint.Text = "Voice server is not installed yet. You can download it later from Settings → Voice → \"Download Voice Server\". The model download happens in the background with progress and SHA-256 verification.";
+            // RM-0.2.0 follow-up (t_fc7d265f): keep the absence message honest
+            // and name every location the presence check consulted, so the
+            // user can verify (or drop a binary into) one of them.
+            _voiceServerHint.Text = "Voice server is not installed yet — checked your configured path (if any), %LOCALAPPDATA%\\CloudJump\\whisper\\whisper-server.exe, and the whisper\\ folder in this app's install directory. You can download it later from Settings → Voice → \"Download Voice Server\". The model download happens in the background with progress and SHA-256 verification.";
             _voiceServerHint.Opacity = 0.75;
         }
         voice.Children.Add(_voiceServerHint);
