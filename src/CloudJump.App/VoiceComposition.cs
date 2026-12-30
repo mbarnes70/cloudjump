@@ -160,7 +160,14 @@ public sealed class VoiceComposition : IAsyncDisposable
                 }
                 hookStarted = true;
             }
-            ptt = new PushToTalkController(effectiveKeyboardSource);
+            // RM-0.2.0: the PttHotkey setting is now read here (it used to be
+            // persisted but never read). An invalid combination fails closed
+            // to the documented default Ctrl+Space with a BootLog line.
+            var pttCombo = ResolvePttHotkey(voice.PttHotkey);
+            ptt = new PushToTalkController(effectiveKeyboardSource, pttCombo);
+            BootLog.Info(
+                $"[voice] push-to-talk hotkey: {pttCombo.Description}" +
+                " (the keyboard hook is installed once at startup — changing the hotkey takes effect after the app restarts).");
             manager = new WhisperServerManager(config);
             var stt = new WhisperSttClient(manager, LoopbackHttpClientFactory.Create(config.BaseUrl), modelPath);
             mic = new WinrtMicCapture();
@@ -203,6 +210,33 @@ public sealed class VoiceComposition : IAsyncDisposable
             }
             return Fail(keyboardSource, $"Voice could not start: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// RM-0.2.0: resolves the <c>VoiceSettings.PttHotkey</c> string into a
+    /// <see cref="PttHotkeyCombo"/>. Fail-closed: an unset/empty value uses
+    /// the default silently; a non-empty value that does not parse falls back
+    /// to the default Ctrl+Space and logs the parse failure to BootLog, so a
+    /// broken setting can never leave push-to-talk dead or on an unintended
+    /// key. The hook is installed once at startup — hotkey changes require an
+    /// app restart (documented here and in the startup BootLog line).
+    /// </summary>
+    internal static PttHotkeyCombo ResolvePttHotkey(string? configured)
+    {
+        if (string.IsNullOrWhiteSpace(configured))
+        {
+            return PttHotkeyCombo.Default;
+        }
+
+        if (PttHotkeyCombo.TryParse(configured, out var combo, out var error))
+        {
+            return combo;
+        }
+
+        BootLog.Info(
+            $"[voice] PttHotkey '{configured.Trim()}' is invalid ({error}); " +
+            "failing closed to the default Ctrl+Space. Fix or clear the PttHotkey value in settings.json to change it.");
+        return PttHotkeyCombo.Default;
     }
 
     private static VoiceComposition Fail(IKeyboardEventSource? keyboardSource, string error)

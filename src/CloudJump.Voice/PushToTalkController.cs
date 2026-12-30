@@ -13,35 +13,44 @@ public interface IKeyboardEventSource
 }
 
 /// <summary>
-/// Push-to-talk state machine (DESIGN.md §6.5): the mic opens only while
-/// **Ctrl+Space** is held. The controller is pure logic over key events — the
-/// App binds <see cref="Held"/>/<see cref="Released"/> to microphone
-/// open/close later; this library does not touch audio hardware.
+/// Push-to-talk state machine (DESIGN.md §6.5): the mic opens only while the
+/// configured hotkey combination (default **Ctrl+Space**) is held. The
+/// controller is pure logic over key events — the App binds
+/// <see cref="Held"/>/<see cref="Released"/> to microphone open/close later;
+/// this library does not touch audio hardware.
 /// </summary>
 /// <remarks>
-/// Semantics: "held" = both Ctrl and Space are down at the same instant,
-/// regardless of press order (Space-first is natural when Ctrl is already
-/// latched in another hotkey path). Releasing either key closes the mic.
+/// Semantics: "held" = the primary key AND every required modifier are down
+/// at the same instant, regardless of press order (Space-first is natural
+/// when Ctrl is already latched in another hotkey path). Releasing any combo
+/// key closes the mic. RM-0.2.0: the combination comes from the
+/// <c>VoiceSettings.PttHotkey</c> setting via <see cref="PttHotkeyCombo"/>;
+/// the parameterless constructor keeps the documented Ctrl+Space default.
 /// </remarks>
 public sealed class PushToTalkController : IDisposable
 {
     public const uint VkControl = 0x11;
     public const uint VkSpace = 0x20;
 
+    private readonly PttHotkeyCombo _combo;
+    private readonly (uint Vk, string Name)[] _watchedKeys;
+    private readonly Dictionary<uint, bool> _down = new();
+    private readonly HashSet<uint> _loggedFirstDown = new();
+    private readonly HashSet<uint> _loggedFirstUp = new();
     private readonly IKeyboardEventSource? _source;
     private readonly object _gate = new();
-    private bool _ctrlDown;
-    private bool _spaceDown;
     private bool _isActive;
     private bool _disposed;
-    private bool _loggedFirstCtrlDown;
-    private bool _loggedFirstCtrlUp;
-    private bool _loggedFirstSpaceDown;
-    private bool _loggedFirstSpaceUp;
 
-    /// <summary>Creates a controller; when <paramref name="source"/> is given it subscribes automatically.</summary>
-    public PushToTalkController(IKeyboardEventSource? source = null)
+    /// <summary>
+    /// Creates a controller; when <paramref name="source"/> is given it
+    /// subscribes automatically. <paramref name="combo"/> selects the
+    /// hotkey combination; omit it for the default Ctrl+Space.
+    /// </summary>
+    public PushToTalkController(IKeyboardEventSource? source = null, PttHotkeyCombo? combo = null)
     {
+        _combo = combo ?? PttHotkeyCombo.Default;
+        _watchedKeys = _combo.WatchedKeys();
         _source = source;
         if (_source is not null)
         {
@@ -49,10 +58,13 @@ public sealed class PushToTalkController : IDisposable
         }
     }
 
-    /// <summary>Raised on the transition to "both keys held" — the App opens the mic here.</summary>
+    /// <summary>The parsed hotkey combination this controller reacts to.</summary>
+    public PttHotkeyCombo Combo => _combo;
+
+    /// <summary>Raised on the transition to "hotkey held" — the App opens the mic here.</summary>
     public event Action? Held;
 
-    /// <summary>Raised on any transition away from "both keys held" — the App closes the mic here.</summary>
+    /// <summary>Raised on any transition away from "hotkey held" — the App closes the mic here.</summary>
     public event Action? Released;
 
     /// <summary>
@@ -61,7 +73,7 @@ public sealed class PushToTalkController : IDisposable
     /// </summary>
     public event Action<string>? Log;
 
-    /// <summary>True while Ctrl+Space is held.</summary>
+    /// <summary>True while the hotkey combination is held.</summary>
     public bool IsActive
     {
         get
@@ -95,7 +107,7 @@ public sealed class PushToTalkController : IDisposable
             }
         }
 
-        Log?.Invoke($"PushToTalkController disposed (wasActive={wasActive}, hotkey=Ctrl+Space)");
+        Log?.Invoke($"PushToTalkController disposed (wasActive={wasActive}, hotkey={_combo.Description})");
         GC.SuppressFinalize(this);
     }
 
@@ -113,55 +125,59 @@ public sealed class PushToTalkController : IDisposable
                 return;
             }
 
-            if (e.VirtualKey == VkControl)
+            bool isWatched = false;
+            foreach (var (vk, _) in _watchedKeys)
             {
-                _ctrlDown = e.IsDown;
+                if (vk == e.VirtualKey)
+                {
+                    isWatched = true;
+                    break;
+                }
             }
-            else if (e.VirtualKey == VkSpace)
-            {
-                _spaceDown = e.IsDown;
-            }
-            else
+            if (!isWatched)
             {
                 return;
             }
 
+            _down[e.VirtualKey] = e.IsDown;
+
             // CJ-PTT-DIAG: one-time lines so a boot.log can tell "the hook
             // delivers keyboard events" apart from "no events at all" — the
             // exact ambiguity that made the user's Ctrl+Space feel "dead".
-            if (!_loggedFirstCtrlDown && e.VirtualKey == VkControl && e.IsDown)
+            // One line per watched key (primary key keeps the original
+            // "hook is delivering" phrasing; modifiers log plainly).
+            foreach (var (vk, name) in _watchedKeys)
             {
-                _loggedFirstCtrlDown = true;
-                firstEventLog = "PTT: first Ctrl down observed — hook is delivering keyboard events.";
-            }
-            else if (!_loggedFirstCtrlUp && e.VirtualKey == VkControl && !e.IsDown)
-            {
-                _loggedFirstCtrlUp = true;
-                firstEventLog = "PTT: first Ctrl up observed.";
-            }
-            else if (!_loggedFirstSpaceDown && e.VirtualKey == VkSpace && e.IsDown)
-            {
-                _loggedFirstSpaceDown = true;
-                firstEventLog = "PTT: first Space down observed.";
-            }
-            else if (!_loggedFirstSpaceUp && e.VirtualKey == VkSpace && !e.IsDown)
-            {
-                _loggedFirstSpaceUp = true;
-                firstEventLog = "PTT: first Space up observed.";
+                if (vk != e.VirtualKey)
+                {
+                    continue;
+                }
+                if (e.IsDown && !_loggedFirstDown.Contains(vk))
+                {
+                    _loggedFirstDown.Add(vk);
+                    firstEventLog = vk == _combo.PrimaryVk
+                        ? $"PTT: first {name} down observed — hook is delivering keyboard events."
+                        : $"PTT: first {name} down observed.";
+                }
+                else if (!e.IsDown && !_loggedFirstUp.Contains(vk))
+                {
+                    _loggedFirstUp.Add(vk);
+                    firstEventLog = $"PTT: first {name} up observed.";
+                }
             }
 
-            bool bothHeld = _ctrlDown && _spaceDown;
-            if (bothHeld && !_isActive)
+            bool allHeld = AreAllComboKeysHeld();
+            if (allHeld && !_isActive)
             {
                 _isActive = true;
                 becameActive = true;
-                transitionLog = "PTT: Ctrl+Space held — mic open.";
+                transitionLog = $"PTT: {_combo.Description} held — mic open.";
             }
-            else if (!bothHeld && _isActive)
+            else if (!allHeld && _isActive)
             {
                 _isActive = false;
                 becameInactive = true;
-                transitionLog = "PTT: Ctrl+Space released — mic closed.";
+                transitionLog = $"PTT: {_combo.Description} released — mic closed.";
             }
         }
 
@@ -192,14 +208,26 @@ public sealed class PushToTalkController : IDisposable
             // a slow/broken subscriber must never break the key pipeline
         }
     }
+
+    private bool AreAllComboKeysHeld()
+    {
+        foreach (var (vk, _) in _watchedKeys)
+        {
+            if (!_down.TryGetValue(vk, out var isDown) || !isDown)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 }
 
 /// <summary>
 /// The production <see cref="IKeyboardEventSource"/>: a low-level keyboard hook
 /// (WH_KEYBOARD_LL) on a dedicated thread with its own message pump — the same
 /// proven pattern as CloudJump.Safety's raw input monitor. The hook observes
-/// only: every callback forwards via <c>CallNextHookEx</c>, so Ctrl+Space keeps
-/// reaching the foreground application unchanged.
+/// only: every callback forwards via <c>CallNextHookEx</c>, so the push-to-talk
+/// combination keeps reaching the foreground application unchanged.
 /// </summary>
 /// <remarks>
 /// CJ-PTT-FIX: The constructor only subscribes to events; the caller MUST
@@ -232,7 +260,7 @@ public sealed class Win32KeyboardEventSource : IKeyboardEventSource, IDisposable
     /// <summary>
     /// Raised for hook lifecycle diagnostics (registered / failed / removed /
     /// died). The App wires this to BootLog so a user can tell from
-    /// boot.log why Ctrl+Space did nothing.
+    /// boot.log why the push-to-talk hotkey did nothing.
     /// </summary>
     public event Action<string>? Log;
 
@@ -274,7 +302,7 @@ public sealed class Win32KeyboardEventSource : IKeyboardEventSource, IDisposable
             return false;
         }
 
-        Log?.Invoke("PTT: keyboard hook registered (WH_KEYBOARD_LL) — Ctrl+Space push-to-talk is live.");
+        Log?.Invoke("PTT: keyboard hook registered (WH_KEYBOARD_LL) — push-to-talk is live.");
         return true;
     }
 
