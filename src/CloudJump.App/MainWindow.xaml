@@ -274,9 +274,14 @@
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <TextBlock Text="STT Endpoint:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="100" />
-                            <TextBox x:Name="SttEndpointBox" Width="300" MaxLength="300"
+                            <TextBox x:Name="SttEndpointBox" Width="236" MaxLength="300"
                                      LostFocus="OnVoiceSettingsLostFocus"
                                      ToolTipService.ToolTip="Local whisper.cpp server endpoint (loopback only). Saved to settings." />
+                            <Button x:Name="TestSttEndpointButton" Content="Test" MinWidth="60" VerticalAlignment="Center"
+                                    Click="OnTestSttEndpointClicked"
+                                    ToolTipService.ToolTip="Probe this endpoint's /health (loopback only, never leaves this machine). Result shows on the dot + voice status." />
+                            <TextBlock x:Name="SttEndpointStatus" Text="⬤" Foreground="#FF888888" VerticalAlignment="Center" FontSize="16"
+                                       ToolTipService.ToolTip="STT endpoint status. Hover for details." />
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Button x:Name="EnableVoiceButton" Content="Enable Voice" Click="OnEnableVoiceClicked"

@@ -1626,6 +1626,92 @@ namespace CloudJump.App
             });
         }
 
+        // RM-0.2.0 D2: a "Test" button beside the STT endpoint (mirrors the LLM/TTS
+        // Test buttons). Probes the endpoint's /health over loopback only, bounded
+        // to 5 s, and reports the result on the endpoint dot + voice status + the
+        // main status line + BootLog. Never throws unhandled.
+        private async void OnTestSttEndpointClicked(object sender, RoutedEventArgs e)
+        {
+            TestSttEndpointButton.IsEnabled = false;
+            SetSttEndpointDot(SttEndpointStatus, healthy: null, detail: "Testing…");
+
+            // Resolve the endpoint to probe: the box value, else the canonical
+            // default. A malformed URL is a fast, reported failure.
+            var endpointText = SttEndpointBox.Text.Trim();
+            Uri target;
+            try
+            {
+                target = new Uri(
+                    string.IsNullOrWhiteSpace(endpointText) ? $"http://127.0.0.1:{VoiceDefaults.FallbackPort}" : endpointText,
+                    UriKind.Absolute);
+            }
+            catch (UriFormatException)
+            {
+                _uiQueue.TryEnqueue(() =>
+                {
+                    SetSttEndpointDot(SttEndpointStatus, healthy: false, detail: "endpoint is not a valid URL");
+                    VoiceStatusLabel.Text = "stt: invalid endpoint";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red);
+                    SetStatus($"STT endpoint test: '{Scrub(endpointText)}' is not a valid URL.");
+                    TestSttEndpointButton.IsEnabled = true;
+                });
+                BootLog.Info($"[stt-test] invalid endpoint: {Scrub(endpointText)}");
+                return;
+            }
+
+            (bool Healthy, string? Error) result;
+            try
+            {
+                // Reuses the fail-closed loopback client + guard (no bare HttpClient),
+                // so STT egress still never leaves the box (DESIGN.md §6.4/§6.5).
+                result = await WhisperServerManager.ProbeEndpointHealthAsync(target, TimeSpan.FromSeconds(5));
+            }
+            catch (Exception ex)
+            {
+                result = (false, Scrub(ex.Message));
+            }
+            finally
+            {
+                _uiQueue.TryEnqueue(() => TestSttEndpointButton.IsEnabled = true);
+            }
+
+            _uiQueue.TryEnqueue(() =>
+            {
+                SetSttEndpointDot(SttEndpointStatus, result.Healthy, result.Error);
+                if (result.Healthy)
+                {
+                    VoiceStatusLabel.Text = "stt: reachable";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Green);
+                    SetStatus($"STT endpoint reachable at {target}.");
+                    BootLog.Info($"[stt-test] {target} healthy");
+                }
+                else
+                {
+                    VoiceStatusLabel.Text = "stt: unreachable";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red);
+                    SetStatus($"STT endpoint not reachable at {target}: {Scrub(result.Error ?? "")}. Is whisper-server running there?");
+                    BootLog.Info($"[stt-test] {target} not healthy: {Scrub(result.Error ?? "")}");
+                }
+            });
+        }
+
+        /// <summary>
+        /// Sets the STT-endpoint status dot (RM-0.2.0 D2): green when reachable,
+        /// red when not (with the reason in the tooltip), orange while testing.
+        /// </summary>
+        private static void SetSttEndpointDot(Microsoft.UI.Xaml.Controls.TextBlock dot, bool? healthy, string? detail)
+        {
+            var (color, label) = healthy switch
+            {
+                true => (Microsoft.UI.Colors.Green, "STT endpoint reachable."),
+                false => (Microsoft.UI.Colors.Red,
+                    string.IsNullOrWhiteSpace(detail) ? "STT endpoint unreachable." : $"STT endpoint unreachable: {detail}"),
+                _ => (Microsoft.UI.Colors.Orange, detail ?? "Testing…"),
+            };
+            dot.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(color);
+            ToolTipService.SetToolTip(dot, label);
+        }
+
         private void UpdateLlmConnectionStatus(ConnectionStatus status, string? error)
             => UpdateConnectionStatusDot(LlmConnectionStatus, status, error);
 
@@ -1690,6 +1776,10 @@ namespace CloudJump.App
 
             // P2-10: register the task in the task panel
             BeginTask(taskText);
+
+            // RM-0.2.0 D4: entry diagnostic so a "second command hangs" repro is
+            // diagnosable from the log (which run, what mode, what we are about to do).
+            BootLog.Info($"[session] run started: mode={(_composition?.Safety.Mode ?? _defaultMode)}, task='{taskText}'");
 
             // Build PlannerConfig from UI + settings
             var config = BuildPlannerConfig(taskText);
@@ -1853,6 +1943,7 @@ namespace CloudJump.App
             
             // P2-35: Stop frame capture on session end
             StopFrameProvider();
+            StopReplayTail(); // RM-0.2.0 D4: close this run's tail loop + reader
 
             // Build status display, including the scrubbed error message when the
             // session failed (FB-3: a failed/timeout LLM response must never leave
@@ -1915,6 +2006,7 @@ namespace CloudJump.App
             
             // P2-35: Stop frame capture on session stop
             StopFrameProvider();
+            StopReplayTail(); // RM-0.2.0 D4: close this run's tail loop + reader
 
             PhaseLabel.Text = "stopped";
             StatusLine.Text = "Status: Stopped by user";
@@ -1941,6 +2033,7 @@ namespace CloudJump.App
             
             // P2-35: Stop frame capture on failure
             StopFrameProvider();
+            StopReplayTail(); // RM-0.2.0 D4: close this run's tail loop + reader
             FinishActiveTask("failed");
             HideOverlay(); // P2-12: overlay hidden on failure
             if (context == "session")
@@ -2042,6 +2135,7 @@ namespace CloudJump.App
                 
                 // P2-35: Stop frame capture on safety stop
                 StopFrameProvider();
+                StopReplayTail(); // RM-0.2.0 D4: close this run's tail loop + reader
                 
                 PhaseLabel.Text = "stopped";
                 StatusLine.Text = $"Stopped by safety ({e.Reason}) — press Run to restart";
@@ -2115,7 +2209,7 @@ namespace CloudJump.App
             _ = ShutdownAsync();
         }
 
-        private void OnTestConfirmation(object sender, RoutedEventArgs e)
+        private async void OnTestConfirmation(object sender, RoutedEventArgs e)
         {
             // Apply the current AutoProceedCheck state to the shared SafetyConfig.
             _safetyConfig.CountdownAutoProceeds = AutoProceedCheck.IsChecked == true;
@@ -2126,7 +2220,38 @@ namespace CloudJump.App
                 Prompt: "Send test email?",
                 CountdownMs: 20_000);
 
-            _ = _gate.RequestAsync(request);
+            // RM-0.2.0 D3: actually await the gate's decision and report it. This is
+            // a gate-BEHAVIOR test — nothing is sent; the outcome is only surfaced.
+            // Bounded so a stuck pill can never hang the handler: the pill's own
+            // 20 s countdown resolves first; this 30 s bound is just a safety net.
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            ConfirmationResult result;
+            try
+            {
+                result = await _gate.RequestAsync(request, cts.Token);
+            }
+            catch (Exception ex)
+            {
+                // Could not read the result (gate disposed, etc.) — still report it.
+                SetStatus($"Confirmation test: could not read the result ({Scrub(ex.Message)}).");
+                BootLog.Info($"[confirm] test gate: request failed: {Scrub(ex.Message)}");
+                return;
+            }
+
+            var when = DateTime.Now.ToString("HH:mm:ss");
+            var summary = result.Outcome switch
+            {
+                ConfirmationOutcome.Allowed when !result.TimedOut => $"approved at {when} (user clicked Yes)",
+                ConfirmationOutcome.Allowed => $"approved at {when} (auto-proceed countdown)",
+                ConfirmationOutcome.Denied when !result.TimedOut => $"denied at {when} (user clicked No)",
+                _ => $"denied at {when} (countdown expired)",
+            };
+
+            // SetStatus enqueues to StatusLine; the pill presenter's own "confirm
+            // resolved" log already fired first, so this final line wins and gives
+            // the user the explicit outcome they were waiting for.
+            SetStatus($"Confirmation test: {summary}. No email was sent — this only exercises the gate.");
+            BootLog.Info($"[confirm] test gate: {summary} (ShouldProceed={result.ShouldProceed}, TimedOut={result.TimedOut})");
         }
 
         private void OnPillCancel(object sender, RoutedEventArgs e)
@@ -2195,26 +2320,44 @@ namespace CloudJump.App
         // === Live replay tail ===
 
         private ReplayTailReader? _tailReader;
+        // RM-0.2.0 D4: the tail loop's own lifetime token, separate from the run's
+        // _cts. A finished/stopped session must stop this loop and close its reader
+        // (otherwise a dangling 500 ms poll + open file handle from run #1 keeps
+        // referencing the shared _tailReader field and entangles run #2).
+        private CancellationTokenSource? _tailCts;
 
         private void StartReplayTail(string replayFile, CancellationToken ct)
         {
+            // D4: never let a previous run's loop/reader entangle this one.
+            StopReplayTail();
+
+            ReplayTailReader reader;
             try
             {
-                _tailReader = new ReplayTailReader(replayFile);
+                reader = new ReplayTailReader(replayFile);
             }
             catch (IOException)
             {
-                return; // file not yet created
+                BootLog.Info("[session] replay tail: file not yet created; live step tail disabled");
+                return;
             }
 
-            // Poll for new lines every 500 ms while the session is running
+            // A dedicated token (linked to the run's ct) so the loop can be stopped
+            // on ANY session end without touching the run's own _cts (which the
+            // shutdown sequence still needs). Capture locals so the loop never
+            // dereferences the (possibly cleared) fields.
+            var tailCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _tailCts = tailCts;
+            _tailReader = reader;
+            BootLog.Info($"[session] replay tail started: {replayFile}");
+
             _ = Task.Run(async () =>
             {
-                while (!ct.IsCancellationRequested)
+                while (!tailCts.IsCancellationRequested)
                 {
                     try
                     {
-                        var events = await _tailReader.ReadNewLinesAsync(ct);
+                        var events = await reader.ReadNewLinesAsync(tailCts.Token);
                         if (events != null)
                         {
                             foreach (var evt in events)
@@ -2225,10 +2368,35 @@ namespace CloudJump.App
                     }
                     catch (OperationCanceledException) { break; }
                     catch (IOException) { break; }
+                    catch (ObjectDisposedException) { break; } // reader disposed by StopReplayTail
 
-                    await Task.Delay(500, ct).ContinueWith(_ => { });
+                    await Task.Delay(500, tailCts.Token).ContinueWith(_ => { });
                 }
             }, CancellationToken.None);
+        }
+
+        /// <summary>
+        /// RM-0.2.0 D4: stops this session's tail poll and closes its reader.
+        /// Safe to call repeatedly (finish/stop/fail/safety all call it) and from
+        /// the start of the next run, so a completed or manually-closed session
+        /// never leaves a background loop that would race the next run's reader.
+        /// </summary>
+        private void StopReplayTail()
+        {
+            if (_tailCts is not null)
+            {
+                try { _tailCts.Cancel(); }
+                catch { /* already disposed */ }
+                _tailCts.Dispose();
+                _tailCts = null;
+            }
+
+            if (_tailReader is not null)
+            {
+                try { _tailReader.Dispose(); }
+                catch { /* best effort */ }
+                _tailReader = null;
+            }
         }
 
         private void HandleReplayEvent(ReplayEvent evt)

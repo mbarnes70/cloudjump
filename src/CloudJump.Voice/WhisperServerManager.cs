@@ -153,6 +153,7 @@ public sealed class WhisperServerManager : IAsyncDisposable
 
     private IProcessHandle? _process;
     private volatile bool _disposed;
+    private volatile bool _startInProgress;
 
     /// <summary>Creates a manager over the production launcher (one client per manager).</summary>
     public WhisperServerManager(VoiceConfig config, IProcessLauncher? launcher = null, int pollIntervalMs = 200)
@@ -205,7 +206,27 @@ public sealed class WhisperServerManager : IAsyncDisposable
         return $"-m \"{modelPath}\" --host {IPAddress.Loopback} --port {port} --inference-path {inferencePath}";
     }
 
-    /// <summary>Starts the server and blocks (async) until the health endpoint answers or the startup timeout elapses. Returns true when ready.</summary>
+    /// <summary>
+    /// Starts the server and blocks (async) until the health endpoint answers or the
+    /// startup timeout elapses. Returns true when ready.
+    /// <para>
+    /// Adopt-or-start semantics (RM-0.2.0 D1): a healthy whisper server that is
+    /// ALREADY listening on the configured port is adopted rather than rejected.
+    /// The spawned duplicate typically exits immediately when the port is in use;
+    /// the loop therefore probes <c>/health</c> on every iteration (including the
+    /// first) and treats ANY answering endpoint as success, even when the process
+    /// this manager spawned is no longer alive.
+    /// </para>
+    /// <para>
+    /// Fail-closed and retry-safe (RM-0.2.0 D1): a failed start (process died
+    /// before the port ever answered, startup timeout, caller cancellation) must
+    /// not poison later attempts. The retry guard is therefore the explicit
+    /// <c>_startInProgress</c> flag — not a leftover <see cref="_process"/> — so a
+    /// failed start can be followed by a fresh launch ("Enable Voice" clicked
+    /// again) while the failed handle is kept only for late <see cref="Crashed"/>
+    /// diagnostics until it is replaced or stopped.
+    /// </para>
+    /// </summary>
     public async Task<bool> StartAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -214,11 +235,21 @@ public sealed class WhisperServerManager : IAsyncDisposable
             return true;
         }
 
+        IProcessHandle? process;
         lock (_gate)
         {
-            if (_process is not null)
+            // An in-flight start is already spawning/polling; do not double-launch.
+            if (_startInProgress)
             {
-                return IsReady; // another StartAsync is in flight
+                return IsReady;
+            }
+
+            // Detach any previous (failed/dead) handle's output hook before
+            // re-launching; it stays referenced only until it is replaced so late
+            // output can still raise the crash diagnostic.
+            if (_process is { } previous)
+            {
+                previous.OutputLine -= OnOutputLine;
             }
 
             var startInfo = new ProcessStartInfo
@@ -230,29 +261,96 @@ public sealed class WhisperServerManager : IAsyncDisposable
                 RedirectStandardError = true,
                 CreateNoWindow = true,
             };
-            _process = _launcher.Start(startInfo);
-            _process.OutputLine += OnOutputLine;
+            process = _launcher.Start(startInfo);
+            _process = process;
+            process.OutputLine += OnOutputLine;
+            _startInProgress = true;
         }
 
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(_config.StartupTimeoutSeconds);
         while (DateTime.UtcNow < deadline && !cancellationToken.IsCancellationRequested)
         {
-            if (IsProcessGone)
-            {
-                return false;
-            }
-
+            // Adopt-or-start: probe health FIRST. A healthy endpoint that is
+            // already bound to the port (one we did not spawn, or one that
+            // answered while our duplicate exited on "port in use") must be
+            // adopted, not rejected.
             if (await ProbeHealthAsync(cancellationToken).ConfigureAwait(false))
             {
+                _startInProgress = false;
                 IsReady = true;
                 return true;
             }
 
+            // Only fail when the spawned process is gone AND nothing is answering
+            // the port yet. The failed handle is kept (not disposed) so late output
+            // still raises Crashed; _startInProgress is cleared so the next call
+            // re-launches instead of returning the stale IsReady == false.
+            if (IsProcessGone)
+            {
+                _startInProgress = false;
+                IsReady = false;
+                return false;
+            }
+
             try { await Task.Delay(_pollIntervalMs, cancellationToken).ConfigureAwait(false); }
-            catch (OperationCanceledException) { return false; }
+            catch (OperationCanceledException)
+            {
+                _startInProgress = false;
+                IsReady = false;
+                return false;
+            }
         }
 
+        // Startup timeout elapsed without a healthy endpoint (or the caller
+        // cancelled). Clear the in-flight flag so the next attempt is not poisoned.
+        _startInProgress = false;
+        IsReady = false;
         return false;
+    }
+
+    /// <summary>
+    /// RM-0.2.0 D2: a single bounded health probe against a whisper endpoint
+    /// (<c>GET /health</c>) — the same egress rules the manager uses. Exposed so
+    /// the App's "Test" button can probe a configured endpoint without spawning a
+    /// process. Reuses <see cref="LoopbackHttpClientFactory"/> + the loopback guard,
+    /// so STT egress never leaves the box. Never throws: any failure is returned as
+    /// a human-readable error string.
+    /// </summary>
+    /// <param name="baseUrl">Loopback base URL of the endpoint to test.</param>
+    /// <param name="timeout">Whole-probe bound (default 5 s); the caller's test button wants it ≤ 5 s.</param>
+    /// <returns><c>(Healthy, Error)</c> — Healthy is true only when /health answered 2xx within the bound.</returns>
+    public static async Task<(bool Healthy, string? Error)> ProbeEndpointHealthAsync(Uri baseUrl, TimeSpan? timeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(baseUrl);
+        try
+        {
+            // Fail-closed: refuse to probe anything that is not loopback HTTP.
+            LoopbackGuard.EnsureLoopback(baseUrl, "STT endpoint test");
+            using var client = LoopbackHttpClientFactory.Create(baseUrl);
+            using var cts = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(5));
+            using var request = new HttpRequestMessage(HttpMethod.Get, HealthPath);
+            using var response = await client.SendAsync(request, cts.Token).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode)
+            {
+                return (true, null);
+            }
+
+            return (false, $"/health answered HTTP {(int)response.StatusCode} ({response.StatusCode}).");
+        }
+        catch (TaskCanceledException)
+        {
+            return (false, "no response within the timeout (is the server running?).");
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Non-loopback target (the guard). Surface it rather than throw.
+            return (false, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            // Connection refused / reset / DNS — all just "endpoint unreachable."
+            return (false, $"health probe failed: {ex.Message}");
+        }
     }
 
     /// <summary>Stops the server process tree. Safe to call repeatedly; called by DisposeAsync.</summary>
@@ -263,6 +361,7 @@ public sealed class WhisperServerManager : IAsyncDisposable
         {
             process = _process;
             _process = null;
+            _startInProgress = false;
         }
 
         if (process is not null)
