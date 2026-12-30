@@ -169,12 +169,17 @@ try {
         else { Pass "OLD ProductCode $oldGuid gone (product genuinely replaced)" }
     }
 
-    # Install folder + exe sanity
+    # Install folder + exe sanity.
+    # NOTE: this product's MSI does not author the InstallLocation registry value
+    # (WiX does not write it by default; the old 0.1.0 entries lacked it too), so the
+    # canonical per-user install dir is the source of truth here - same path
+    # trial-smoke.ps1 uses. InstallLocation, if present, is preferred as a fallback.
     $folderCheck = Invoke-Command -Session $session -ScriptBlock {
         param($InstallDir)
-        if (-not $InstallDir) { return "no InstallLocation" }
-        $exe = Join-Path $InstallDir "CloudJump.App.exe"
-        [PSCustomObject]@{ Dir = $InstallDir; DirExists = (Test-Path $InstallDir); ExeExists = (Test-Path $exe) }
+        $dir = $InstallDir
+        if (-not $dir) { $dir = Join-Path $env:LOCALAPPDATA "Programs\CloudJump" }
+        $exe = Join-Path $dir "CloudJump.App.exe"
+        [PSCustomObject]@{ Dir = $dir; DirExists = (Test-Path $dir); ExeExists = (Test-Path $exe) }
     } -ArgumentList $newInstall.InstallDir
     if ($folderCheck.DirExists -and $folderCheck.ExeExists) { Pass "Install folder + exe present: $($folderCheck.Dir)" }
     else { Fail "Install folder/exe missing: $($folderCheck | ConvertTo-Json -Compress)" }
