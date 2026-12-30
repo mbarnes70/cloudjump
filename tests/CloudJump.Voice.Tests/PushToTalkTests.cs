@@ -128,4 +128,66 @@ public class PushToTalkTests
         source.Send(PushToTalkController.VkSpace, down: false);
         Assert.False(ptt.IsActive);
     }
+
+    [Fact]
+    public void Log_EmitsFirstKeyEventLines_ExactlyOnce()
+    {
+        using var source = new FakeKeyboardSource();
+        using var ptt = new PushToTalkController(source);
+        var logs = new List<string>();
+        ptt.Log += s => logs.Add(s);
+
+        source.Send(PushToTalkController.VkControl, down: true);
+        source.Send(PushToTalkController.VkSpace, down: true);
+        source.Send(PushToTalkController.VkSpace, down: false);
+        source.Send(PushToTalkController.VkControl, down: false);
+
+        Assert.Contains(logs, s => s.Contains("first Ctrl down observed"));
+        Assert.Contains(logs, s => s.Contains("first Space down observed"));
+        Assert.Contains(logs, s => s.Contains("Ctrl+Space held"));
+        Assert.Contains(logs, s => s.Contains("Ctrl+Space released"));
+
+        // One-time lines must fire exactly once even when the user repeats
+        // the gesture (chatter must not spam the log).
+        source.Send(PushToTalkController.VkControl, down: true);
+        source.Send(PushToTalkController.VkSpace, down: true);
+        source.Send(PushToTalkController.VkSpace, down: false);
+        source.Send(PushToTalkController.VkControl, down: false);
+
+        Assert.Equal(1, logs.Count(s => s.Contains("first Ctrl down observed")));
+        Assert.Equal(1, logs.Count(s => s.Contains("first Space down observed")));
+        Assert.Equal(2, logs.Count(s => s.Contains("Ctrl+Space held")));
+        Assert.Equal(2, logs.Count(s => s.Contains("Ctrl+Space released")));
+    }
+
+    [Fact]
+    public void Log_SpaceFirstOrdering_EmitsFirstSpaceLine_BeforeHeld()
+    {
+        using var source = new FakeKeyboardSource();
+        using var ptt = new PushToTalkController(source);
+        var logs = new List<string>();
+        ptt.Log += s => logs.Add(s);
+
+        source.Send(PushToTalkController.VkSpace, down: true);
+        source.Send(PushToTalkController.VkControl, down: true);
+
+        int spaceFirst = logs.FindIndex(s => s.Contains("first Space down observed"));
+        int held = logs.FindIndex(s => s.Contains("Ctrl+Space held"));
+        Assert.True(spaceFirst >= 0);
+        Assert.True(held >= 0);
+        Assert.True(spaceFirst < held);
+    }
+
+    [Fact]
+    public void Log_Dispose_EmitsLifecycleLine()
+    {
+        using var source = new FakeKeyboardSource();
+        var ptt = new PushToTalkController(source);
+        var logs = new List<string>();
+        ptt.Log += s => logs.Add(s);
+
+        ptt.Dispose();
+
+        Assert.Contains(logs, s => s.Contains("disposed"));
+    }
 }

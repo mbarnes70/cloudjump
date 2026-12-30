@@ -34,6 +34,10 @@ public sealed class PushToTalkController : IDisposable
     private bool _spaceDown;
     private bool _isActive;
     private bool _disposed;
+    private bool _loggedFirstCtrlDown;
+    private bool _loggedFirstCtrlUp;
+    private bool _loggedFirstSpaceDown;
+    private bool _loggedFirstSpaceUp;
 
     /// <summary>Creates a controller; when <paramref name="source"/> is given it subscribes automatically.</summary>
     public PushToTalkController(IKeyboardEventSource? source = null)
@@ -50,6 +54,12 @@ public sealed class PushToTalkController : IDisposable
 
     /// <summary>Raised on any transition away from "both keys held" — the App closes the mic here.</summary>
     public event Action? Released;
+
+    /// <summary>
+    /// Raised for diagnostic events. Consumers (App) should wire this to BootLog
+    /// for PTT lifecycle visibility when diagnostics are enabled.
+    /// </summary>
+    public event Action<string>? Log;
 
     /// <summary>True while Ctrl+Space is held.</summary>
     public bool IsActive
@@ -69,6 +79,7 @@ public sealed class PushToTalkController : IDisposable
     /// <inheritdoc/>
     public void Dispose()
     {
+        bool wasActive = false;
         lock (_gate)
         {
             if (_disposed)
@@ -77,17 +88,21 @@ public sealed class PushToTalkController : IDisposable
             }
 
             _disposed = true;
+            wasActive = _isActive;
             if (_source is not null)
             {
                 _source.KeyEventObserved -= OnKeyEvent;
             }
         }
 
+        Log?.Invoke($"PushToTalkController disposed (wasActive={wasActive}, hotkey=Ctrl+Space)");
         GC.SuppressFinalize(this);
     }
 
     private void OnKeyEvent(KeyEvent e)
     {
+        string? firstEventLog = null;
+        string? transitionLog = null;
         bool becameActive = false;
         bool becameInactive = false;
 
@@ -111,17 +126,53 @@ public sealed class PushToTalkController : IDisposable
                 return;
             }
 
+            // CJ-PTT-DIAG: one-time lines so a boot.log can tell "the hook
+            // delivers keyboard events" apart from "no events at all" — the
+            // exact ambiguity that made the user's Ctrl+Space feel "dead".
+            if (!_loggedFirstCtrlDown && e.VirtualKey == VkControl && e.IsDown)
+            {
+                _loggedFirstCtrlDown = true;
+                firstEventLog = "PTT: first Ctrl down observed — hook is delivering keyboard events.";
+            }
+            else if (!_loggedFirstCtrlUp && e.VirtualKey == VkControl && !e.IsDown)
+            {
+                _loggedFirstCtrlUp = true;
+                firstEventLog = "PTT: first Ctrl up observed.";
+            }
+            else if (!_loggedFirstSpaceDown && e.VirtualKey == VkSpace && e.IsDown)
+            {
+                _loggedFirstSpaceDown = true;
+                firstEventLog = "PTT: first Space down observed.";
+            }
+            else if (!_loggedFirstSpaceUp && e.VirtualKey == VkSpace && !e.IsDown)
+            {
+                _loggedFirstSpaceUp = true;
+                firstEventLog = "PTT: first Space up observed.";
+            }
+
             bool bothHeld = _ctrlDown && _spaceDown;
             if (bothHeld && !_isActive)
             {
                 _isActive = true;
                 becameActive = true;
+                transitionLog = "PTT: Ctrl+Space held — mic open.";
             }
             else if (!bothHeld && _isActive)
             {
                 _isActive = false;
                 becameInactive = true;
+                transitionLog = "PTT: Ctrl+Space released — mic closed.";
             }
+        }
+
+        if (firstEventLog is not null)
+        {
+            Log?.Invoke(firstEventLog);
+        }
+
+        if (transitionLog is not null)
+        {
+            Log?.Invoke(transitionLog);
         }
 
         // Events raised outside the lock so subscribers can call back safely.
@@ -178,6 +229,15 @@ public sealed class Win32KeyboardEventSource : IKeyboardEventSource, IDisposable
     /// <inheritdoc/>
     public event Action<KeyEvent>? KeyEventObserved;
 
+    /// <summary>
+    /// Raised for hook lifecycle diagnostics (registered / failed / removed /
+    /// died). The App wires this to BootLog so a user can tell from
+    /// boot.log why Ctrl+Space did nothing.
+    /// </summary>
+    public event Action<string>? Log;
+
+    private bool _loggedProcError;
+
     /// <summary>True while the hook thread is pumping.</summary>
     public bool IsActive => _running;
 
@@ -188,12 +248,14 @@ public sealed class Win32KeyboardEventSource : IKeyboardEventSource, IDisposable
         if (_running)
         {
             error = "Keyboard event source is already running.";
+            Log?.Invoke("PTT: keyboard hook start refused — already running.");
             return false;
         }
 
         _started.Reset();
         _idReady.Reset();
         _startError = null;
+        _loggedProcError = false;
 
         _thread = new Thread(HookThread) { IsBackground = true, Name = "CloudJump.Voice.KeyboardHook" };
         _thread.Start();
@@ -201,29 +263,52 @@ public sealed class Win32KeyboardEventSource : IKeyboardEventSource, IDisposable
         if (!_started.Wait(TimeSpan.FromSeconds(5)))
         {
             error = "Keyboard hook thread did not signal within 5 seconds.";
+            Log?.Invoke($"PTT: keyboard hook start failed: {error}");
             return false;
         }
 
         if (_startError is not null)
         {
             error = _startError;
+            Log?.Invoke($"PTT: keyboard hook start failed: {error}");
             return false;
         }
 
+        Log?.Invoke("PTT: keyboard hook registered (WH_KEYBOARD_LL) — Ctrl+Space push-to-talk is live.");
         return true;
     }
 
     /// <summary>Removes the hook and stops the pump thread.</summary>
     public void Stop()
     {
+        if (_thread is null)
+        {
+            return;
+        }
+
+        Log?.Invoke("PTT: keyboard hook stop requested.");
         if (_idReady.IsSet && _hookThreadId != 0)
         {
-            try { PostThreadMessage(_hookThreadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero); }
+            try
+            {
+                if (!PostThreadMessage(_hookThreadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero))
+                {
+                    Log?.Invoke($"PTT: could not post WM_QUIT to hook thread (Win32 error {Marshal.GetLastWin32Error()}); waiting out the join timeout.");
+                }
+            }
             catch { /* best effort */ }
         }
 
-        try { _thread?.Join(TimeSpan.FromSeconds(2)); }
-        catch { /* ignore */ }
+        if (_thread.Join(TimeSpan.FromSeconds(2)))
+        {
+            Log?.Invoke("PTT: keyboard hook removed and hook thread exited.");
+        }
+        else
+        {
+            // CJ-PTT-DIAG: the "hook died" case the user cannot see today —
+            // surface it instead of letting it die silently.
+            Log?.Invoke("PTT: WARNING — hook thread did not exit within 2 s of Stop(); the push-to-talk hotkey may be dead until the app restarts.");
+        }
 
         _running = false;
     }
@@ -232,7 +317,11 @@ public sealed class Win32KeyboardEventSource : IKeyboardEventSource, IDisposable
     public void Dispose()
     {
         Stop();
-        _proc = null;
+        // CJ-PTT-ROBUST: keep _proc alive for the object's lifetime. The
+        // OS-held native hook retains only the marshaled delegate's thunk
+        // address; clearing _proc here could let GC reclaim the delegate
+        // while a surviving hook thread still calls it (Stop() can time out
+        // in the Join), which would crash the process on the next keystroke.
         GC.SuppressFinalize(this);
     }
 
@@ -253,22 +342,40 @@ public sealed class Win32KeyboardEventSource : IKeyboardEventSource, IDisposable
         _running = true;
         _started.Set();
 
+        int exitReason = 0;
         while (true)
         {
             int ret = GetMessage(out _, IntPtr.Zero, 0, 0);
-            if (ret <= 0)
+            if (ret == -1)
             {
+                exitReason = -1; // GetMessage error — hook died abnormally
+                break;
+            }
+            if (ret == 0)
+            {
+                exitReason = 0; // WM_QUIT — clean shutdown
                 break;
             }
         }
 
         if (_hook != IntPtr.Zero)
         {
-            UnhookWindowsHookEx(_hook);
+            if (!UnhookWindowsHookEx(_hook))
+            {
+                Log?.Invoke($"PTT: WARNING — UnhookWindowsHookEx failed (Win32 error {Marshal.GetLastWin32Error()}); hook may remain installed.");
+            }
             _hook = IntPtr.Zero;
         }
 
         _running = false;
+
+        // Log the exit from the thread itself: this is the "hook died / removed"
+        // line. GetMessage ret == -1 is the abnormal death (e.g. the thread
+        // was killed by a message-queue failure); 0 is a clean Stop().
+        if (exitReason != 0)
+        {
+            Log?.Invoke($"PTT: keyboard hook thread exited abnormally (GetMessage error, Win32 {Marshal.GetLastWin32Error()}) — push-to-talk is now dead until the app restarts.");
+        }
     }
 
     private IntPtr KeyboardProc(int nCode, IntPtr wParam, IntPtr lParam)
@@ -290,9 +397,16 @@ public sealed class Win32KeyboardEventSource : IKeyboardEventSource, IDisposable
                     KeyEventObserved?.Invoke(new KeyEvent(info.vkCode, down, Environment.TickCount64));
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // a handler must never break the key pipeline
+                // A broken subscriber must never break the key pipeline — but
+                // die loud, not silent: log the first exception so boot.log
+                // explains a PTT that registers but never engages.
+                if (!_loggedProcError)
+                {
+                    _loggedProcError = true;
+                    Log?.Invoke($"PTT: WARNING — exception in keyboard hook callback ({ex.GetType().Name}: {ex.Message}); events will keep flowing but the first PTT engagement may be lost.");
+                }
             }
         }
 
@@ -316,7 +430,7 @@ public sealed class Win32KeyboardEventSource : IKeyboardEventSource, IDisposable
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     private static extern bool PostThreadMessage(uint idThread, uint msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
