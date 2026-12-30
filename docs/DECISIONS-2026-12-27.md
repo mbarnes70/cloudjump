@@ -301,3 +301,33 @@ milestones; cron monitor stays on.
 - **DELIVERABLE:** signed x64 + arm64 MSIs + sidecars + manifest/.sig in packaging/out/
   ready for the user's manual test run. **PUBLISH REMAINS USER-GATED (D-41)** — 8-asset
   `gh release create v0.2.0` only on explicit user go.
+
+### D-58: RM-0.2.0 fix batch filed after user real-machine test (2026-12-29 ~23:10 ET)
+- **Trigger:** user installed 0.2.0 on a second machine (after manual uninstall of
+  0.1.0 — upgrade did not replace it) and reported: Enable Voice no-op (light red
+  despite whisper-server live on 127.0.0.1:8080), no visible effect from the voice
+  "test" button, second command hangs with timer running, Ctrl+Space dead, Test
+  confirmation silent after Yes. Orchestrator crashed mid-turn earlier; board was
+  empty, tree clean, nothing lost. User said "go ahead lets get all of this done".
+- **Filed 4 tasks (all `running` at dispatch, baselines 4eb6e59):**
+  - t_85748b43 (f1, P0): App batch — Enable Voice root cause (MainWindow.xaml.cs:781,
+    VoiceComposition.cs), NEW STT Test button (xaml:276 row has none), test-confirmation
+    feedback (:2118), second-command hang (:1663). Owns src/CloudJump.App/** + Voice
+    server/stt files; walled off from PTT files.
+  - t_7fd8e588 (f3, P0): per-version ProductCode fix (Product.wxs:39 static ProductCode
+    proven to cause 1638 on VM upgrade); both arches; local MSI rebuild + readback proof;
+    VM upgrade-smoke + signing stay orchestrator-only.
+  - t_678863b6 (f2, P1): PTT Ctrl+Space — BootLog lifecycle diagnostics, hook-failure
+    surfacing via composition.Error, held-detection state-machine tests. Owns
+    PushToTalkController.cs/MicCapture.cs only.
+  - t_c5ab8ba0 (f4, P2): READ-ONLY audit of shipped x64/arm64 MSI contents (whisper
+    bundled? models? ProductCode readback) — answers "whisper should have been installed
+    with the app" (note: whisper staging is x64-only per D-40; arm64 keeps download path).
+- **Monitor cron update PENDING:** update of 0b3b1f3b4cbf to the new batch timed out on
+  the approval card (nothing saved; not retried per protocol). Old gem-fix monitor still
+  fires every 15m read-only — harmless but stale. Re-issue on user go-ahead.
+- **Next (orchestrator):** verify each delivery (diff vs owned paths + real build/test
+  tails) → selective commits → full-solution gate → MSI rebuild/sign (x64+arm64) →
+  manifest+.sig → feed-smoke -SelfTest → VM upgrade-smoke (the 1638 gate) + trial-smoke →
+  hand MSIs to user. Publish user-gated (D-41). Open question to user: is the test
+  machine ARM or x64 (determines which MSI + whether bundled whisper applied).
