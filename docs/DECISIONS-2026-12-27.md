@@ -331,3 +331,40 @@ milestones; cron monitor stays on.
   manifest+.sig → feed-smoke -SelfTest → VM upgrade-smoke (the 1638 gate) + trial-smoke →
   hand MSIs to user. Publish user-gated (D-41). Open question to user: is the test
   machine ARM or x64 (determines which MSI + whether bundled whisper applied).
+
+### D-59: User away — full code review authorized; fixes roll into the release MSI (2026-12-30 ~14:30 ET)
+
+- **User directive (verbatim):** "do a complete review of the code and fix any additional
+  issues that you find. make sure the 15 minute cron is running so you keep everything
+  running if there are any issues that need fixed. I will let you know when I am back for
+  an update and I can try the MSI then with any additional bugs you have fixed roled into it."
+- **Standing grants exercised:** away/overnight protocol (log every autonomous decision,
+  keep handoff current, monitor on). Publish remains user-gated (D-41) — NOT exercised.
+- **Monitor:** cron 0b3b1f3b4cbf confirmed running (87/96 at filing time, next 14:37,
+  read-only, deliver=inbox). Its prompt is stale (gem-fix batch) but functionally a
+  board watcher; one-shot re-point job f5c841e00a7b already fired 10:53. Cron prompt
+  update needs an approval card (user-gated) — NOT attempted while user is away.
+- **Follow-ups from RM-0.2.0 verified + committed before the review batch:**
+  - t_fc7d265f (f1): onboarding voiceServerPresent now consults the bundled whisper path
+    (MainWindow.xaml.cs ~1337 injects BundledWhisperServerPath() into
+    WhisperServerPathResolver.Resolve; OnboardingDialog absence message names all three
+    locations). Verified: App build 0W/0E, App.Tests 247/247, board review round-1 approved.
+    Commit 1a53cf5 (with t_709e4566).
+  - t_709e4566 (f2): PttHotkey setting WIRED (option a): new PttHotkeyCombo strict parser
+    (Ctrl/Alt/Shift + primary key; never throws; invalid -> fail closed to Ctrl+Space +
+    BootLog), PushToTalkController combo-generic, VoiceComposition.ResolvePttHotkey.
+    Verified: App build 0W/0E, Voice.Tests 146/146 (27 new), board review round-2 approved
+    (reviewer caught + f2 reverted an unexplained uint->IntPtr change — good catch loop).
+- **Review batch CR-V2 filed (READ-ONLY audits, file-ownership walls, independence rule —
+  nobody audits their own recent work; orchestrator self-reviews App/Voice/packaging):**
+  - t_5bef4d36 (f3): Core + Safety (ConfirmationGate, deny-by-default, kill switch)
+  - t_2da34fea (f1): Capture + Actions + Uia (resource lifetimes, COM threading, coords)
+  - t_35be1124 (f2): InstantCmds + Protocol (parsing edges, round-trips, state machines)
+  - t_8176b3db (f4, LIGHT): Brain + Mcp* (incl. RunAsync re-entrancy investigation —
+    second-command-hang root-cause suspect flagged out-of-wall in RM-0.2.0)
+  - Orchestrator (me): src/CloudJump.App/**, src/CloudJump.Voice/**, packaging/**,
+    tools/updater/** — targeted risk-pattern pass.
+- **Endgame when user returns:** triage audit findings against HEAD -> file fix tasks for
+  confirmed P1/P2 -> verify + commit -> full gate -> rebuild x64+arm64 MSIs -> sign ->
+  manifest+.sig -> feed-smoke -SelfTest -> VM upgrade-smoke + trial-smoke -> deliver
+  updated x64 MSI + status. Publish still waits for explicit user go.
