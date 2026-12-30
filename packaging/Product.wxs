@@ -32,12 +32,15 @@
   subdirectory structure can nest under APPLICATIONFOLDER.
 
   Build with the WiX v5 CLI (local tool manifest in packaging/):
-    dotnet wix build Product.wxs out/Components.wxs -ext WixToolset.UI.wixext -d ProductVersion=X.Y.Z -o out/CloudJump-X.Y.Z-x64.msi
+    dotnet wix build Product.wxs out/Components.wxs -ext WixToolset.UI.wixext -d "ProductVersion=X.Y.Z" -d "ProductCode={X-X-X-X-}" -o out/CloudJump-X.Y.Z-x64.msi
+  ProductCode is deterministic per-version, computed in the build script from
+  SHA256("cloudjump-x64-productcode-X.Y.Z") -> GUID. This enables in-place
+  major upgrades (same UpgradeCode, higher ProductVersion replaces old product).
   Prefer: packaging/build-installer.ps1 (publish + harvest + build + checksums).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package
-      ProductCode="{C830BB12-8D2E-4C73-9080-8610026D47FB}"
+      ProductCode="$(var.ProductCode)"
       Name="CloudJump"
       Manufacturer="CloudJump"
       Version="$(var.ProductVersion)"

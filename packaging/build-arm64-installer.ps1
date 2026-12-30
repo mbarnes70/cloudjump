@@ -10,6 +10,11 @@
       1. dotnet tool restore        (WiX v5 CLI from packaging/dotnet-tools.json)
       2. read <Version> from src/CloudJump.App/CloudJump.App.csproj
          (single source of truth - same as the x64 pipeline; nothing hardcoded)
+      2b. compute the per-version ProductCode:
+          SHA256("cloudjump-arm64-productcode-<Version>") -> GUID, passed to
+          WiX as -d "ProductCode=..." so the ProductCode DETERMINISTIC-ALLY
+          changes with each version (enables in-place major upgrades; see the
+          Product identity section below).
       3. dotnet publish CloudJump.App (win-arm64, self-contained)
          -> packaging/out/publish-arm64
       4. harvest publish output    -> packaging/out/Components.arm64.wxs
@@ -19,7 +24,7 @@
          -> packaging/out/CloudJump-<ver>-arm64.msi
       6. SHA-256 checksums         -> packaging/out/CloudJump-<ver>-arm64.msi.sha256
          (sha256sum-compatible: "<hash>  <filename>")
-      7. verify the MSI's product identity (decompile + check the pinned
+      7. verify the MSI's product identity (decompile + check the per-version
          ProductCode and the distinct UpgradeCode; fail the build if wrong)
 
     Product identity (also documented in the header of Product.arm64.wxs):
@@ -31,21 +36,17 @@
             (packaging/Product.wxs), so MajorUpgrade can never treat an
             installed x64 CloudJump as a predecessor of the arm64 product
             (or vice versa).
-      * ProductCode {7A385FDE-853F-1C64-F321-34A38CE4191F}
-          = GUID form of the first 16 bytes of
-            SHA256("cloudjump-arm64-productcode") - the "fixed GUID with the
-            architecture baked in" required by P5-ARM64. Pinned via the
-            Package ProductCode attribute in Product.arm64.wxs; WiX v5.0.2
-            honors it at build time (verified 2026-12-21: the value lands
-            verbatim in the MSI Property table). The x64 package pins no
-            ProductCode and gets a random one per build (verified by
-            decompiling out/CloudJump-0.1.0-x64.msi), so the pinned arm64
-            value can never collide with an x64 build.
-            Note: -d ProductCode=... is IGNORED by the WiX v5 5.0.2 CLI
-            (verified: builds with and without the define yield different
-            auto-generated codes), so the pin lives in the .wxs, not on the
-            command line. Step 7 of this script re-verifies the pin on every
-            build.
+      * ProductCode = SHA256("cloudjump-arm64-productcode-<Version>") -> GUID,
+          a DETERMINISTIC per-version value computed in step 2b and passed to
+          WiX via -d "ProductCode=...". The .wxs references $(var.ProductCode)
+          so the computed value lands in the MSI Property table. This makes the
+          ProductCode change with each release, which is REQUIRED for in-place
+          major upgrades (RM-PACKAGING): a stable UpgradeCode + a higher
+          ProductVersion must yield a DIFFERENT ProductCode, otherwise the MSI
+          engine rejects the upgrade with error 1638. The old fixed pin
+          {7A385FDE-853F-1C64-F321-34A38CE4191F} (pinned regardless of
+          version) is retired. Step 7 re-verifies the per-version ProductCode
+          and the distinct UpgradeCode on every build.
 
     No admin rights are required for any step (same as the x64 pipeline):
     WiX runs as a user-level dotnet local tool, the NuGet cache is user-level,
@@ -75,8 +76,9 @@ $appCsproj     = Join-Path $repoRoot 'src\CloudJump.App\CloudJump.App.csproj'
 $outDir        = Join-Path $packagingDir 'out'
 $publishDir    = Join-Path $outDir 'publish-arm64'
 $componentsWxs = Join-Path $outDir 'Components.arm64.wxs'
-# Pinned product identity (see header; also in the Product.arm64.wxs header).
-$expectedProductCode = '{7A385FDE-853F-1C64-F321-34A38CE4191F}'
+# Stable product identity: UpgradeCode is fixed for the arm64 line; the
+# ProductCode is DETERMINISTIC PER VERSION (computed in step 2b below, so it
+# changes with each release - see RM-PACKAGING). Both are verified in step 7.
 $expectedUpgradeCode = '{BEE150EC-A380-B8CC-DF74-D20AEAC14B7D}'
 
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
@@ -102,6 +104,28 @@ if ($null -eq $versionNode) { throw "No <Version> element found in $appCsproj" }
 $version = $versionNode.InnerText.Trim()
 if (-not $version) { throw '<Version> in the app csproj is empty' }
 Write-Host "      version = $version"
+
+# --- 2b. Deterministic per-version ProductCode -------------------------------
+# A ProductCode that varies with the version is REQUIRED for in-place major
+# upgrades (RM-PACKAGING): the same UpgradeCode + higher ProductVersion must
+# produce a DIFFERENT ProductCode or the MSI engine rejects the upgrade with
+# error 1638 ("another version of this product is already installed").
+# Derived like every other stable GUID here: first 16 bytes of
+# SHA256("cloudjump-arm64-productcode-<version>") in GUID form.
+function New-StableGuid {
+    param([string]$Text)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Text.ToLowerInvariant()))
+    } finally {
+        $sha.Dispose()
+    }
+    $hex = -join ($hash[0..15] | ForEach-Object { $_.ToString('x2') })
+    '{0}-{1}-{2}-{3}-{4}' -f $hex.Substring(0, 8), $hex.Substring(8, 4), $hex.Substring(12, 4), `
+        $hex.Substring(16, 4), $hex.Substring(20, 12)
+}
+$productCode = New-StableGuid "cloudjump-arm64-productcode-$version"
+Write-Host "      productCode = $productCode"
 
 # --- 3. Publish (win-arm64) ---------------------------------------------------
 if (-not $SkipPublish) {
@@ -148,19 +172,6 @@ if (-not $SkipPublish) {
 
 # --- 4. Harvest publish output -> Components.arm64.wxs ------------------------------
 Write-Host '[4/7] Harvesting publish output into Components.arm64.wxs...'
-
-function New-StableGuid {
-    param([string]$Text)
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        $hash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Text.ToLowerInvariant()))
-    } finally {
-        $sha.Dispose()
-    }
-    $hex = -join ($hash[0..15] | ForEach-Object { $_.ToString('x2') })
-    '{0}-{1}-{2}-{3}-{4}' -f $hex.Substring(0, 8), $hex.Substring(8, 4), $hex.Substring(12, 4), `
-        $hex.Substring(16, 4), $hex.Substring(20, 12)
-}
 
 function Get-Escaped {
     param([string]$Value)
@@ -249,7 +260,7 @@ $msiPath = Join-Path $outDir $msiName
 Write-Host "[5/7] Building $msiName ..."
 Push-Location $packagingDir
 try {
-    & dotnet wix build Product.arm64.wxs out/Components.arm64.wxs -ext WixToolset.UI.wixext -d "ProductVersion=$version" -o "out/$msiName"
+    & dotnet wix build Product.arm64.wxs out/Components.arm64.wxs -ext WixToolset.UI.wixext -d "ProductVersion=$version" -d "ProductCode=$productCode" -o "out/$msiName"
     if ($LASTEXITCODE -ne 0) { throw 'dotnet wix build failed' }
 } finally { Pop-Location }
 
@@ -259,8 +270,8 @@ $hash    = (Get-FileHash -Path $msiPath -Algorithm SHA256).Hash.ToLowerInvariant
 $shaPath = "$msiPath.sha256"
 Set-Content -Path $shaPath -Value "$hash  $msiName" -Encoding ascii
 
-# --- 7. Verify product identity (pinned ProductCode, distinct UpgradeCode) ----
-Write-Host '[7/7] Verifying MSI product identity...'
+# --- 7. Verify product identity (per-version ProductCode, distinct UpgradeCode) ----
+Write-Host '[7/7] Verifying MSI product identity (per-version ProductCode, stable UpgradeCode)...'
 Push-Location $packagingDir
 $decompWxi = Join-Path $outDir '.arm64-identity-check.wxi'
 try {
@@ -270,8 +281,8 @@ try {
     if ($decompText -notmatch [regex]::Escape($expectedUpgradeCode)) {
         throw "arm64 MSI does not carry the expected UpgradeCode $expectedUpgradeCode"
     }
-    if ($decompText -notmatch [regex]::Escape($expectedProductCode)) {
-        throw "arm64 MSI does not carry the pinned ProductCode $expectedProductCode"
+    if ($decompText -notmatch [regex]::Escape($productCode)) {
+        throw "arm64 MSI does not carry the per-version ProductCode $productCode"
     }
 } finally { Pop-Location }
 Remove-Item $decompWxi -Force -ErrorAction SilentlyContinue

@@ -7,6 +7,14 @@
     Full pipeline (DESIGN.md section 6.11):
       1. dotnet tool restore        (WiX v5 CLI from packaging/dotnet-tools.json)
       2. read <Version> from src/CloudJump.App/CloudJump.App.csproj  (single source of truth)
+      2b. compute the per-version ProductCode:
+          SHA256("cloudjump-x64-productcode-<Version>") -> GUID, passed to WiX
+          as -d ProductCode=... so the ProductCode DETERMINISTIC-ALLY changes
+          with each version. This is what enables in-place major upgrades:
+          same UpgradeCode (stable) + higher ProductVersion -> a DIFFERENT
+          ProductCode, so the MSI engine performs a MajorUpgrade instead of
+          failing with error 1638 ("another version of this product is
+          already installed") (RM-PACKAGING).
       3. dotnet publish CloudJump.App (win-x64, self-contained) -> packaging/out/publish
       3b. stage the pinned whisper.cpp server (FB-16b-A; x64 only; the
           pinned asset is x64-only, so build-arm64-installer.ps1 has no such
@@ -21,7 +29,9 @@
          (one component per file; stable GUIDs derived from relative paths so
           rebuilds keep stable component identities for upgrade/repair)
       5. dotnet wix build          -> packaging/out/CloudJump-<ver>-x64.msi
-      6. SHA-256 checksums         -> packaging/out/CloudJump-<ver>-x64.msi.sha256
+      6. verify MSI identity: decompile + confirm the per-version ProductCode
+         AND the stable UpgradeCode landed in the Property table (fail-closed)
+      7. SHA-256 checksums         -> packaging/out/CloudJump-<ver>-x64.msi.sha256
          (sha256sum-compatible: "<hash>  <filename>")
 
     No admin rights are required for any step: WiX runs as a user-level dotnet
@@ -56,7 +66,7 @@ $componentsWxs = Join-Path $outDir 'Components.wxs'
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 # --- 1. WiX v5 CLI (local tool manifest; user-level, no admin) --------------
-Write-Host '[1/6] Restoring WiX toolset (packaging/dotnet-tools.json)...'
+Write-Host '[1/7] Restoring WiX toolset (packaging/dotnet-tools.json)...'
 Push-Location $packagingDir
 try {
     & dotnet tool restore
@@ -69,7 +79,7 @@ try {
 } finally { Pop-Location }
 
 # --- 2. Product version: single source of truth ------------------------------
-Write-Host '[2/6] Reading product version...'
+Write-Host '[2/7] Reading product version...'
 [xml]$csprojXml = Get-Content -Path $appCsproj -Raw
 $versionNode = $csprojXml.SelectSingleNode('//Version')
 if ($null -eq $versionNode) { throw "No <Version> element found in $appCsproj" }
@@ -77,9 +87,31 @@ $version = $versionNode.InnerText.Trim()
 if (-not $version) { throw '<Version> in the app csproj is empty' }
 Write-Host "      version = $version"
 
+# --- 2b. Deterministic per-version ProductCode -------------------------------
+# A ProductCode that varies with the version is REQUIRED for in-place major
+# upgrades (RM-PACKAGING): the same UpgradeCode + higher ProductVersion must
+# produce a DIFFERENT ProductCode or the MSI engine rejects the upgrade with
+# error 1638 ("another version of this product is already installed").
+# Derived like every other stable GUID here: first 16 bytes of
+# SHA256("cloudjump-x64-productcode-<version>") in GUID form.
+function New-StableGuid {
+    param([string]$Text)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Text.ToLowerInvariant()))
+    } finally {
+        $sha.Dispose()
+    }
+    $hex = -join ($hash[0..15] | ForEach-Object { $_.ToString('x2') })
+    '{0}-{1}-{2}-{3}-{4}' -f $hex.Substring(0, 8), $hex.Substring(8, 4), $hex.Substring(12, 4), `
+        $hex.Substring(16, 4), $hex.Substring(20, 12)
+}
+$productCode = New-StableGuid "cloudjump-x64-productcode-$version"
+Write-Host "      productCode = $productCode"
+
 # --- 3. Publish ---------------------------------------------------------------
 if (-not $SkipPublish) {
-    Write-Host "[3/6] Publishing CloudJump.App ($Configuration, win-x64, self-contained)..."
+    Write-Host "[3/7] Publishing CloudJump.App ($Configuration, win-x64, self-contained)..."
     if (Test-Path $publishDir) { Remove-Item -Recurse -Force $publishDir }
     & dotnet publish $appCsproj -c $Configuration -r win-x64 --self-contained true -o $publishDir
     if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed' }
@@ -116,7 +148,7 @@ if (-not $SkipPublish) {
     }
     Write-Host ('      copied WinUI XAML artifacts to publish: ' + ($copiedNames -join ', '))
 } else {
-    Write-Host '[3/6] Skipping publish (-SkipPublish).'
+    Write-Host '[3/7] Skipping publish (-SkipPublish).'
     if (-not (Test-Path $publishDir)) { throw "publish output not found: $publishDir (run without -SkipPublish)" }
 }
 
@@ -203,20 +235,7 @@ $staged = @(Get-ChildItem -Path $whisperTarget -File | Sort-Object Name)
 Write-Host ("      staged " + $staged.Count + " whisper files under whisper\: " + (($staged.Name) -join ', '))
 
 # --- 4. Harvest publish output -> Components.wxs ------------------------------
-Write-Host '[4/6] Harvesting publish output into Components.wxs...'
-
-function New-StableGuid {
-    param([string]$Text)
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        $hash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Text.ToLowerInvariant()))
-    } finally {
-        $sha.Dispose()
-    }
-    $hex = -join ($hash[0..15] | ForEach-Object { $_.ToString('x2') })
-    '{0}-{1}-{2}-{3}-{4}' -f $hex.Substring(0, 8), $hex.Substring(8, 4), $hex.Substring(12, 4), `
-        $hex.Substring(16, 4), $hex.Substring(20, 12)
-}
+Write-Host '[4/7] Harvesting publish output into Components.wxs...'
 
 function Get-Escaped {
     param([string]$Value)
@@ -304,15 +323,37 @@ Set-Content -Path $componentsWxs -Value $sb.ToString() -Encoding UTF8
 # --- 5. WiX build -------------------------------------------------------------
 $msiName = "CloudJump-$version-x64.msi"
 $msiPath = Join-Path $outDir $msiName
-Write-Host "[5/6] Building $msiName ..."
+Write-Host "[5/7] Building $msiName ..."
 Push-Location $packagingDir
 try {
-    & dotnet wix build Product.wxs out/Components.wxs -ext WixToolset.UI.wixext -d "ProductVersion=$version" -o "out/$msiName"
+    & dotnet wix build Product.wxs out/Components.wxs -ext WixToolset.UI.wixext -d "ProductVersion=$version" -d "ProductCode=$productCode" -o "out/$msiName"
     if ($LASTEXITCODE -ne 0) { throw 'dotnet wix build failed' }
 } finally { Pop-Location }
 
-# --- 6. SHA-256 checksums -------------------------------------------------------
-Write-Host '[6/6] Writing SHA-256 checksums...'
+# --- 6. Verify per-version ProductCode + stable UpgradeCode landed in the MSI --
+# The whole point of the RM-PACKAGING fix is that ProductCode changes with the
+# version (enabling major upgrades) while UpgradeCode stays fixed. Do not trust
+# the build log: decompile the MSI and confirm both values landed in the
+# Property table (mirrors build-arm64-installer.ps1 step 7).
+Write-Host '[6/7] Verifying MSI product identity (per-version ProductCode, stable UpgradeCode)...'
+$expectedUpgradeCode = '{70C47237-74FA-4B96-B276-0A6B01DA1DBC}'
+Push-Location $packagingDir
+$decompWxi = Join-Path $outDir '.x64-identity-check.wxi'
+try {
+    & dotnet wix msi decompile "out/$msiName" -o $decompWxi
+    if ($LASTEXITCODE -ne 0) { throw 'dotnet wix msi decompile failed' }
+    $decompText = Get-Content -Path $decompWxi -Raw
+    if ($decompText -notmatch [regex]::Escape($expectedUpgradeCode)) {
+        throw "x64 MSI does not carry the expected UpgradeCode $expectedUpgradeCode"
+    }
+    if ($decompText -notmatch [regex]::Escape($productCode)) {
+        throw "x64 MSI does not carry the per-version ProductCode $productCode"
+    }
+} finally { Pop-Location }
+Remove-Item $decompWxi -Force -ErrorAction SilentlyContinue
+
+# --- 7. SHA-256 checksums -------------------------------------------------------
+Write-Host '[7/7] Writing SHA-256 checksums...'
 $hash    = (Get-FileHash -Path $msiPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $shaPath = "$msiPath.sha256"
 Set-Content -Path $shaPath -Value "$hash  $msiName" -Encoding ascii

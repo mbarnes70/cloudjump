@@ -17,25 +17,17 @@
      (or vice versa), so Windows Installer can never confuse the two
      installers.
 
-  2. PINNED ProductCode:
-       {7A385FDE-853F-1C64-F321-34A38CE4191F}
-     = GUID form of the first 16 bytes of
-       SHA256("cloudjump-arm64-productcode"). Set via the Package ProductCode
-     attribute below, which WiX v5 (5.0.2, verified 2026-12-21 on this
-     machine) honors at build time: the value lands verbatim in the MSI
-     Property table. The x64 package also pins its ProductCode
-     ({C830BB12-8D2E-4C73-9080-8610026D47FB} in Product.wxs, commit
-     fb0860d), so both architecture lines now have stable, explicitly
-     pinned identities. Pinning the arm64 value:
-       * makes the arm64 MSI's identity stable across rebuilds, and
-       * is distinct from the x64 pin by construction (two different
-         fixed GUIDs, so no collision is possible).
-     build-arm64-installer.ps1 verifies the pin post-build (its step 7) and
-     fails the build if it is not present.
-     Note: passing -d ProductCode=... on the CLI is IGNORED by the WiX v5
-     5.0.2 toolchain (verified: builds with and without the define yield
-     different auto-generated codes), so the pin belongs in this .wxs, not
-     on the command line.
+  2. PRODUCTCODE PER VERSION:
+      Deterministic ProductCode derived from version:
+      SHA256("cloudjump-arm64-productcode-<Version>") -> GUID.
+      Passed at build time via -d "ProductCode={...}". The .wxs references
+      $(var.ProductCode) so WiX uses the computed value. This enables
+      in-place major upgrades (same UpgradeCode, higher ProductVersion
+      replaces old product). The old pinned ProductCode
+      {7A385FDE-853F-1C64-F321-34A38CE4191F} is retired; builds with
+      fixed ProductCode + varying Version caused MSI 1638 upgrade failures.
+      Step 7 of build-arm64-installer.ps1 verifies the MSI carries the
+      expected per-version ProductCode and the distinct UpgradeCode.
 
   Per-user install mechanics (below) are unchanged from Product.wxs:
   no admin required, files under %LOCALAPPDATA%\Programs\CloudJump, user
@@ -48,7 +40,7 @@
       Manufacturer="CloudJump"
       Version="$(var.ProductVersion)"
       UpgradeCode="{BEE150EC-A380-B8CC-DF74-D20AEAC14B7D}"
-      ProductCode="{7A385FDE-853F-1C64-F321-34A38CE4191F}"
+      ProductCode="$(var.ProductCode)"
       Scope="perUser"
       Language="1033"
       Codepage="1252"
