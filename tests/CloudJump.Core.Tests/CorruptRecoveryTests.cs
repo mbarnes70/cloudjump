@@ -1,3 +1,5 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Xunit;
 using CloudJump.Core.Settings;
 
@@ -96,5 +98,49 @@ public class CorruptRecoveryTests
         _ = store.Load();
         // The newest corrupt snapshot is what remains.
         Assert.Equal("corrupt-two", File.ReadAllText(corrupt));
+    }
+
+    [Fact]
+    public void Load_UnauthorizedAccessException_ReturnsDefaults()
+    {
+        // P2-2: ConfigStore "never throws" contract must hold even on access denial.
+        // This test is Windows-only; on other platforms it skips.
+        if (!OperatingSystem.IsWindows())
+            return; // Skip on non-Windows
+
+        using TempDir dir = TempDir.Create();
+        string settingsPath = Path.Combine(dir.Path, "settings.json");
+        File.WriteAllText(settingsPath, "{\"Mode\":{\"DefaultMode\":\"Drive\"}}");
+
+        // Attempt to deny read access to the current user.
+        // This works on Windows when run as the file's owner; may throw on non-Windows.
+        try
+        {
+            var fileInfo = new FileInfo(settingsPath);
+            var security = fileInfo.GetAccessControl();
+            IdentityReference currentUser = WindowsIdentity.GetCurrent().Owner!;
+
+            // Deny read access for the current user.
+            var rule = new FileSystemAccessRule(currentUser, FileSystemRights.Read, AccessControlType.Deny);
+            security.AddAccessRule(rule);
+            fileInfo.SetAccessControl(security);
+        }
+        catch (PlatformNotSupportedException)
+        {
+            // Running on non-Windows; skip the test.
+            return;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Cannot modify ACLs (e.g., not running as owner); skip the test.
+            return;
+        }
+
+        ConfigStore store = new(dir.Path);
+        ConfigLoadResult result = store.Load();
+
+        // The contract: Load never throws; returns defaults on unreadable file.
+        Assert.Equal(ConfigLoadStatus.Defaults, result.Status);
+        Assert.Equal(SessionMode.DryRun, result.Settings.Mode.DefaultMode);
     }
 }

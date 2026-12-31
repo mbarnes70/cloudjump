@@ -53,12 +53,18 @@ public sealed class DailyFileLoggerProvider : ILoggerProvider
         string filename = $"cloudjump-{DateTime.Now:yyyy-MM-dd}.log";
         string path = Path.Combine(_baseDirectory, filename);
 
+        // Redact any secrets in the message and exception before writing to disk.
+        string safeMessage = Redaction.Sanitize(message);
+        string safeExceptionDetail = exception is null
+            ? string.Empty
+            : $"\t{exception.GetType().Name}: {Redaction.Sanitize(exception.Message)}";
+
         string line =
             $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}]" +
             $"\t{level.ToString().ToUpperInvariant()}" +
             $"\t{category}" +
-            $"\t{message}" +
-            (exception is null ? "" : $"\t{exception.GetType().Name}: {exception.Message}");
+            $"\t{safeMessage}" +
+            safeExceptionDetail;
 
         // Open, write, close on each write to avoid file locking issues.
         // FileShare.ReadWrite allows concurrent readers (e.g., tests reading the file).

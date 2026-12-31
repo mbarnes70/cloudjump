@@ -129,6 +129,39 @@ public class ConfirmationGateTests
         Assert.Equal("evt", resolved!.Request.ConfirmId);
     }
 
+    // P2-5: Stale-pill race — a fast countdown must not resolve before Requested.
+    // With the fix, Requested always precedes Resolved for a given request id.
+    [Fact]
+    public async Task Requested_AlwaysPrecedesResolved_FastCountdown()
+    {
+        // Use a delay that completes immediately to maximize the race window.
+        var gate = new ConfirmationGate(new SafetyConfig(), (ms, ct) => Task.CompletedTask);
+        var order = new List<string>();
+        gate.Requested += _ => order.Add("requested");
+        gate.Resolved += _ => order.Add("resolved");
+
+        await gate.RequestAsync(Req("race"));
+
+        Assert.Equal(new[] { "requested", "resolved" }, order);
+    }
+
+    [Fact]
+    public async Task Requested_PrecedesResolved_CancelledCaller()
+    {
+        // An already-cancelled caller's token fires the denial path; even there
+        // the pill must be shown before the resolution lands.
+        var gate = new ConfirmationGate(new SafetyConfig(), (ms, ct) => Task.CompletedTask);
+        var order = new List<string>();
+        gate.Requested += _ => order.Add("requested");
+        gate.Resolved += _ => order.Add("resolved");
+
+        var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await gate.RequestAsync(Req("cancel"), cts.Token);
+
+        Assert.Equal(new[] { "requested", "resolved" }, order);
+    }
+
     [Fact]
     public async Task CancelAllPending_ResolvesDenied()
     {

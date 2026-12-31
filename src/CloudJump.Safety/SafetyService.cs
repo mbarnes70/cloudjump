@@ -72,6 +72,7 @@ public sealed class SafetyService : IActionGate, IDisposable
     private readonly Action? _releaseHeldInput;
     private readonly KillSwitchDetector _killDetector;
     private readonly TakeoverPolicy _takeoverPolicy;
+    private readonly long? _syntheticTag;
     private readonly object _stateGate = new();
 
     private SessionMode _mode;
@@ -137,6 +138,7 @@ public sealed class SafetyService : IActionGate, IDisposable
         _releaseHeldInput = releaseHeldInput;
         _killDetector = new KillSwitchDetector(_config.EscTwiceWindowMs, clock);
         _takeoverPolicy = new TakeoverPolicy(syntheticInputTag);
+        _syntheticTag = syntheticInputTag.HasValue ? unchecked((long)syntheticInputTag.Value) : null;
         if (_monitor is not null) _monitor.InputObserved += OnRawInput;
     }
 
@@ -169,7 +171,9 @@ public sealed class SafetyService : IActionGate, IDisposable
                 : GateDecision.Allow(),
             SessionMode.Drive => !_config.DriveOptIn
                 ? GateDecision.Veto("drive mode requires explicit opt-in")
-                : GateDecision.Allow(),
+                : _config.KillSwitchEnabled && !_monitoring
+                    ? GateDecision.Veto("kill switch not armed: drive input refused")
+                    : GateDecision.Allow(),
             _ => GateDecision.Veto("unknown session mode"),
         };
     }
@@ -184,6 +188,7 @@ public sealed class SafetyService : IActionGate, IDisposable
     {
         if (IsStopped) return false;
         if (mode == SessionMode.Drive && !_config.DriveOptIn) return false;
+        if (mode == SessionMode.Drive && _config.KillSwitchEnabled && !_monitoring) return false;
         lock (_stateGate) _mode = mode;
         ModeChanged?.Invoke(this, mode);
         return true;
@@ -332,7 +337,10 @@ public sealed class SafetyService : IActionGate, IDisposable
     private void OnRawInput(RawInputEvent e)
     {
         // Kill switch: two Escs in the window stop everything.
-        if (_killDetector.Observe(e))
+        // Tagged events are the agent's own synthetic input — skip them for the kill path
+        // (same self-filter that takeover detection applies, 3 lines below).
+        bool ours = _syntheticTag.HasValue && e.ExtraInfo.ToInt64() == _syntheticTag.Value;
+        if (!ours && _killDetector.Observe(e))
         {
             Stop(StopReason.KillSwitch);
             return;

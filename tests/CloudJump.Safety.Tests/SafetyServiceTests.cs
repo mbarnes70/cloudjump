@@ -66,6 +66,7 @@ public class SafetyServiceTests
     private const uint OurTag = 0x434A0002;
 
     private static RawInputEvent Esc() => new(RawInputKind.KeyDown, 0x1B, IntPtr.Zero, 0);
+    private static RawInputEvent EscTagged() => new(RawInputKind.KeyDown, 0x1B, new IntPtr(unchecked((int)OurTag)), 0);
     private static RawInputEvent MouseMove() => new(RawInputKind.MouseMove, 0, IntPtr.Zero, 0);
 
     // ===== Defaults & Decide backstop =====
@@ -124,7 +125,9 @@ public class SafetyServiceTests
     public void Decide_Drive_WithOptIn_Allows()
     {
         var cfg = new SafetyConfig { DriveOptIn = true };
-        using var s = new SafetyService(cfg, initialMode: SessionMode.Drive);
+        var monitor = new FakeRawInputMonitor();
+        using var s = new SafetyService(cfg, initialMode: SessionMode.Drive, rawInputMonitor: monitor);
+        Assert.True(s.StartMonitoring());
         var d = s.Decide(new InputRequest { Kind = InputActionKind.Invoke, Mode = InputMode.Drive });
         Assert.True(d.Allowed);
     }
@@ -143,9 +146,48 @@ public class SafetyServiceTests
     public void SetMode_ToDrive_WithOptIn_Succeeds()
     {
         var cfg = new SafetyConfig { DriveOptIn = true };
-        using var s = new SafetyService(cfg);
+        var monitor = new FakeRawInputMonitor();
+        using var s = new SafetyService(cfg, rawInputMonitor: monitor);
+        Assert.True(s.StartMonitoring());
         Assert.True(s.SetMode(SessionMode.Drive));
         Assert.Equal(SessionMode.Drive, s.Mode);
+    }
+
+    // P2-7: Restart cannot re-enter Drive without a live monitor (fail-closed).
+    // After a HookFailure stop, the monitor is not armed; Restart to Drive must be vetoed.
+    [Fact]
+    public void Decide_Drive_AfterRestartWithoutMonitor_Vetoes()
+    {
+        var cfg = new SafetyConfig { DriveOptIn = true };
+        var monitor = new FakeRawInputMonitor();
+        monitor.ConfigureStart(false, "hook failed");
+        using var s = new SafetyService(cfg, initialMode: SessionMode.Drive, rawInputMonitor: monitor);
+
+        // Try to start monitoring — it fails (HookFailure stop).
+        Assert.False(s.StartMonitoring());
+        Assert.True(s.IsStopped);
+
+        // Restart to Drive — without a live monitor, Decide must veto.
+        s.Restart(SessionMode.Drive);
+        var d = s.Decide(new InputRequest { Kind = InputActionKind.Invoke, Mode = InputMode.Drive });
+        Assert.False(d.Allowed);
+        Assert.Contains("kill switch not armed", d.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SetMode_ToDrive_WithoutArmedKillSwitch_Fails()
+    {
+        var cfg = new SafetyConfig { DriveOptIn = true };
+        var monitor = new FakeRawInputMonitor();
+        monitor.ConfigureStart(false, "hook failed");
+        using var s = new SafetyService(cfg, rawInputMonitor: monitor);
+
+        Assert.False(s.StartMonitoring());
+        Assert.True(s.IsStopped);
+
+        // SetMode to Drive must fail when the kill switch is enabled but not armed.
+        Assert.False(s.SetMode(SessionMode.Drive));
+        Assert.Equal(SessionMode.DryRun, s.Mode); // mode remains unchanged
     }
 
     [Fact]
@@ -168,7 +210,9 @@ public class SafetyServiceTests
         uia.AddPasswordElement(pw);
 
         var cfg = new SafetyConfig { DriveOptIn = true };
-        using var s = new SafetyService(cfg, initialMode: SessionMode.Drive, uiaAdapter: uia);
+        var monitor = new FakeRawInputMonitor();
+        using var s = new SafetyService(cfg, initialMode: SessionMode.Drive, uiaAdapter: uia, rawInputMonitor: monitor);
+        Assert.True(s.StartMonitoring());
 
         var d = s.Decide(new InputRequest { Kind = InputActionKind.SetValue, Element = pw, Mode = InputMode.Drive });
         Assert.False(d.Allowed);
@@ -182,7 +226,9 @@ public class SafetyServiceTests
         var el = uia.CreateElement("OK", "Button");
 
         var cfg = new SafetyConfig { DriveOptIn = true };
-        using var s = new SafetyService(cfg, initialMode: SessionMode.Drive, uiaAdapter: uia);
+        var monitor = new FakeRawInputMonitor();
+        using var s = new SafetyService(cfg, initialMode: SessionMode.Drive, uiaAdapter: uia, rawInputMonitor: monitor);
+        Assert.True(s.StartMonitoring());
 
         var d = s.Decide(new InputRequest { Kind = InputActionKind.Invoke, Element = el, Mode = InputMode.Drive });
         Assert.True(d.Allowed);
@@ -283,6 +329,41 @@ public class SafetyServiceTests
         using var s = new SafetyService(cfg);
         Assert.True(s.StartMonitoring());
         Assert.False(s.IsStopped);
+    }
+
+    [Fact]
+    public void KillSwitch_TaggedEscDoesNotInFire()
+    {
+        // P2-1: Tagged synthetic input must not count toward the kill switch.
+        // When a syntheticInputTag is configured, events carrying that tag are the
+        // agent's own and must be ignored by both takeover and kill-switch detection.
+        var monitor = new FakeRawInputMonitor();
+        using var s = new SafetyService(rawInputMonitor: monitor, syntheticInputTag: OurTag);
+        Assert.True(s.StartMonitoring());
+
+        // Feed two tagged Escs: the agent's own synthetic input — should NOT fire.
+        var taggedEsc = new RawInputEvent(RawInputKind.KeyDown, 0x1B, new IntPtr(unchecked((int)OurTag)), 0);
+        monitor.Feed(taggedEsc);
+        Assert.False(s.IsStopped);
+        monitor.Feed(taggedEsc);
+        Assert.False(s.IsStopped); // tagged events never count
+    }
+
+    [Fact]
+    public void KillSwitch_UntaggedEscsFireWhenTagIsConfigured()
+    {
+        // P2-1: Untagged (user) input must still fire the kill switch when a tag is set.
+        // The tag filter only applies to synthetic input; user events with ExtraInfo=0
+        // (or any non-matching tag) still count.
+        var monitor = new FakeRawInputMonitor();
+        using var s = new SafetyService(rawInputMonitor: monitor, syntheticInputTag: OurTag);
+        Assert.True(s.StartMonitoring());
+
+        monitor.Feed(Esc());
+        Assert.False(s.IsStopped);
+        monitor.Feed(Esc()); // untagged Esces fire the kill
+        Assert.True(s.IsStopped);
+        Assert.Equal(StopReason.KillSwitch, s.CurrentStopReason);
     }
 
     // ===== Takeover =====

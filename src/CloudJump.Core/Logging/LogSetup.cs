@@ -78,11 +78,15 @@ public sealed class SimpleConsoleLoggerProvider : ILoggerProvider
                 return;
             }
 
-            string message = formatter(state, exception);
+            // Redact any secrets in the message and exception before printing to console.
+            string safeMessage = Redaction.Sanitize(formatter(state, exception));
+            string safeExceptionDetail = exception is null
+                ? string.Empty
+                : $"\n  {Redaction.Sanitize(exception.ToString())}";
             string line =
                 $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{logLevel.ToString().ToUpperInvariant()}]" +
-                $" [{_category}] {message}" +
-                (exception is null ? "" : $"\n  {exception}");
+                $" [{_category}] {safeMessage}" +
+                safeExceptionDetail;
             Console.WriteLine(line);
         }
     }

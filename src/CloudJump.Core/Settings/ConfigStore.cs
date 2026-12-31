@@ -126,7 +126,7 @@ public sealed class ConfigStore
         {
             content = File.ReadAllText(_settingsPath);
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogError(ex,
                 "Could not read settings file {Path} ({Message}); using defaults.",
@@ -394,10 +394,10 @@ public sealed class ConfigStore
             return new ConfigLoadResult(ConfigLoadStatus.CorruptRecovered,
                 AppSettings.CreateDefault(), corruptPath);
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogError(ex,
-                "Settings file {Path} is corrupted ({Reason}) and could not be renamed;" +
+                "Settings file {Path} is corrupted ({Reason}) and could not be renamed; " +
                 " using defaults and leaving the file in place.",
                 _settingsPath, reason);
             return new ConfigLoadResult(ConfigLoadStatus.CorruptRecovered,

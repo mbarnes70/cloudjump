@@ -57,6 +57,7 @@ public sealed class Win32RawInputMonitor : IRawInputMonitor
     private uint _hookThreadId;
     private volatile bool _running;
     private string? _startError;
+    private volatile bool _abort; // Set to abort hook installation (zombie-hook fix, P2-6)
 
     private readonly ManualResetEventSlim _idReady = new(false);
     private readonly ManualResetEventSlim _started = new(false);
@@ -88,7 +89,11 @@ public sealed class Win32RawInputMonitor : IRawInputMonitor
 
         if (!_started.Wait(TimeSpan.FromSeconds(5)))
         {
+            // Timeout: the thread may have started installing hooks but not finished.
+            // Signal abort and run cleanup to ensure no zombie hooks are left installed.
+            _abort = true;
             error = "Raw-input hook thread did not signal within 5 seconds.";
+            Stop();
             return false;
         }
         if (_startError is not null)
@@ -129,6 +134,9 @@ public sealed class Win32RawInputMonitor : IRawInputMonitor
         _hookThreadId = GetCurrentThreadId();
         _idReady.Set();
 
+        // Check abort flag before doing any work (zombie-hook fix, P2-6).
+        if (_abort) return;
+
         _kbdProc = KeyboardProc;
         _mouseProc = MouseProc;
 
@@ -137,6 +145,15 @@ public sealed class Win32RawInputMonitor : IRawInputMonitor
         if (_kbdHook == IntPtr.Zero)
         {
             _startError = $"SetWindowsHookEx(WH_KEYBOARD_LL) failed (Win32 error {Marshal.GetLastWin32Error()}).";
+            _started.Set();
+            return;
+        }
+
+        // Check abort after keyboard hook is installed.
+        if (_abort)
+        {
+            UnhookWindowsHookEx(_kbdHook);
+            _kbdHook = IntPtr.Zero;
             _started.Set();
             return;
         }
@@ -155,7 +172,9 @@ public sealed class Win32RawInputMonitor : IRawInputMonitor
         _started.Set();
 
         // Message pump: required so the low-level hooks are delivered on this thread.
-        while (true)
+        // Check abort flag on each iteration to exit cleanly if the monitor was stopped
+        // during hook setup (zombie-hook fix, P2-6).
+        while (!_abort)
         {
             int ret = GetMessage(out MSG msg, IntPtr.Zero, 0, 0);
             if (ret <= 0) break; // WM_QUIT (0) or error (-1)

@@ -103,10 +103,20 @@ public sealed class ConfirmationGate : IDisposable
             _pending[request.ConfirmId] = pending;
         }
 
-        // Fire the countdown in the background; it completes the TCS on expiry or cancel.
-        _ = RunCountdownAsync(request, cts.Token);
+        // Capture the linked token BEFORE notifying subscribers: a fast resolver can
+        // complete synchronously inside the Requested handler, which disposes the CTS —
+        // touching cts.Token afterwards would throw ObjectDisposedException (CR-V2 review).
+        CancellationToken countdownToken = cts.Token;
 
+        // Notify subscribers first so the pill is always visible before any
+        // resolution can occur — a fast countdown or an already-cancelled caller
+        // must not fire Resolved before Requested (stale-pill race).
         Requested?.Invoke(request);
+
+        // Fire the countdown in the background; it completes the TCS on expiry or cancel.
+        // The captured token stays usable after CTS disposal (Complete cancels first, so
+        // an already-resolved request short-circuits the delay into the idempotent path).
+        _ = RunCountdownAsync(request, countdownToken);
         return pending.Tcs.Task;
     }
 
