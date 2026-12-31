@@ -4,7 +4,11 @@ namespace CloudJump.Protocol;
 
 /// <summary>
 /// Base message envelope per DESIGN.md §7: {type, id, session, ts, data}.
-/// All fields are required. Unknown fields are rejected during deserialization.
+/// All fields are required. Unknown fields are rejected during deserialization
+/// (envelope level and inside typed payloads, per the schema's
+/// additionalProperties:false). In the untyped form, Data deserializes to a
+/// JsonElement, so fields unknown to the payload are preserved verbatim inside
+/// it; use the typed MessageEnvelope&lt;T&gt; path to enforce the payload shape.
 /// </summary>
 public sealed class MessageEnvelope
 {
@@ -44,6 +48,13 @@ public sealed class MessageEnvelope
         
         if (Ts <= 0 || Ts > DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds())
             throw new ProtocolException("Message timestamp is invalid or in the future");
+        
+        // CR-V2 P2-1: C# `required` only enforces presence at construction;
+        // an explicit JSON "data": null is assigned without error, so reject
+        // it here at the protocol boundary instead of letting a null Data
+        // flow downstream to an NRE in the app layer.
+        if (Data is null)
+            throw new ProtocolException("Message data is required");
     }
 }
 

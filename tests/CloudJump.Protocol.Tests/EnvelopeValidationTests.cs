@@ -173,7 +173,7 @@ public class EnvelopeValidationTests
     }
     
     [Fact]
-    public void UnknownFieldInEnvelope_IgnoredByDeserializer()
+    public void UnknownFieldInEnvelope_ThrowsProtocolException()
     {
         var json = """
             {
@@ -186,13 +186,15 @@ public class EnvelopeValidationTests
             }
             """;
         
-        // System.Text.Json silently ignores unknown fields
-        var envelope = MessageSerializer.Deserialize(json);
-        Assert.Equal("session.hello", envelope.Type);
+        // CR-V2 P2-2: the schema declares additionalProperties:false and the
+        // serializer now enforces it (JsonUnmappedMemberHandling.Disallow), so
+        // unknown envelope fields are rejected instead of silently ignored.
+        var ex = Assert.Throws<ProtocolException>(() => MessageSerializer.Deserialize(json));
+        Assert.Contains("unknownField", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
     
     [Fact]
-    public void UnknownFieldInPayload_IgnoredByDeserializer()
+    public void UnknownFieldInTypedPayload_ThrowsProtocolException()
     {
         var json = """
             {
@@ -211,9 +213,70 @@ public class EnvelopeValidationTests
             }
             """;
         
-        // System.Text.Json silently ignores unknown fields in payload
+        // CR-V2 P2-2: unknown fields in a typed payload are rejected — the
+        // Disallow setting applies to the payload POCO as well.
+        var ex = Assert.Throws<ProtocolException>(() => MessageSerializer.Deserialize<SessionHelloPayload>(json));
+        Assert.Contains("unknownField", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+    
+    [Fact]
+    public void UnknownFieldInUntypedData_PreservedInJsonElement()
+    {
+        var json = """
+            {
+                "type": "session.hello",
+                "id": "msg-123",
+                "session": "sess-456",
+                "ts": 1734456789000,
+                "data": {
+                    "version": "1.0",
+                    "unknownField": "preserved"
+                }
+            }
+            """;
+        
+        // Documented caveat: untyped Data deserializes to a JsonElement, which
+        // accepts any JSON — fields unknown to the payload are preserved inside
+        // it (envelope-level unknown fields are still rejected above).
         var envelope = MessageSerializer.Deserialize(json);
-        Assert.NotNull(envelope.Data);
+        var data = Assert.IsType<JsonElement>(envelope.Data);
+        Assert.Equal("preserved", data.GetProperty("unknownField").GetString());
+    }
+    
+    [Fact]
+    public void DataNull_ThrowsProtocolException()
+    {
+        var json = """
+            {
+                "type": "session.hello",
+                "id": "msg-123",
+                "session": "sess-456",
+                "ts": 1734456789000,
+                "data": null
+            }
+            """;
+        
+        // CR-V2 P2-1: an explicit "data": null satisfies C# `required` presence
+        // but must be rejected by Validate() at the protocol boundary.
+        var ex = Assert.Throws<ProtocolException>(() => MessageSerializer.Deserialize(json));
+        Assert.Contains("data", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+    
+    [Fact]
+    public void TypedDataNull_ThrowsProtocolException()
+    {
+        var json = """
+            {
+                "type": "session.hello",
+                "id": "msg-123",
+                "session": "sess-456",
+                "ts": 1734456789000,
+                "data": null
+            }
+            """;
+        
+        var ex = Assert.Throws<ProtocolException>(() => MessageSerializer.Deserialize<SessionHelloPayload>(json));
+        Assert.Contains("data", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
     
     [Fact]

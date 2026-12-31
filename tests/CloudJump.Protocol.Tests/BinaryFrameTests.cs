@@ -147,6 +147,42 @@ public class BinaryFrameTests
     }
     
     [Fact]
+    public void ReadFrom_UnknownKind_Throws()
+    {
+        // Start from a valid video header, then corrupt the kind byte to 0x03
+        // (not video 0x01 nor audio 0x02).
+        var header = BinaryFrameHeader.CreateVideo(1, 1000, 640, 480);
+        var buffer = new byte[BinaryFrameHeader.Size];
+        header.WriteTo(buffer);
+        buffer[0] = 0x03;
+        
+        // CR-V2 P2-3: unknown kind bytes fail closed instead of flowing into
+        // the media pipeline as an out-of-range enum value.
+        var ex = Assert.Throws<ArgumentException>(() => BinaryFrameHeader.ReadFrom(buffer));
+        Assert.Contains("0x03", ex.Message);
+    }
+    
+    [Fact]
+    public void TryReadFrom_UnknownKind_ReturnsFalse()
+    {
+        var buffer = new byte[BinaryFrameHeader.Size];
+        buffer[0] = 0x77; // arbitrary unknown kind byte
+        
+        var success = BinaryFrameHeader.TryReadFrom(buffer, out _, out var error);
+        
+        Assert.False(success);
+        Assert.Contains("0x77", error);
+    }
+    
+    [Fact]
+    public void ReadFrom_ZeroKind_Throws()
+    {
+        var buffer = new byte[BinaryFrameHeader.Size]; // all zeros, kind 0x00
+        
+        Assert.Throws<ArgumentException>(() => BinaryFrameHeader.ReadFrom(buffer));
+    }
+    
+    [Fact]
     public void TryReadFrame_ValidFrame_ReturnsTrue()
     {
         var header = BinaryFrameHeader.CreateVideo(1, 1000, 640, 480);

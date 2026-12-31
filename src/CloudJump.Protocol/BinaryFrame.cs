@@ -49,9 +49,17 @@ public readonly record struct BinaryFrameHeader
         if (source.Length < Size)
             throw new ArgumentException($"Source span too small. Need {Size} bytes.", nameof(source));
         
+        // CR-V2 P2-3: fail closed on unknown kind bytes. FrameKind is defined
+        // as exactly 0x01 (video) / 0x02 (audio); an unchecked cast would let
+        // a corrupted or newer-peer kind flow into the media pipeline as an
+        // unknown enum value, where switch/kind == checks misroute it.
+        var kind = source[0];
+        if (kind != (byte)FrameKind.Video && kind != (byte)FrameKind.Audio)
+            throw new ArgumentException($"Invalid frame kind: 0x{kind:X2}", nameof(source));
+        
         return new BinaryFrameHeader
         {
-            Kind = (FrameKind)source[0],
+            Kind = (FrameKind)kind,
             Seq = BinaryPrimitives.ReadUInt64LittleEndian(source[1..9]),
             Timestamp = BinaryPrimitives.ReadUInt64LittleEndian(source[9..17]),
             Width = BinaryPrimitives.ReadUInt16LittleEndian(source[17..19]),

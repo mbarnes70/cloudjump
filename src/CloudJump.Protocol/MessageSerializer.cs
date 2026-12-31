@@ -117,16 +117,27 @@ public static class MessageSerializer
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-            Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
             AllowTrailingCommas = false,
             ReadCommentHandling = JsonCommentHandling.Disallow,
+            // CR-V2 P2-2: reject unknown JSON fields, matching the published
+            // schema's additionalProperties:false (MessageEnvelope doc: "Unknown
+            // fields are rejected during deserialization").
+            UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
             PropertyNameCaseInsensitive = false
         };
         
-        // Register custom converters
+        // CR-V2 P1-1: register the custom kebab-case converters BEFORE the
+        // generic JsonStringEnumConverter. STJ picks the first converter whose
+        // CanConvert matches, so if the generic enum factory is registered
+        // first it shadows these and the custom converters become dead code
+        // (outbound "capabilities":"uia" instead of ["uia"]; inbound rejects
+        // the schema-conforming ["uia"] / "dry-run" forms).
         opts.Converters.Add(new ProtocolModeJsonConverter());
         opts.Converters.Add(new ClientCapabilitiesJsonConverter());
         opts.Converters.Add(new FrameKindJsonConverter());
+        
+        // Generic string-enum fallback for any other enum types.
+        opts.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
         
         return opts;
     }
@@ -255,6 +266,13 @@ public sealed class MessageEnvelope<T> where T : class
         
         if (Ts <= 0 || Ts > DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds())
             throw new ProtocolException("Message timestamp is invalid or in the future");
+        
+        // CR-V2 P2-1: C# `required` only enforces presence at construction;
+        // an explicit JSON "data": null is assigned without error, so reject
+        // it here at the protocol boundary instead of letting a null Data
+        // flow downstream to an NRE in the app layer.
+        if (Data is null)
+            throw new ProtocolException("Message data is required");
     }
     
     public static implicit operator MessageEnvelope(MessageEnvelope<T> typed)
