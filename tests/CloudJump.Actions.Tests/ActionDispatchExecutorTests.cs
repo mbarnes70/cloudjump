@@ -1109,10 +1109,13 @@ public class ActionDispatchExecutorTests
     [Fact]
     public async Task Open_Tier2_Dangerous_Drive_OptIn_ConfirmedThenLaunched()
     {
-        var gate = new ConfirmationGate(new SafetyConfig { DriveOptIn = true }, InfiniteDelay);
+        // Kill switch OFF: this test isolates the confirm-then-launch flow; kill-switch
+        // arming is Safety's contract (Safety.Tests). The CR-V2 gate veto refuses Drive
+        // actions when the kill switch is enabled but no monitor is armed.
+        var gate = new ConfirmationGate(new SafetyConfig { DriveOptIn = true, KillSwitchEnabled = false }, InfiniteDelay);
         gate.Requested += req => gate.Resolve(req.ConfirmId, ConfirmationOutcome.Allowed);
 
-        var (executor, launcher, _, _) = CreateTier2Executor(new SafetyConfig { DriveOptIn = true }, SessionMode.Drive, gate: gate);
+        var (executor, launcher, _, _) = CreateTier2Executor(new SafetyConfig { DriveOptIn = true, KillSwitchEnabled = false }, SessionMode.Drive, gate: gate);
 
         await executor.ExecuteAsync(1, "c1", "open", Args(("target", @"\\evil\share\file.txt")), null, CancellationToken.None);
 
@@ -1212,7 +1215,10 @@ public class ActionDispatchExecutorTests
     public async Task Open_Tier2_AuditRecord_DangerousDenial()
     {
         var records = new List<OpenAuditRecord>();
-        var config = new SafetyConfig { DriveOptIn = true, OpenAuditSink = records.Add };
+        // Kill switch OFF: this test isolates the confirmation-denial audit path; with
+        // the kill switch armed-but-unarmed the CR-V2 gate veto would deny the open
+        // before confirmation ever fires (passing for the wrong reason).
+        var config = new SafetyConfig { DriveOptIn = true, KillSwitchEnabled = false, OpenAuditSink = records.Add };
         var gate = new ConfirmationGate(config, InfiniteDelay);
         gate.Requested += req => gate.Resolve(req.ConfirmId, ConfirmationOutcome.Denied);
 

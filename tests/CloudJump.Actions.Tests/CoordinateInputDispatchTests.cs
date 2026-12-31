@@ -118,7 +118,11 @@ public class CoordinateInputDispatchTests
             pacer: _ => Task.CompletedTask);
         inputService.CoordinateInputEnabled = coordinateInputEnabled;
 
-        var config = new SafetyConfig { DriveOptIn = true };
+        // Kill switch OFF: these tests isolate input-dispatch routing; kill-switch
+        // arming is Safety's own contract (covered in Safety.Tests). The CR-V2 gate
+        // veto refuses Drive input when the kill switch is enabled but no monitor is
+        // armed, so a monitorless dispatch fixture must not opt into that requirement.
+        var config = new SafetyConfig { DriveOptIn = true, KillSwitchEnabled = false };
         var safety = new SafetyService(
             config: config,
             initialMode: mode,
