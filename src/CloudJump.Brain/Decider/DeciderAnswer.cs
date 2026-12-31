@@ -78,6 +78,31 @@ public abstract class DeciderAnswer
                 $"Decider answered with type '{actualType}' but was asked '{expectedType}'. This is a protocol violation.");
         }
 
+        // CR-V2 F2: the four answer schemas all require the question's boolean field and
+        // "confidence" (DeciderSchemas "required" lists). A missing boolean used to silently
+        // default to false — answering the bounded question with fabricated data (e.g. "not
+        // addressed to me" / "plan not stale"). Fail loudly instead; callers degrade to the
+        // next hop / heuristic floor on a JsonException.
+        var boolField = expectedType switch
+        {
+            "speech_for_me" => "is_for_me",
+            "step_done" => "is_done",
+            "is_risky" => "is_risky",
+            _ => "is_stale" // unreachable — unknown expected types already threw ArgumentException above
+        };
+
+        if (!doc.RootElement.TryGetProperty(boolField, out _))
+        {
+            throw new System.Text.Json.JsonException(
+                $"Decider answer JSON is missing required '{boolField}' for '{expectedType}'.");
+        }
+
+        if (!doc.RootElement.TryGetProperty("confidence", out _))
+        {
+            throw new System.Text.Json.JsonException(
+                $"Decider answer JSON is missing required 'confidence' for '{expectedType}'.");
+        }
+
         var instance = System.Text.Json.JsonSerializer.Deserialize(doc.RootElement.GetRawText(), target);
         if (instance is not DeciderAnswer parsed)
         {

@@ -51,4 +51,30 @@ public class LineModeParserTests
         Assert.Equal("Task completed", (string)args["summary"]!);
         Assert.True(args["success"]!.GetValue<bool>());
     }
+
+    // ── CR-V2 F7: wait overflow must not throw OverflowException ──
+
+    [Fact]
+    public void Parse_WaitLongDigitRun_ClampsToIntMaxInsteadOfThrowing()
+    {
+        // Pre-F7, int.Parse threw OverflowException on long digit strings, crashing the
+        // session with a cryptic error. Post-fix the value clamps to int.MaxValue and the
+        // executor's wait-cap validation rejects it cleanly downstream.
+        var parsed = LineModeParser.Parse("wait 99999999999999");
+        Assert.NotNull(parsed);
+        var (toolName, args, _) = parsed!.Value;
+        Assert.Equal("wait", toolName);
+        Assert.Equal(int.MaxValue, args["ms"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void Parse_WaitNormalValue_StillParsesExactly()
+    {
+        // Regression guard: ordinary wait values are unaffected by the clamp.
+        var parsed = LineModeParser.Parse("wait 2500");
+        Assert.NotNull(parsed);
+        var (toolName, args, _) = parsed!.Value;
+        Assert.Equal("wait", toolName);
+        Assert.Equal(2500, args["ms"]!.GetValue<int>());
+    }
 }

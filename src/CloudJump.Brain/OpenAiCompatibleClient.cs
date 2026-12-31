@@ -335,14 +335,14 @@ public class OpenAiCompatibleClient
                             await retryResponse.Content.ReadAsStringAsync(ct));
                     }
 
-                    return ReadPlannerResponse(retryResponse, _baseUrl);
+                    return await ReadPlannerResponseAsync(retryResponse, _baseUrl);
                 }
 
                 throw ProviderBadResponseException.Create(response.StatusCode, _baseUrl,
                     await response.Content.ReadAsStringAsync(ct));
             }
 
-            return ReadPlannerResponse(response, _baseUrl);
+            return await ReadPlannerResponseAsync(response, _baseUrl);
         }
         catch (TaskCanceledException) when (ct.IsCancellationRequested == false)
         {
@@ -465,71 +465,101 @@ public class OpenAiCompatibleClient
             contextWindow: null);
     }
 
+    /// <summary>
+    /// CR-V2 F4: family/prefix match instead of exact-ID equality. Real provider
+    /// deployments serve full model IDs ("Qwen4-35B-A3B-UD-Q4_K_XL", "llama-3.1-8b-128k"),
+    /// which never matched the alias-only hash sets, so capable models were reported as
+    /// tools=false / vision=false / contextWindow=null.
+    /// </summary>
+    private static bool MatchesModelFamily(string modelId, string[] families)
+    {
+        foreach (var family in families)
+        {
+            if (modelId.StartsWith(family, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool SupportsToolsForModel(string modelId)
     {
-        // Check known models/aliases that support tool calling
-        var toolSupportingModels = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        // Known model families that support tool calling (prefix match on the model ID;
+        // "llama2"/"llama3"/"llama3.1" are subsumed by the "llama" family prefix).
+        var toolSupportingFamilies = new[]
         {
-            "qwen4", "qwen", "llama", "llama2", "llama3", "llama3.1",
-            "mixtral", "gemini", "gpt-4", "gpt-3.5",
+            "qwen4", "qwen", "llama", "mixtral", "gemini", "gpt-4", "gpt-3.5",
             "default", "default-model"
         };
 
-        return toolSupportingModels.Contains(modelId);
+        return MatchesModelFamily(modelId, toolSupportingFamilies);
     }
 
     private static bool SupportsVisionForModel(string modelId)
     {
-        // Qwen4 and other multimodal models support vision
-        var visionSupportingModels = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        // Qwen4 and other multimodal models support vision (prefix match; "mllama3" is
+        // subsumed by the "mllama" family prefix).
+        var visionSupportingFamilies = new[]
         {
             "qwen4", "qwen", "vision", "llava", "idefics",
-            "mllama", "mllama3", "palm", "claude",
+            "mllama", "palm", "claude",
             "default", "default-model"
         };
 
-        return visionSupportingModels.Contains(modelId);
+        return MatchesModelFamily(modelId, visionSupportingFamilies);
     }
 
     private static int? ContextWindowForModel(string modelId)
     {
-        // Known context windows
+        // Known context windows per model family
         var contextWindows = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
         {
             ["qwen4"] = 131072,
             ["qwen"] = 32768,
-            ["gpt-4"] = 8192,
             ["gpt-4o"] = 128000,
+            ["gpt-4"] = 8192,
             ["gpt-3.5"] = 16384,
             ["default"] = 32768,
             ["default-model"] = 32768
         };
 
-        if (contextWindows.TryGetValue(modelId, out var window))
+        if (contextWindows.TryGetValue(modelId, out var exact))
         {
-            return window;
+            return exact;
         }
 
-        // Try to extract a number from the model ID if it looks like "name-128k" etc.
-        var match = System.Text.RegularExpressions.Regex.Match(modelId, @"(\d+)(k|K|ktokens?)?");
-        if (match.Success)
+        // CR-V2 F4: longest known-family prefix match ("gpt-4o-mini" resolves to the
+        // gpt-4o window, not gpt-4). Exact matching alone missed every real model ID.
+        string? bestFamily = null;
+        foreach (var family in contextWindows.Keys)
         {
-            if (int.TryParse(match.Groups[1].Value, out var num))
+            if (modelId.StartsWith(family, StringComparison.OrdinalIgnoreCase) &&
+                (bestFamily is null || family.Length > bestFamily.Length))
             {
-                // Convert to tokens based on the suffix
-                var suffix = match.Groups[2].Value.ToLower();
-                if (suffix == "k" || suffix == "ktokens")
-                {
-                    return num * 1000;
-                }
-                else if (string.IsNullOrEmpty(suffix))
-                {
-                    return num;
-                }
+                bestFamily = family;
             }
         }
 
-        return null;
+        if (bestFamily is not null)
+        {
+            return contextWindows[bestFamily];
+        }
+
+        // Fallback: extract a context hint from the model ID when it ends in "name-128k".
+        // CR-V2 F4: anchored at the END of the ID — the old unanchored regex matched the
+        // first digit run anywhere and reported "qwen4" itself as a 4-token window.
+        var match = System.Text.RegularExpressions.Regex.Match(modelId, @"-(\d+)k$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (match.Success && int.TryParse(match.Groups[1].Value, out var k) && k > 0 && k <= 100_000)
+        {
+            return k * 1000;
+        }
+
+        // CR-V2 F4: conservative default for unknown models — a real window beats null
+        // (null made callers assume "no context info" and fall back to unsafe guesses).
+        return contextWindows["default"];
     }
 
     private static string EnsureTrailingSlash(string url)
@@ -566,14 +596,18 @@ public class OpenAiCompatibleClient
         return baseUrl + "v1" + apiPath;
     }
 
-    private static PlannerResponse ReadPlannerResponse(HttpResponseMessage response, string providerUrl)
+    // CR-V2 F8: async end-to-end. The old sync `.Result` on ReadAsStreamAsync() blocked a
+    // thread-pool thread and wrapped any stream failure in AggregateException, which escaped
+    // the TaskCanceledException/HttpRequestException catch filters in CompleteAsync and
+    // surfaced as a raw AggregateException instead of ProviderUnreachableException.
+    private static async Task<PlannerResponse> ReadPlannerResponseAsync(HttpResponseMessage response, string providerUrl)
     {
-        using var stream = response.Content.ReadAsStreamAsync().Result;
+        await using var stream = await response.Content.ReadAsStreamAsync();
 
         ChatCompletionResponse? chatResponse;
         try
         {
-            chatResponse = JsonSerializer.Deserialize<ChatCompletionResponse>(stream,
+            chatResponse = await JsonSerializer.DeserializeAsync<ChatCompletionResponse>(stream,
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
         }
         catch (System.Text.Json.JsonException ex)

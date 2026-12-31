@@ -18,11 +18,11 @@ public static class PlannerPrompts
         AVAILABLE TOOLS:
         - click(element: string) — Click an element by index (e.g., "#3")
         - type(element: string, text: string) — Type text into an element
-        - press(keys: string) — Press key combination (e.g., "ctrl+t", "enter", "tab")
-        - scroll(element: string, direction: "up"|"down", amount?: number) — Scroll an element
+        - press(keys: string) — Press a single key (e.g., "enter", "tab", "esc"); key combinations are NOT supported
+        - scroll(element: string, direction: "up"|"down", amount?: number) — Scroll an element (amount 1-20, default 3)
         - drag(from: string, to: string) — Drag from one element to another
         - open(target: string) — Open a URL, file, or app (e.g., "https://example.com", "notepad")
-        - wait(ms: number) — Wait for milliseconds
+        - wait(ms: number) — Wait for milliseconds (max 5000)
         - inspect(element: string) — Get detailed info about an element
         - done(summary: string, success: boolean) — End the task with a summary
 
@@ -72,11 +72,11 @@ public static class PlannerPrompts
         AVAILABLE TOOLS:
         - click(element: string) — Click an element by index (e.g., "#3")
         - type(element: string, text: string) — Type text into an element
-        - press(keys: string) — Press key combination (e.g., "ctrl+t", "enter", "tab")
-        - scroll(element: string, direction: "up"|"down", amount?: number) — Scroll an element
+        - press(keys: string) — Press a single key (e.g., "enter", "tab", "esc"); key combinations are NOT supported
+        - scroll(element: string, direction: "up"|"down", amount?: number) — Scroll an element (amount 1-20, default 3)
         - drag(from: string, to: string) — Drag from one element to another
         - open(target: string) — Open a URL, file, or app (e.g., "https://example.com", "notepad")
-        - wait(ms: number) — Wait for milliseconds
+        - wait(ms: number) — Wait for milliseconds (max 5000)
         - inspect(element: string) — Get detailed info about an element
         - done(summary: string, success: boolean) — End the task with a summary
 
@@ -102,30 +102,6 @@ public static class PlannerPrompts
         sb.AppendLine(); sb.AppendLine("What is the next action? Call one tool.");
         return sb.ToString();
     }
-
-    public const string LineModeSystemPrompt = """
-        You are CloudJump, a Windows desktop automation assistant running in DRY-RUN mode.
-
-        MODE: DRY-RUN — NO real clicks, types, or keys are sent. All actions are logged for verification only.
-
-        Respond with ONE line per action. Available commands:
-        - click #N
-        - type #N "text"
-        - press <keys>
-        - scroll #N up|down [amount]
-        - drag #N #M
-        - open <target>
-        - wait <ms>
-        - inspect #N
-        - done "summary" true|false
-
-        Examples:
-        click #3
-        type #1 "hello world"
-        press ctrl+t
-        scroll #2 down 300
-        done "Task completed" true
-        """;
 
     public static string BuildLineModeUserPrompt(string taskText, string mode, string elementList, IReadOnlyList<string> recentActions, string? targetApp = null)
     {

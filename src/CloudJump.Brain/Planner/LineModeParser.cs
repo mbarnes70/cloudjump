@@ -24,7 +24,11 @@ public static class LineModeParser
         match = ScrollRegex.Match(line); if (match.Success) { var element = match.Groups[1].Value; var direction = match.Groups[2].Value.ToLowerInvariant(); var args = new JsonObject { ["element"] = element, ["direction"] = direction }; if (match.Groups[3].Success && int.TryParse(match.Groups[3].Value, out var amount)) args["amount"] = amount; return ("scroll", args, element); }
         match = DragRegex.Match(line); if (match.Success) return ("drag", new JsonObject { ["from"] = match.Groups[1].Value, ["to"] = match.Groups[2].Value }, match.Groups[1].Value);
         match = OpenRegex.Match(line); if (match.Success) return ("open", new JsonObject { ["target"] = match.Groups[1].Value.Trim() }, null);
-        match = WaitRegex.Match(line); if (match.Success) return ("wait", new JsonObject { ["ms"] = int.Parse(match.Groups[1].Value) }, null);
+        // CR-V2 F7: bound the digit run — int.Parse threw OverflowException on long digit
+        // strings ("wait 99999999999999"), failing the session with a cryptic message.
+        // Overflow clamps to int.MaxValue; the executor's wait-cap validation then rejects
+        // it cleanly ("exceeds the 5000ms cap"), keeping Parse free of exceptions.
+        match = WaitRegex.Match(line); if (match.Success) { var ms = int.TryParse(match.Groups[1].Value, out var parsedMs) ? parsedMs : int.MaxValue; return ("wait", new JsonObject { ["ms"] = ms }, null); }
         match = InspectRegex.Match(line); if (match.Success) return ("inspect", new JsonObject { ["element"] = match.Groups[1].Value }, match.Groups[1].Value);
         match = DoneRegex.Match(line); if (match.Success) return ("done", new JsonObject { ["summary"] = match.Groups[1].Value, ["success"] = bool.Parse(match.Groups[2].Value) }, null);
         return null;

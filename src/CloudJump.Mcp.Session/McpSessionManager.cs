@@ -82,6 +82,14 @@ public sealed class McpSessionManager : IDisposable
             throw new ArgumentException("Drive mode is not supported over MCP in v1.0 (safety boundary). Use DryRun or Background mode.", nameof(mode));
         }
 
+        // CR-V2 F6: reclaim sessions from earlier runs so the tracking dictionary cannot
+        // grow unboundedly in a long-lived host process. Sweeping here (at the next
+        // task.start) instead of at completion keeps a just-finished session's result
+        // pollable via task.status until then — cleanup-on-completion would delete results
+        // before any client could read them. CleanupCompletedSessions disposes each swept
+        // session, releasing its handles.
+        CleanupCompletedSessions();
+
         var sessionId = GenerateSessionId();
         var session = new McpSession(
             sessionId,

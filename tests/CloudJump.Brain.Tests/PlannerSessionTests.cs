@@ -457,6 +457,136 @@ public class PlannerSessionTests
         var dir = Path.GetDirectoryName(replayPath);
         if (dir != null && Directory.Exists(dir)) Directory.Delete(dir, true);
     }
+
+    // ── CR-V2 F1: cancelled sessions must still record session_end + dispose the replay writer ──
+
+    [Fact]
+    public async Task RunAsync_AlreadyCancelled_RecordsSessionEnd_AndDisposesReplayWriter()
+    {
+        var config = PlannerConfig.CreateFake("test-model");
+        var replayPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString(), "replay.jsonl");
+        var fakeProvider = new FakeProvider();
+        var session = new PlannerSession(config, fakeProvider, new EmptyElementProvider(),
+            new EmptyFrameProvider(), null, new RecordingDryRunExecutor(), replayPath);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel(); // cancel before the session even starts
+
+        var result = await session.RunAsync("doomed task", null, cts.Token);
+
+        Assert.Equal(SessionStatus.Cancelled, result.Status);
+        Assert.Equal("Session cancelled", result.Error);
+
+        // session_end must exist even though the session was cancelled, and the replay
+        // file handle must be released — File.Delete throws IOException on Windows while
+        // a handle is still open, so this doubles as the leak assertion.
+        var ends = await ReplayReader.ReadAllAsync<SessionEndEvent>(replayPath);
+        Assert.Single(ends);
+        Assert.Equal(SessionStatus.Cancelled, ends[0].Status);
+
+        File.Delete(replayPath);
+        var dir = Path.GetDirectoryName(replayPath);
+        if (dir != null && Directory.Exists(dir)) Directory.Delete(dir);
+    }
+
+    [Fact]
+    public async Task RunAsync_CancelledDuringTurn_RecordsSessionEnd_AndDisposesReplayWriter()
+    {
+        var config = PlannerConfig.CreateFake("test-model");
+        var replayPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString(), "replay.jsonl");
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gatedProvider = new GatedFakeProvider(new FakeProviderResponse(
+            content: "done",
+            toolCalls: new[] { new ToolCall("call_1", "done", "{\"summary\": \"ok\", \"success\": true}") },
+            finishReason: "stop",
+            usage: new Usage(1, 2)), gate.Task);
+
+        var session = new PlannerSession(config, gatedProvider, new EmptyElementProvider(),
+            new EmptyFrameProvider(), null, new RecordingDryRunExecutor(), replayPath);
+
+        using var cts = new CancellationTokenSource();
+        var run = session.RunAsync("slow task", null, cts.Token);
+
+        // Wait until the provider is mid-call, then cancel and release the gate: the
+        // response arrives on a cancelled token, so the replay write inside the turn
+        // throws OperationCanceledException and RunAsync must land in its cancel path.
+        await gatedProvider.Entered.WaitAsync(TimeSpan.FromSeconds(5));
+        cts.Cancel();
+        gate.SetResult();
+
+        var result = await run.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(SessionStatus.Cancelled, result.Status);
+
+        var starts = await ReplayReader.ReadAllAsync<SessionStartEvent>(replayPath);
+        var ends = await ReplayReader.ReadAllAsync<SessionEndEvent>(replayPath);
+        Assert.Single(starts);
+        Assert.Single(ends);
+        Assert.Equal(SessionStatus.Cancelled, ends[0].Status);
+
+        File.Delete(replayPath); // would throw IOException if the writer had leaked
+        var dir = Path.GetDirectoryName(replayPath);
+        if (dir != null && Directory.Exists(dir)) Directory.Delete(dir);
+    }
+
+    // ── CR-V2 F10: model ID must come from ProviderString.Parse, not Split(':')[1] ──
+
+    [Fact]
+    public async Task RunAsync_ProviderWithColonInModel_RecordsFullModelId()
+    {
+        // "openai-compatible:http://host:8081/v1" — Split(':')[1] used to truncate this
+        // to "http"; ProviderString.Parse yields the full remainder.
+        var config = new PlannerConfig { Provider = "openai-compatible:http://host:8081/v1" };
+        var replayPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString(), "replay.jsonl");
+        var fakeProvider = new FakeProvider();
+        fakeProvider.PushResponse(new FakeProviderResponse(
+            content: "done",
+            toolCalls: new[] { new ToolCall("call_1", "done", "{\"summary\": \"ok\", \"success\": true}") },
+            finishReason: "stop",
+            usage: new Usage(1, 2)));
+
+        var session = new PlannerSession(config, fakeProvider, new EmptyElementProvider(),
+            new EmptyFrameProvider(), null, new RecordingDryRunExecutor(), replayPath);
+
+        var result = await session.RunAsync("probe task");
+
+        Assert.Equal(SessionStatus.Completed, result.Status);
+
+        var starts = await ReplayReader.ReadAllAsync<SessionStartEvent>(replayPath);
+        var requests = await ReplayReader.ReadAllAsync<TurnRequestEvent>(replayPath);
+        Assert.Single(starts);
+        Assert.Equal("http://host:8081/v1", starts[0].Model);
+        Assert.Single(requests);
+        Assert.Equal("http://host:8081/v1", requests[0].Model);
+
+        var dir = Path.GetDirectoryName(replayPath);
+        if (dir != null && Directory.Exists(dir)) Directory.Delete(dir, true);
+    }
+
+    [Fact]
+    public async Task RunAsync_VendorPrefixedProvider_StillResolvesModelAfterColon()
+    {
+        // Regression guard: the common "fake:test-model" shape must keep working.
+        var config = new PlannerConfig { Provider = "fake:test-model" };
+        var replayPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString(), "replay.jsonl");
+        var fakeProvider = new FakeProvider();
+        fakeProvider.PushResponse(new FakeProviderResponse(
+            content: "done",
+            toolCalls: new[] { new ToolCall("call_1", "done", "{\"summary\": \"ok\", \"success\": true}") },
+            finishReason: "stop",
+            usage: new Usage(1, 2)));
+
+        var session = new PlannerSession(config, fakeProvider, new EmptyElementProvider(),
+            new EmptyFrameProvider(), null, new RecordingDryRunExecutor(), replayPath);
+
+        await session.RunAsync("probe task");
+
+        var starts = await ReplayReader.ReadAllAsync<SessionStartEvent>(replayPath);
+        Assert.Equal("test-model", starts[0].Model);
+
+        var dir = Path.GetDirectoryName(replayPath);
+        if (dir != null && Directory.Exists(dir)) Directory.Delete(dir, true);
+    }
 }
 
 // Helper: records system messages from the session so the prompt can be asserted verbatim.
@@ -539,4 +669,35 @@ public class FailingFakeProvider : IPlannerClient
     {
         return Task.FromResult(new ProviderCapabilities(supportsTools: true, supportsVision: false, contextWindow: null));
     }
+}
+
+// Helper: CR-V2 F1 — gated provider for deterministic cancellation tests. Signals that it
+// entered CompleteAsync, then blocks on the supplied gate task (NOT tied to the
+// cancellation token, so the test controls the exact cancel-vs-return ordering).
+public class GatedFakeProvider : IPlannerClient
+{
+    private readonly FakeProviderResponse _response;
+    private readonly Task _gate;
+    private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _calls;
+
+    public GatedFakeProvider(FakeProviderResponse response, Task gate)
+    {
+        _response = response;
+        _gate = gate;
+    }
+
+    public Task Entered => _entered.Task;
+    public int CallCount => Volatile.Read(ref _calls);
+
+    public async Task<PlannerResponse> CompleteAsync(PlannerRequest req, CancellationToken ct)
+    {
+        Interlocked.Increment(ref _calls);
+        _entered.TrySetResult();
+        await _gate;
+        return new PlannerResponse(_response.Content, _response.ToolCalls, _response.FinishReason, _response.Usage);
+    }
+
+    public Task<ProviderCapabilities> ProbeAsync(CancellationToken ct)
+        => Task.FromResult(new ProviderCapabilities(supportsTools: true, supportsVision: false, contextWindow: 4096));
 }

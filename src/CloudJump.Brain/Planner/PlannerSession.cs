@@ -52,12 +52,9 @@ public sealed class PlannerSession
     public async Task<PlannerSessionResult> RunAsync(string taskText, string? targetApp = null, CancellationToken ct = default)
     {
         var modeString = _mode.ToString().ToLowerInvariant();
-        var startEvent = new SessionStartEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = 0, TaskText = taskText, Mode = modeString, Provider = _config.Provider, Model = _config.ModelOverride ?? _config.Provider.Split(':')[1], MaxTurns = _config.MaxTurns };
-        await _replayWriter.WriteAsync(startEvent, ct);
-
-        // Initialize with system prompt (mode-aware)
-        var systemMsg = ChatMessage.System(PlannerPrompts.BuildSystemPrompt(_mode));
-        _messages.Add(systemMsg);
+        // CR-V2 F10: resolve the model via ProviderString.Parse (full remainder after
+        // "vendor:") — Split(':')[1] truncated "openai-compatible:http://host/v1" to "http".
+        var startEvent = new SessionStartEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = 0, TaskText = taskText, Mode = modeString, Provider = _config.Provider, Model = ResolveModel(), MaxTurns = _config.MaxTurns };
 
         SessionStatus finalStatus = SessionStatus.Failed;
         string? finalError = null;
@@ -65,6 +62,15 @@ public sealed class PlannerSession
 
         try
         {
+            // CR-V2 F1: the start-event write lives INSIDE the try so a session cancelled
+            // before or during startup still reaches the finally block — session_end is
+            // always recorded and the replay writer is always disposed on every path.
+            await _replayWriter.WriteAsync(startEvent, ct);
+
+            // Initialize with system prompt (mode-aware)
+            var systemMsg = ChatMessage.System(PlannerPrompts.BuildSystemPrompt(_mode));
+            _messages.Add(systemMsg);
+
             while (_turnNumber < _config.MaxTurns)
             {
                 _turnNumber++;
@@ -98,12 +104,33 @@ public sealed class PlannerSession
         finally
         {
             var endEvent = new SessionEndEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = _turnNumber, Status = finalStatus, Error = finalError, TotalTurns = _turnNumber };
-            await _replayWriter.WriteAsync(endEvent, ct);
-            _replayWriter.Dispose();
+            try
+            {
+                // CR-V2 F1: write the terminal event with a NON-cancelled token — a cancelled
+                // session must still record session_end. The old code passed ct, so cancel made
+                // this write throw, skipping session_end AND leaking the replay file handle.
+                await _replayWriter.WriteAsync(endEvent, CancellationToken.None);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Writer already disposed (e.g. RunAsync invoked twice on one session);
+                // nothing more to record.
+            }
+            finally
+            {
+                _replayWriter.Dispose();
+            }
         }
 
         return new PlannerSessionResult { Status = finalStatus, Error = finalError, TotalTurns = _turnNumber, Actions = _actions.AsReadOnly(), ReplayLogPath = _replayLogPath, Telemetry = _telemetry.AsReadOnly() };
     }
+
+    /// <summary>
+    /// CR-V2 F10: resolve the model ID the same way the provider layer does — via
+    /// ProviderString.Parse, which takes the full remainder after "vendor:". The old inline
+    /// Split(':')[1] truncated at the first colon ("openai-compatible:http://host/v1" → "http").
+    /// </summary>
+    private string ResolveModel() => _config.ModelOverride ?? ProviderString.Parse(_config.Provider).Model;
 
     private async Task<(bool IsDone, bool Success, string? Summary)> RunTurnAsync(string taskText, string? targetApp, int turnNum, List<string> recentSummaries, CancellationToken ct)
     {
@@ -187,7 +214,7 @@ public sealed class PlannerSession
             _messages[existingUserMsgIndex] = ChatMessage.User(userPrompt, frameDataUri);
         }
 
-        var request = new PlannerRequest(_messages, _config.ModelOverride ?? _config.Provider.Split(':')[1], _config.GetEffectiveReasoningEffort(), _config.Temperature, _config.MaxTokens, PlannerTools.GetAll());
+        var request = new PlannerRequest(_messages, ResolveModel(), _config.GetEffectiveReasoningEffort(), _config.Temperature, _config.MaxTokens, PlannerTools.GetAll());
 
         // Write turn request event (abbreviated prompt for log safety)
         var requestEvent = new TurnRequestEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = turnNum, Model = request.Model, ReasoningEffort = request.ReasoningEffort, Temperature = request.Temperature, MaxTokens = request.MaxTokens, MessageCount = request.Messages.Count, UserPromptPreview = userPrompt[..Math.Min(200, userPrompt.Length)] + "..." };

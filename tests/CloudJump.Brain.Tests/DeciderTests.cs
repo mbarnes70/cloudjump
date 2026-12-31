@@ -103,7 +103,41 @@ public sealed class DeciderAnswerTests
     public void Parse_UnknownExpectedType_ThrowsArgument()
     {
         Assert.Throws<ArgumentException>(() =>
-            DeciderAnswer.Parse("{}" , "freeform"));
+            DeciderAnswer.Parse("{}", "freeform"));
+    }
+
+    // ── CR-V2 F2: missing required booleans must fail loudly, not default to false ──
+
+    [Theory]
+    [InlineData("is_risky", """{"type":"is_risky","confidence":0.5}""")]
+    [InlineData("speech_for_me", """{"type":"speech_for_me","confidence":0.5}""")]
+    [InlineData("step_done", """{"type":"step_done","confidence":0.5}""")]
+    [InlineData("plan_stale", """{"type":"plan_stale","confidence":0.5}""")]
+    public void Parse_MissingRequiredBoolean_ThrowsJsonException(string expectedType, string json)
+    {
+        // The schemas require the question's boolean field; silently defaulting it to
+        // false would fabricate an answer ("not addressed to me", "plan not stale", …).
+        var ex = Assert.Throws<System.Text.Json.JsonException>(() =>
+            DeciderAnswer.Parse(json, expectedType));
+        Assert.Contains("missing required", ex.Message);
+    }
+
+    [Fact]
+    public void Parse_MissingConfidence_ThrowsJsonException()
+    {
+        var ex = Assert.Throws<System.Text.Json.JsonException>(() =>
+            DeciderAnswer.Parse("""{"type":"is_risky","is_risky":true}""", "is_risky"));
+        Assert.Contains("missing required 'confidence'", ex.Message);
+    }
+
+    [Fact]
+    public void Parse_BooleanPresentButFalse_StillParses()
+    {
+        // Explicit false is a valid answer — only ABSENCE of the field is rejected.
+        var answer = (RiskyAnswer)DeciderAnswer.Parse(
+            """{"type":"is_risky","is_risky":false,"confidence":0.9,"reason":"safe"}""", "is_risky");
+        Assert.False(answer.IsRisky);
+        Assert.Equal(0.9, answer.Confidence);
     }
 
     [Theory]

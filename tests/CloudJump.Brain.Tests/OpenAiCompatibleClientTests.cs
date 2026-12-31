@@ -334,6 +334,50 @@ public sealed class OpenAiCompatibleClientTests
         Assert.Contains("unreachable", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    // ── CR-V2 F8: body-read failures must reach the catch filters, not escape as AggregateException ──
+
+    [Fact]
+    public async Task CompleteAsync_BodyReadCanceled_ThrowsProviderUnreachableNotAggregateException()
+    {
+        // Simulate a timeout DURING response-body read: the content stream faults with a
+        // TaskCanceledException (what HttpClient raises on a read timeout). Pre-F8,
+        // `.Result` wrapped it in AggregateException, which escaped the catch filters and
+        // surfaced as a raw AggregateException. Post-fix the read is async and the fault
+        // reaches `catch (TaskCanceledException)` and maps to ProviderUnreachableException.
+        var handler = new MockHandler(async (req, ct) =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ThrowingReadContent(new TaskCanceledException("timeout during body read"))
+            });
+
+        var client = CreateClient(handler);
+        var req = new PlannerRequest([ChatMessage.User("Hi")], "test-model");
+
+        var ex = await Assert.ThrowsAsync<ProviderUnreachableException>(() => client.CompleteAsync(req, CancellationToken.None));
+
+        Assert.Contains("timeout", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.IsNotType<AggregateException>(ex);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_BodyReadNetworkError_ThrowsProviderUnreachableNotAggregateException()
+    {
+        // Same mechanism with a connection-level fault: HttpRequestException raised while
+        // reading the body must be caught by `catch (HttpRequestException)`, not wrapped.
+        var handler = new MockHandler(async (req, ct) =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ThrowingReadContent(new HttpRequestException("connection reset during body read"))
+            });
+
+        var client = CreateClient(handler);
+        var req = new PlannerRequest([ChatMessage.User("Hi")], "test-model");
+
+        var ex = await Assert.ThrowsAsync<ProviderUnreachableException>(() => client.CompleteAsync(req, CancellationToken.None));
+
+        Assert.Contains("unreachable", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public async Task CompleteAsync_ScrubsSecretsFromErrorMessage()
     {
@@ -381,6 +425,97 @@ public sealed class OpenAiCompatibleClientTests
         Assert.True(caps.SupportsTools);
         Assert.True(caps.SupportsVision);
         Assert.Equal(131072, caps.ContextWindow);
+    }
+
+    // ── CR-V2 F4: capability resolution must work for real (non-alias) model IDs ──
+
+    [Fact]
+    public async Task ProbeAsync_RealWorldModelId_ReportsFamilyCapabilities()
+    {
+        // Real provider deployments serve full model IDs, not aliases. Pre-F4 the exact-ID
+        // hash sets never matched, so capable models were reported as tools=false /
+        // vision=false / contextWindow=null.
+        var modelsJson = JsonSerializer.Serialize(new ModelsResponse
+        {
+            Object = "list",
+            Data = new List<ModelInfo>
+            {
+                new() { Id = "Qwen4-35B-A3B-UD-Q4_K_XL", Object = "model", OwnedBy = "local" }
+            }
+        });
+
+        var handler = new MockHandler(async (req, ct) =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(modelsJson, Encoding.UTF8, "application/json")
+            });
+
+        var client = CreateClient(handler);
+
+        var caps = await client.ProbeAsync(CancellationToken.None);
+
+        Assert.True(caps.SupportsTools);
+        Assert.True(caps.SupportsVision);
+        Assert.Equal(131072, caps.ContextWindow); // qwen4 family prefix (longest match)
+    }
+
+    [Fact]
+    public async Task ProbeAsync_SuffixedModelId_UsesAnchoredContextHint()
+    {
+        // "llama-3.1-8b-128k" — the context hint must come from the END-of-ID "-128k"
+        // suffix. The old unanchored regex matched the first digit run anywhere in the ID
+        // (it reported "qwen4" itself as a 4-token window).
+        var modelsJson = JsonSerializer.Serialize(new ModelsResponse
+        {
+            Object = "list",
+            Data = new List<ModelInfo>
+            {
+                new() { Id = "llama-3.1-8b-128k", Object = "model", OwnedBy = "local" }
+            }
+        });
+
+        var handler = new MockHandler(async (req, ct) =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(modelsJson, Encoding.UTF8, "application/json")
+            });
+
+        var client = CreateClient(handler);
+
+        var caps = await client.ProbeAsync(CancellationToken.None);
+
+        Assert.True(caps.SupportsTools);   // "llama" family prefix
+        Assert.False(caps.SupportsVision); // not a vision family
+        Assert.Equal(128000, caps.ContextWindow); // "-128k" suffix hint
+    }
+
+    [Fact]
+    public async Task ProbeAsync_UnknownModelId_FallsBackToDefaultContextWindow()
+    {
+        // Unknown family: tools/vision stay false, but contextWindow must not be null —
+        // callers used to receive null and fall back to unsafe guesses.
+        var modelsJson = JsonSerializer.Serialize(new ModelsResponse
+        {
+            Object = "list",
+            Data = new List<ModelInfo>
+            {
+                new() { Id = "totally-unknown-model", Object = "model", OwnedBy = "local" }
+            }
+        });
+
+        var handler = new MockHandler(async (req, ct) =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(modelsJson, Encoding.UTF8, "application/json")
+            });
+
+        var client = CreateClient(handler);
+
+        var caps = await client.ProbeAsync(CancellationToken.None);
+
+        Assert.False(caps.SupportsTools);
+        Assert.False(caps.SupportsVision);
+        Assert.Equal(32768, caps.ContextWindow); // conservative default
     }
 
     [Fact]
@@ -636,5 +771,26 @@ internal sealed class MockHandler : HttpMessageHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         return await _handler(request, cancellationToken);
+    }
+}
+
+// Helper: CR-V2 F8 — response content whose serialization fails, simulating a failure
+// DURING body read (the case `.Result` used to wrap in AggregateException). The pipe
+// stream handed out by ReadAsStreamAsync faults on the first read with the original
+// exception, which post-F8 propagates through `await DeserializeAsync(...)` into the
+// catch filters instead of escaping as AggregateException.
+internal sealed class ThrowingReadContent : HttpContent
+{
+    private readonly Exception _exception;
+
+    public ThrowingReadContent(Exception exception) => _exception = exception;
+
+    protected override Task SerializeToStreamAsync(System.IO.Stream stream, System.Net.TransportContext? context)
+        => Task.FromException(_exception);
+
+    protected override bool TryComputeLength(out long length)
+    {
+        length = 0;
+        return false;
     }
 }
