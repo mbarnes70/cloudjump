@@ -1,4 +1,6 @@
+using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using Interop.UIAutomationClient;
 
 namespace CloudJump.Uia;
@@ -30,50 +32,108 @@ public static class UiaNativeBridge
 
     private static IUIAutomationElement Native(object nativeElement) => (IUIAutomationElement)nativeElement;
 
-    /// <summary>True when the element supports the given UIA pattern.</summary>
-    public static bool SupportsPattern(object nativeElement, int patternId) =>
-        Native(nativeElement).GetCurrentPattern(patternId) is not null;
+    /// <summary>True when the element supports the given UIA pattern. Releases the pattern RCW.</summary>
+    public static bool SupportsPattern(object nativeElement, int patternId)
+    {
+        // FIX P2-7: GetCurrentPattern returns an RCW that must be released.
+        // Previously the RCW escaped and was never released, causing per-frame leaks.
+        var pattern = Native(nativeElement).GetCurrentPattern(patternId);
+        try
+        {
+            return pattern is not null;
+        }
+        finally
+        {
+            if (pattern is not null)
+                Marshal.ReleaseComObject(pattern);
+        }
+    }
 
     public static bool InvokePattern(object nativeElement)
     {
-        if (Native(nativeElement).GetCurrentPattern(InvokePatternId) is not IUIAutomationInvokePattern p)
+        // FIX P2-7: Release the pattern RCW after use.
+        var pattern = Native(nativeElement).GetCurrentPattern(InvokePatternId);
+        if (pattern is not IUIAutomationInvokePattern p)
             return false;
-        p.Invoke();
-        return true;
+        try
+        {
+            p.Invoke();
+            return true;
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(p);
+        }
     }
 
     public static bool TogglePattern(object nativeElement)
     {
-        if (Native(nativeElement).GetCurrentPattern(TogglePatternId) is not IUIAutomationTogglePattern p)
+        // FIX P2-7: Release the pattern RCW after use.
+        var pattern = Native(nativeElement).GetCurrentPattern(TogglePatternId);
+        if (pattern is not IUIAutomationTogglePattern p)
             return false;
-        p.Toggle();
-        return true;
+        try
+        {
+            p.Toggle();
+            return true;
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(p);
+        }
     }
 
     public static bool SelectItemPattern(object nativeElement)
     {
-        if (Native(nativeElement).GetCurrentPattern(SelectionItemPatternId) is not IUIAutomationSelectionItemPattern p)
+        // FIX P2-7: Release the pattern RCW after use.
+        var pattern = Native(nativeElement).GetCurrentPattern(SelectionItemPatternId);
+        if (pattern is not IUIAutomationSelectionItemPattern p)
             return false;
-        p.Select();
-        return true;
+        try
+        {
+            p.Select();
+            return true;
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(p);
+        }
     }
 
     public static bool SetExpandCollapsePattern(object nativeElement, bool expanded)
     {
-        if (Native(nativeElement).GetCurrentPattern(ExpandCollapsePatternId) is not IUIAutomationExpandCollapsePattern p)
+        // FIX P2-7: Release the pattern RCW after use.
+        var pattern = Native(nativeElement).GetCurrentPattern(ExpandCollapsePatternId);
+        if (pattern is not IUIAutomationExpandCollapsePattern p)
             return false;
-        // Expand()/Collapse() are parameterless in the typed interop.
-        if (expanded) p.Expand();
-        else p.Collapse();
-        return true;
+        try
+        {
+            // Expand()/Collapse() are parameterless in the typed interop.
+            if (expanded) p.Expand();
+            else p.Collapse();
+            return true;
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(p);
+        }
     }
 
     public static bool SetPatternValue(object nativeElement, string value)
     {
-        if (Native(nativeElement).GetCurrentPattern(ValuePatternId) is not IUIAutomationValuePattern p)
+        // FIX P2-7: Release the pattern RCW after use.
+        var pattern = Native(nativeElement).GetCurrentPattern(ValuePatternId);
+        if (pattern is not IUIAutomationValuePattern p)
             return false;
-        p.SetValue(value);
-        return true;
+        try
+        {
+            p.SetValue(value);
+            return true;
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(p);
+        }
     }
 
     public static bool SetFocusElement(object nativeElement)
@@ -108,10 +168,19 @@ public static class UiaNativeBridge
     /// <remarks>UIA COM's IScrollPattern.Scroll takes (horizontal, vertical) — see UIAutomationClient.h.</remarks>
     public static bool ScrollPattern(object nativeElement, ScrollAmount horizontalAmount, ScrollAmount verticalAmount)
     {
-        if (Native(nativeElement).GetCurrentPattern(ScrollPatternId) is not IUIAutomationScrollPattern p)
+        // FIX P2-7: Release the pattern RCW after use.
+        var pattern = Native(nativeElement).GetCurrentPattern(ScrollPatternId);
+        if (pattern is not IUIAutomationScrollPattern p)
             return false;
-        p.Scroll(horizontalAmount, verticalAmount);
-        return true;
+        try
+        {
+            p.Scroll(horizontalAmount, verticalAmount);
+            return true;
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(p);
+        }
     }
 
     /// <summary>
@@ -125,9 +194,18 @@ public static class UiaNativeBridge
     /// <remarks>UIA COM's IScrollPattern.SetScrollPercent takes (horizontal, vertical) — see UIAutomationClient.h.</remarks>
     public static bool SetScrollPercent(object nativeElement, double horizontalPercent, double verticalPercent)
     {
-        if (Native(nativeElement).GetCurrentPattern(ScrollPatternId) is not IUIAutomationScrollPattern p)
+        // FIX P2-7: Release the pattern RCW after use.
+        var pattern = Native(nativeElement).GetCurrentPattern(ScrollPatternId);
+        if (pattern is not IUIAutomationScrollPattern p)
             return false;
-        p.SetScrollPercent(horizontalPercent, verticalPercent);
-        return true;
+        try
+        {
+            p.SetScrollPercent(horizontalPercent, verticalPercent);
+            return true;
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(p);
+        }
     }
 }

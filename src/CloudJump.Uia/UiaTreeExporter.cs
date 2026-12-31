@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
 using System.Text;
 
 namespace CloudJump.Uia;
@@ -17,7 +16,7 @@ public sealed class UiaTreeExporter
     }
 
     /// <summary>
-    /// Walks the control-view subtree of the given root element and exports nodes.
+    /// Walks the tree depth-first, applying filters and caps.
     /// A stale or vanished UIA handle (COM fault during the walk) surfaces as
     /// <see cref="UiaException"/> with the original <see cref="COMException"/>
     /// preserved as <see cref="Exception.InnerException"/> — never raw.
@@ -37,7 +36,7 @@ public sealed class UiaTreeExporter
         {
             Walk(root, 0, nodes, visited, options, ref truncatedCount);
         }
-        catch (COMException com)
+        catch (System.Runtime.InteropServices.COMException com)
         {
             // P2-36R (closes the P2-30 escape finding): a stale/vanished element
             // handle raises COMException mid-walk. Wrap it so every caller sees
@@ -104,6 +103,10 @@ public sealed class UiaTreeExporter
 
     /// <summary>
     /// Walks the tree depth-first, applying filters and caps.
+    /// FIX P2-2: Failed runtime-ID lookups return a unique sentinel, not 0,
+    /// to prevent silent de-duplication loss.
+    /// FIX P2-3: Offscreen elements are skipped (node not added), but children are
+    /// still recursed into — partially-visible containers may have on-screen descendants.
     /// </summary>
     private void Walk(
         IUIElement element,
@@ -113,24 +116,23 @@ public sealed class UiaTreeExporter
         UiaTreeWalkOptions options,
         ref int truncatedCount)
     {
-        // Prevent cycles
+        // Prevent cycles via native handle (runtime ID)
         var handle = element.NativeHandle;
         if (!visited.Add(handle))
         {
             return; // already visited
         }
 
-        // Password exclusion — MUST happen before index assignment
+        // Password exclusion — MUST happen before index assignment.
+        // Password elements and their ENTIRE subtree are excluded (intentional security).
         if (_adapter.IsPasswordElement(element))
         {
             return; // skip this element AND its children entirely
         }
 
-        // Skip offscreen elements unless requested
-        if (!options.IncludeOffscreen && _adapter.IsOffscreen(element))
-        {
-            return;
-        }
+        // Check if offscreen - FIX P2-3: skip node but still recurse into children
+        // A partially-visible container may have on-screen descendants that need to be exported.
+        bool skipNode = !options.IncludeOffscreen && _adapter.IsOffscreen(element);
 
         // Check depth cap
         if (depth > options.MaxDepth)
@@ -146,21 +148,24 @@ public sealed class UiaTreeExporter
             return;
         }
 
-        // Create node
-        var node = new UiaNode
+        // Create node only if not skipped (offscreen or below caps)
+        if (!skipNode)
         {
-            Index = nodes.Count + 1, // 1-based, assigned after filtering
-            Role = _adapter.GetControlTypeName(element),
-            Name = _adapter.GetName(element),
-            AutomationId = _adapter.GetAutomationId(element),
-            RuntimeId = _adapter.GetRuntimeIdAsLong(element),
-            Bounds = _adapter.GetBoundingRectangle(element),
-            IsInteractive = _adapter.HasInteractivePatterns(element)
-        };
+            var node = new UiaNode
+            {
+                Index = nodes.Count + 1, // 1-based, assigned after filtering
+                Role = _adapter.GetControlTypeName(element),
+                Name = _adapter.GetName(element),
+                AutomationId = _adapter.GetAutomationId(element),
+                RuntimeId = _adapter.GetRuntimeIdAsLong(element),
+                Bounds = _adapter.GetBoundingRectangle(element),
+                IsInteractive = _adapter.HasInteractivePatterns(element)
+            };
+            nodes.Add(node);
+        }
 
-        nodes.Add(node);
-
-        // Recurse to children
+        // FIX P2-3: Always recurse into children for offscreen parents to capture
+        // on-screen descendants that would otherwise be lost.
         var children = _adapter.GetChildren(element);
         int childIndex = 0;
         foreach (var child in children)
@@ -231,23 +236,29 @@ public sealed class UiaTreeExporter
 
     /// <summary>
     /// Recursively finds an element by runtime ID starting from root.
+    /// FIX P2-5: Bounded to MaxRuntimeIdWalkNodes to match the adapter's bound.
     /// </summary>
     private IUIElement? FindElementByRuntimeId(IUIElement root, int[] runtimeId)
     {
-        // Check root itself first
-        var rootRuntimeId = _adapter.GetRuntimeIdAsLong(root);
-        var rootIdArray = RuntimeIdToArray(rootRuntimeId);
-        if (ArraysEqual(rootIdArray, runtimeId))
-        {
-            return root;
-        }
+        int visited = 0;
+        var stack = new Stack<IUIElement>();
+        stack.Push(root);
 
-        // Recurse into children
-        foreach (var child in _adapter.GetChildren(root))
+        while (stack.Count > 0 && visited < 20000) // P2-5: bound to 20,000 nodes like adapter
         {
-            var found = FindElementByRuntimeId(child, runtimeId);
-            if (found != null)
-                return found;
+            var current = stack.Pop();
+            visited++;
+
+            var currentRuntimeId = _adapter.GetRuntimeIdAsLong(current);
+            if (RuntimeIdMatches(RuntimeIdToArray(currentRuntimeId), runtimeId))
+            {
+                return current;
+            }
+
+            foreach (var child in _adapter.GetChildren(current))
+            {
+                stack.Push(child);
+            }
         }
 
         return null;
@@ -258,6 +269,14 @@ public sealed class UiaTreeExporter
         if (a.Length != b.Length) return false;
         for (int i = 0; i < a.Length; i++)
             if (a[i] != b[i]) return false;
+        return true;
+    }
+
+    private static bool RuntimeIdMatches(int[]? actual, int[] expected)
+    {
+        if (actual is null || actual.Length != expected.Length) return false;
+        for (int i = 0; i < expected.Length; i++)
+            if (actual[i] != expected[i]) return false;
         return true;
     }
 }

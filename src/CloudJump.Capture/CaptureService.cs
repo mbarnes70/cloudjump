@@ -146,6 +146,7 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
                 {
                     await _frameChannel.Writer.WriteAsync(frame, ct);
                 }
+                await Task.Delay(100, ct);
             }
             catch (OperationCanceledException)
             {
@@ -155,7 +156,6 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
             {
                 // Capture error (e.g., headless session) — skip and continue
             }
-            await Task.Delay(100, ct);
         }
         _frameChannel.Writer.TryComplete();
     }
@@ -217,7 +217,9 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
             var downscaledPixels = ExtractBgraPixels(downscaledBmp, downW, downH);
 
             // DPI scale factor (1.0 for virtual screen coords; per-monitor DPI in Phase 2)
-            var metadata = new FrameMetadata(1.0f, new Rect(0, 0, downW, downH));
+            // Bounds must be the full virtual screen (not downscaled) for correct
+            // screen-coordinate mapping in PrivateModeCompositor (sx = frame.Width / bounds.Width).
+            var metadata = new FrameMetadata(1.0f, new Rect(virtualScreen.Left, virtualScreen.Top, virtualScreen.Width, virtualScreen.Height));
 
             return Task.FromResult<FrameData?>(new FrameData
             {

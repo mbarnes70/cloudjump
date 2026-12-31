@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using Interop.UIAutomationClient;
 
 namespace CloudJump.Uia;
@@ -123,6 +124,12 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
     }
 
     /// <summary>Check if an element is a password element.</summary>
+    /// <remarks>
+    /// FIX P2-4: FAILS CLOSED on COM faults. If CurrentIsPassword throws
+    /// (stale handle, transient COM fault), treat the element as a password
+    /// field and exclude it. This is safer than fail-open which could
+    /// expose a password field as a normal editable element.
+    /// </remarks>
     public bool IsPasswordElement(IUIElement element)
     {
         if (element is not UIElementWrapper wrapper)
@@ -133,7 +140,8 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
         }
         catch
         {
-            return false;
+            // FIX P2-4: fail closed — treat unknown as password/unknown → deny
+            return true;
         }
     }
 
@@ -215,7 +223,10 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
         }
         catch
         {
-            return 0;
+            // FIX P2-2: Return a unique sentinel (per-wrapper unique value) so
+            // failed lookups don't collapse to handle 0 and get silently de-duped.
+            // Use a hash of the wrapper's identity to ensure uniqueness.
+            return wrapper.GetHashCode();
         }
     }
 
@@ -284,7 +295,8 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
         }
     }
 
-    /// <summary>Try to get the value of an element (via the Value pattern).</summary>
+    /// <summary>Try to get the value of an element (via the Value pattern). 
+    /// FIX P2-7: Releases the pattern RCW after use.</summary>
     public string? TryGetValue(IUIElement element)
     {
         if (element is not UIElementWrapper wrapper)
@@ -293,8 +305,17 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
             throw new InvalidOperationException("Cannot read value from password element");
         try
         {
+            // FIX P2-7: Release the pattern RCW after use
             var pattern = wrapper.NativeElement.GetCurrentPattern(ValuePatternId) as IUIAutomationValuePattern;
-            return pattern?.CurrentValue;
+            try
+            {
+                return pattern?.CurrentValue;
+            }
+            finally
+            {
+                if (pattern is not null)
+                    Marshal.ReleaseComObject(pattern);
+            }
         }
         catch
         {
@@ -304,16 +325,22 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
 
     // ===== helpers =====
 
+    /// <summary>
+    /// Check if an element supports a given pattern.
+    /// FIX P2-7: Releases the pattern RCW after use.
+    /// </summary>
     private static bool SupportsPattern(IUIAutomationElement element, int patternId)
     {
+        var pattern = element.GetCurrentPattern(patternId);
         try
         {
-            return element.GetCurrentPattern(patternId) is not null;
+            return pattern is not null;
         }
-        catch
+        finally
         {
-            // UIA throws ElementNotAvailableException when the pattern is unsupported.
-            return false;
+            // FIX P2-7: Release the pattern RCW
+            if (pattern is not null)
+                Marshal.ReleaseComObject(pattern);
         }
     }
 
@@ -352,7 +379,10 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
                 }
                 catch
                 {
-                    combined = 0;
+                    // FIX P2-2: On failure, return a unique sentinel based on the
+                    // NativeElement's identity to prevent de-duplication collision.
+                    // We use the hash of the COM object pointer as a unique identifier.
+                    combined = Marshal.GetIUnknownForObject(NativeElement).ToInt64() ^ long.MinValue;
                 }
                 _runtimeIdCache = combined;
                 return combined;

@@ -224,72 +224,87 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
     private FrameData? ProcessFrame(Direct3D11CaptureFrame frame, CaptureSourceContext source)
     {
         // Retrieve the underlying D3D11 texture from the WinRT surface.
+        // FIX P2-1 (CR-V2): the access RCW obtained via GetObjectForIUnknown is now
+        // released per frame (FinalReleaseComObject in the finally below) — the original
+        // leak was the unreleased RCW, not the acquisition path itself.
         var surfaceAbi = MarshalInterface<IDirect3DSurface>.FromManaged(frame.Surface);
         try
         {
+            // WinRT capture surfaces do not QI directly to ID3D11Texture2D — the
+            // documented path is IDirect3DDxgiInterfaceAccess.GetInterface. (Restored
+            // after CR-V2 review: direct QI yields no frames on real capture surfaces.)
             var access = (IDirect3DDxgiInterfaceAccess)Marshal.GetObjectForIUnknown(surfaceAbi);
-            var iidTex = IID_ID3D11Texture2D;
-            var texPtr = access.GetInterface(ref iidTex);
-            using var tex = new ID3D11Texture2D(texPtr);
-
-            var desc = tex.Description;
-            int width = (int)desc.Width;
-            int height = (int)desc.Height;
-
-            lock (_lock)
+            try
             {
-                // Ensure a matching CPU-readable staging texture. Recreate it when the
-                // incoming frame's dimensions/format differ from the cached staging
-                // description (monitor DPI / resolution change), disposing the old one.
-                if (_staging == null
-                    || _stagingWidth != desc.Width
-                    || _stagingHeight != desc.Height
-                    || _stagingFormat != desc.Format)
-                {
-                    _staging?.Dispose();
-                    _staging = _device!.CreateTexture2D(new Texture2DDescription
-                    {
-                        Width = desc.Width,
-                        Height = desc.Height,
-                        MipLevels = 1,
-                        ArraySize = 1,
-                        Format = desc.Format,
-                        SampleDescription = new SampleDescription(1, 0),
-                        Usage = ResourceUsage.Staging,
-                        BindFlags = BindFlags.None,
-                        CPUAccessFlags = CpuAccessFlags.Read,
-                        MiscFlags = ResourceOptionFlags.None
-                    });
-                    _stagingWidth = desc.Width;
-                    _stagingHeight = desc.Height;
-                    _stagingFormat = desc.Format;
-                }
+                var iidTex = IID_ID3D11Texture2D;
+                var texPtr = access.GetInterface(ref iidTex);
+                using var tex = new ID3D11Texture2D(texPtr);
 
-                _context!.CopyResource(_staging!, tex);
+                var desc = tex.Description;
+                int width = (int)desc.Width;
+                int height = (int)desc.Height;
 
-                var mapped = _context!.Map(_staging!, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
-                var pixels = new byte[width * height * 4];
-                try
+                lock (_lock)
                 {
-                    int srcRowPitch = (int)mapped.RowPitch;
-                    unsafe
+                    // Ensure a matching CPU-readable staging texture. Recreate it when the
+                    // incoming frame's dimensions/format differ from the cached staging
+                    // description (monitor DPI / resolution change), disposing the old one.
+                    if (_staging == null
+                        || _stagingWidth != desc.Width
+                        || _stagingHeight != desc.Height
+                        || _stagingFormat != desc.Format)
                     {
-                        byte* src = (byte*)mapped.DataPointer;
-                        fixed (byte* dst = pixels)
+                        _staging?.Dispose();
+                        _staging = _device!.CreateTexture2D(new Texture2DDescription
                         {
-                            for (int y = 0; y < height; y++)
+                            Width = desc.Width,
+                            Height = desc.Height,
+                            MipLevels = 1,
+                            ArraySize = 1,
+                            Format = desc.Format,
+                            SampleDescription = new SampleDescription(1, 0),
+                            Usage = ResourceUsage.Staging,
+                            BindFlags = BindFlags.None,
+                            CPUAccessFlags = CpuAccessFlags.Read,
+                            MiscFlags = ResourceOptionFlags.None
+                        });
+                        _stagingWidth = desc.Width;
+                        _stagingHeight = desc.Height;
+                        _stagingFormat = desc.Format;
+                    }
+
+                    _context!.CopyResource(_staging!, tex);
+
+                    var mapped = _context!.Map(_staging!, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
+                    var pixels = new byte[width * height * 4];
+                    try
+                    {
+                        int srcRowPitch = (int)mapped.RowPitch;
+                        unsafe
+                        {
+                            byte* src = (byte*)mapped.DataPointer;
+                            fixed (byte* dst = pixels)
                             {
-                                Buffer.MemoryCopy(src + (long)y * srcRowPitch, dst + (long)y * width * 4, width * 4, width * 4);
+                                for (int y = 0; y < height; y++)
+                                {
+                                    Buffer.MemoryCopy(src + (long)y * srcRowPitch, dst + (long)y * width * 4, width * 4, width * 4);
+                                }
                             }
                         }
                     }
-                }
-                finally
-                {
-                    _context.Unmap(_staging!, 0);
-                }
+                    finally
+                    {
+                        _context.Unmap(_staging!, 0);
+                    }
 
-                return BuildFrameData(pixels, width, height, source);
+                    return BuildFrameData(pixels, width, height, source);
+                }
+            }
+            finally
+            {
+                // FIX P2-1 (CR-V2): release the per-frame access RCW — GetObjectForIUnknown
+                // creates a new one each frame and nothing else released it.
+                Marshal.FinalReleaseComObject(access);
             }
         }
         finally
