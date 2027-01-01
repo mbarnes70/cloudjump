@@ -104,6 +104,17 @@ public sealed class FakeUIAutomationAdapter : IUIAutomationAdapter
         };
     }
 
+    /// <summary>
+    /// FIX CJ-P0-4: the full runtime ID as an int array. The fake stores single
+    /// long IDs, so the array form is the same 2-int packing the exporter's
+    /// legacy RuntimeIdToArray uses ({high, low}), keeping round-trips stable.
+    /// </summary>
+    public int[] GetFullRuntimeId(IUIElement element)
+    {
+        long value = GetRuntimeIdAsLong(element);
+        return new[] { (int)(value >> 32), unchecked((int)(value & 0xFFFFFFFF)) };
+    }
+
     public bool IsOffscreen(IUIElement element)
     {
         return element switch
@@ -167,6 +178,12 @@ public sealed class FakeUIAutomationAdapter : IUIAutomationAdapter
     private void AddElement(FakeElement element)
     {
         _elements[element.Id] = element;
+    }
+
+    /// <summary>Test hook: simulates an element vanishing (stale reference).</summary>
+    public void RemoveElement(FakeElement element)
+    {
+        _elements.Remove(element.Id);
     }
 
     public void SetRootChildren(params FakeElement[] children)

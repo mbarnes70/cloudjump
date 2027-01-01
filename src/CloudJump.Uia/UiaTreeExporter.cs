@@ -26,10 +26,36 @@ public sealed class UiaTreeExporter
     /// <returns>Export result with formatted text and metadata.</returns>
     public UiaExportResult Export(IUIElement root, UiaTreeWalkOptions? options = null)
     {
+        var (nodes, truncatedCount) = ExportNodesWithCount(root, options);
+
+        var exportText = FormatExport(nodes, truncatedCount);
+        return new UiaExportResult
+        {
+            ExportText = exportText,
+            TotalNodes = nodes.Count,
+            WasTruncated = truncatedCount > 0
+        };
+    }
+
+    /// <summary>
+    /// FIX CJ-P1-5: the unified snapshot path — exports the tree ONCE and
+    /// returns the full <see cref="UiaNode"/> list (with FULL runtime IDs,
+    /// CJ-P0-4) so callers can cache one snapshot per action-batch and render
+    /// from it. Consumers must act against THIS list, not a re-export.
+    /// A stale or vanished UIA handle surfaces as <see cref="UiaException"/>.
+    /// </summary>
+    public IReadOnlyList<UiaNode> ExportNodes(IUIElement root, UiaTreeWalkOptions? options = null)
+    {
+        return ExportNodesWithCount(root, options).Nodes;
+    }
+
+    private (List<UiaNode> Nodes, int TruncatedCount) ExportNodesWithCount(
+        IUIElement root, UiaTreeWalkOptions? options)
+    {
         options ??= new UiaTreeWalkOptions();
 
         var nodes = new List<UiaNode>();
-        var visited = new HashSet<object>(); // prevent cycles via native handle
+        var visited = new HashSet<object>(); // prevent cycles via full-runtime-ID key
         int truncatedCount = 0;
 
         try
@@ -45,13 +71,7 @@ public sealed class UiaTreeExporter
                 $"UIA tree export failed: {com.Message} (HResult 0x{com.HResult:X8})", com);
         }
 
-        var exportText = FormatExport(nodes, truncatedCount);
-        return new UiaExportResult
-        {
-            ExportText = exportText,
-            TotalNodes = nodes.Count,
-            WasTruncated = truncatedCount > 0
-        };
+        return (nodes, truncatedCount);
     }
 
     /// <summary>
@@ -71,18 +91,38 @@ public sealed class UiaTreeExporter
 
         var expectedNode = nodes[index - 1];
 
+        // FIX CJ-P0-4: compare the FULL runtime ID array, not a 2-int truncation.
+        int[] expectedRuntimeId = expectedNode.RuntimeIdFull is { Length: > 0 } full
+            ? full
+            : RuntimeIdToArray(expectedNode.RuntimeId); // legacy nodes without the full array
+
         // Re-find the element by runtime ID from the current tree
-        var currentElement = FindElementByRuntimeId(currentRoot, RuntimeIdToArray(expectedNode.RuntimeId));
+        var currentElement = FindElementByRuntimeId(currentRoot, expectedRuntimeId);
         if (currentElement == null)
         {
             return ValidationResult.Refused($"Element #{index} no longer exists at runtime ID {expectedNode.RuntimeId}");
         }
 
         // Check runtime ID matches
-        var currentRuntimeId = _adapter.GetRuntimeIdAsLong(currentElement);
-        if (currentRuntimeId != expectedNode.RuntimeId)
+        if (expectedNode.RuntimeIdFull is { Length: > 0 })
         {
-            return ValidationResult.Refused($"Element #{index} runtime ID changed (was {expectedNode.RuntimeId}, now {currentRuntimeId})");
+            int[] currentFull;
+            try { currentFull = _adapter.GetFullRuntimeId(currentElement); }
+            catch { currentFull = Array.Empty<int>(); }
+
+            if (!RuntimeIdsEqual(currentFull, expectedNode.RuntimeIdFull))
+            {
+                return ValidationResult.Refused($"Element #{index} runtime ID changed");
+            }
+        }
+        else
+        {
+            // Legacy path: nodes created before the full runtime ID was stored.
+            var currentRuntimeId = _adapter.GetRuntimeIdAsLong(currentElement);
+            if (currentRuntimeId != expectedNode.RuntimeId)
+            {
+                return ValidationResult.Refused($"Element #{index} runtime ID changed (was {expectedNode.RuntimeId}, now {currentRuntimeId})");
+            }
         }
 
         // Check bounding rectangle matches
@@ -157,6 +197,8 @@ public sealed class UiaTreeExporter
                 Role = _adapter.GetControlTypeName(element),
                 Name = _adapter.GetName(element),
                 AutomationId = _adapter.GetAutomationId(element),
+                // FIX CJ-P0-4: store the FULL runtime ID; the long is a derived hash.
+                RuntimeIdFull = _adapter.GetFullRuntimeId(element),
                 RuntimeId = _adapter.GetRuntimeIdAsLong(element),
                 Bounds = _adapter.GetBoundingRectangle(element),
                 IsInteractive = _adapter.HasInteractivePatterns(element)
@@ -249,8 +291,12 @@ public sealed class UiaTreeExporter
             var current = stack.Pop();
             visited++;
 
-            var currentRuntimeId = _adapter.GetRuntimeIdAsLong(current);
-            if (RuntimeIdMatches(RuntimeIdToArray(currentRuntimeId), runtimeId))
+            // FIX CJ-P0-4: compare FULL runtime ID arrays.
+            int[] currentFull;
+            try { currentFull = _adapter.GetFullRuntimeId(current); }
+            catch { currentFull = Array.Empty<int>(); }
+
+            if (RuntimeIdsEqual(currentFull, runtimeId))
             {
                 return current;
             }
@@ -264,7 +310,7 @@ public sealed class UiaTreeExporter
         return null;
     }
 
-    private static bool ArraysEqual(int[] a, int[] b)
+    private static bool RuntimeIdsEqual(int[] a, int[] b)
     {
         if (a.Length != b.Length) return false;
         for (int i = 0; i < a.Length; i++)

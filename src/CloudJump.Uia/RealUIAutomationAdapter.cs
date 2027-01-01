@@ -32,6 +32,17 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
     // (UIA has no direct element-from-runtime-ID lookup, so we walk the tree).
     private const int MaxRuntimeIdWalkNodes = 20000;
 
+    // UIA property IDs (UIAutomationClient.h / UIA_PropertyIds).
+    private const int RuntimeIdPropertyId = 30003;
+
+    // UIA tree scopes (UIAutomationClient.h / TreeScope enum).
+    private const int TreeScopeChildren = 2;
+    private const int TreeScopeSubtree = 7;
+
+    /// <summary>Hwnd runtime-ID marker (elements backed by an HWND use
+    /// [42, hwnd] or [42, hwnd, 4, childId]).</summary>
+    private const int RuntimeIdHwndMarker = 42;
+
     // Control type name mapping (UIA_ControlTypeIds, UIAutomationClient.h).
     // The Phase-4 VM drive caught a shifted/truncated table here: 50007+ were
     // mislabelled and 50030 (Document) / 50033 (Pane) were missing entirely,
@@ -83,21 +94,42 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
     }
 
     /// <summary>
-    /// Get an element by its runtime ID. UIA offers no direct lookup, so this
-    /// walks the control view from the desktop root and matches runtime-ID
-    /// sequences (bounded by <see cref="MaxRuntimeIdWalkNodes"/>).
+    /// FIX CJ-P0-4: Get an element by its FULL runtime ID (variable length).
+    ///
+    /// Resolution strategy (fast path first, per the CJ-P1-12 review guidance):
+    /// 1. Property-condition lookup: <c>CreatePropertyCondition(RuntimeIdPropertyId, int[])</c>
+    ///    + <c>FindFirst(TreeScope_Subtree)</c> under the owning window root.
+    ///    The window root is derived from the runtime ID itself ([42, hwnd, ...]
+    ///    carries the HWND in <c>id[1]</c>), so we never walk desktop-wide.
+    /// 2. Fallback: bounded control-view walk from the desktop root comparing
+    ///    the FULL array (never a truncation) for non-HWND-backed elements
+    ///    (XAML/WPF/MSAA children).
     /// </summary>
     public IUIElement? GetElementByRuntimeId(int[] runtimeId)
     {
         if (_automation is null || runtimeId is null || runtimeId.Length == 0) return null;
         try
         {
-            var root = _automation.GetRootElement(); // desktop root element
-            if (root is null) return null;
+            // Fast path: property condition under the owning window root.
+            var condition = _automation.CreatePropertyCondition(RuntimeIdPropertyId, runtimeId);
+            if (condition is not null)
+            {
+                var root = GetWindowRootForRuntimeId(runtimeId);
+                if (root is not null)
+                {
+                    var found = root.FindFirst((TreeScope)TreeScopeSubtree, condition);
+                    if (found is not null)
+                        return new UIElementWrapper(found);
+                }
+            }
+
+            // Fallback: bounded walk from the desktop root, full-array compare.
+            var desktopRoot = _automation.GetRootElement();
+            if (desktopRoot is null) return null;
 
             var walker = _automation.ControlViewWalker;
             var stack = new Stack<IUIAutomationElement>();
-            stack.Push(root);
+            stack.Push(desktopRoot);
             int visited = 0;
 
             while (stack.Count > 0 && visited < MaxRuntimeIdWalkNodes)
@@ -123,6 +155,60 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
         }
     }
 
+    /// <summary>
+    /// FIX CJ-P0-4: the window root that owns an element with the given runtime
+    /// ID. For HWND-backed elements ([42, hwnd, ...]) this is the window itself,
+    /// so subtree lookups stay local. Unknown markers resolve to the desktop
+    /// root as a last resort.
+    /// </summary>
+    private IUIAutomationElement? GetWindowRootForRuntimeId(int[] runtimeId)
+    {
+        try
+        {
+            if (runtimeId.Length >= 2 && runtimeId[0] == RuntimeIdHwndMarker)
+            {
+                var hwnd = new IntPtr(unchecked((long)(uint)runtimeId[1]));
+                if (hwnd != IntPtr.Zero)
+                {
+                    var windowRoot = _automation!.ElementFromHandle(hwnd);
+                    if (windowRoot is not null)
+                        return windowRoot;
+                }
+            }
+        }
+        catch
+        {
+            // Window may be gone — fall through to the desktop root.
+        }
+        try
+        {
+            return _automation!.GetRootElement();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// FIX CJ-P0-4: the FULL runtime ID array for an element — the authoritative
+    /// identity used for de-duplication, snapshots and re-validation.
+    /// </summary>
+    public int[] GetFullRuntimeId(IUIElement element)
+    {
+        if (element is not UIElementWrapper wrapper)
+            throw new ArgumentException("Invalid element type", nameof(element));
+        try
+        {
+            int[] id = wrapper.RuntimeIdArray;
+            return (int[])id.Clone();
+        }
+        catch
+        {
+            return Array.Empty<int>();
+        }
+    }
+
     /// <summary>Check if an element is a password element.</summary>
     /// <remarks>
     /// FIX P2-4: FAILS CLOSED on COM faults. If CurrentIsPassword throws
@@ -136,7 +222,7 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
             throw new ArgumentException("Invalid element type", nameof(element));
         try
         {
-            return wrapper.NativeElement.CurrentIsPassword != 0;
+            return wrapper.IsPassword; // CJ-P1-12: cached-first
         }
         catch
         {
@@ -152,7 +238,7 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
             throw new ArgumentException("Invalid element type", nameof(element));
         try
         {
-            var rect = wrapper.NativeElement.CurrentBoundingRectangle;
+            var rect = wrapper.BoundingRectangle; // CJ-P1-12: cached-first
             // tagRECT { left, top, right, bottom } — convert to width/height.
             int width = rect.right - rect.left;
             int height = rect.bottom - rect.top;
@@ -171,7 +257,7 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
             throw new ArgumentException("Invalid element type", nameof(element));
         try
         {
-            int controlType = wrapper.NativeElement.CurrentControlType;
+            int controlType = wrapper.ControlType; // CJ-P1-12: cached-first
             return ControlTypeNames.TryGetValue(controlType, out var name)
                 ? name
                 : $"Control{controlType}";
@@ -189,7 +275,7 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
             throw new ArgumentException("Invalid element type", nameof(element));
         try
         {
-            return wrapper.NativeElement.CurrentName ?? string.Empty;
+            return wrapper.Name; // CJ-P1-12: cached-first
         }
         catch
         {
@@ -204,7 +290,7 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
             throw new ArgumentException("Invalid element type", nameof(element));
         try
         {
-            return wrapper.NativeElement.CurrentAutomationId ?? string.Empty;
+            return wrapper.AutomationId; // CJ-P1-12: cached-first
         }
         catch
         {
@@ -237,7 +323,7 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
             throw new ArgumentException("Invalid element type", nameof(element));
         try
         {
-            return wrapper.NativeElement.CurrentIsOffscreen != 0;
+            return wrapper.IsOffscreen; // CJ-P1-12: cached-first
         }
         catch
         {
@@ -277,6 +363,25 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
         if (_automation is null) return Array.Empty<IUIElement>();
         try
         {
+            // FIX CJ-P1-12: fetch children in ONE cross-process call with a
+            // cache request (all node properties pre-fetched), instead of
+            // individual walker calls + ~12 property calls per node later.
+            var cacheRequest = GetOrCreateCacheRequest();
+            if (cacheRequest is not null)
+            {
+                var trueCondition = _automation.CreateTrueCondition();
+                var cached = wrapper.NativeElement.FindAllBuildCache(
+                    (TreeScope)TreeScopeChildren, trueCondition, cacheRequest);
+                if (cached is not null)
+                {
+                    var cachedChildren = new List<IUIElement>(cached.Length);
+                    for (int i = 0; i < cached.Length; i++)
+                        cachedChildren.Add(new UIElementWrapper(cached.GetElement(i)));
+                    return cachedChildren;
+                }
+            }
+
+            // Fallback: walker path (e.g. cache request unsupported).
             var children = new List<IUIElement>();
             var walker = _automation.ControlViewWalker;
             var child = walker.GetFirstChildElement(wrapper.NativeElement);
@@ -344,6 +449,53 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
         }
     }
 
+    // ===== FIX CJ-P1-12: shared cache request =====
+
+    /// <summary>
+    /// Properties pre-fetched with every cached child batch so each exported
+    /// node costs one bulk call instead of ~7 individual cross-process reads.
+    /// (UIA_PropertyIds from UIAutomationClient.h.)
+    /// </summary>
+    private static readonly int[] CachedPropertyIds =
+    {
+        30001, // BoundingRectangle
+        30003, // RuntimeId
+        30004, // ControlType
+        30005, // Name
+        30011, // AutomationId
+        30019, // IsPassword
+        30022, // IsOffscreen
+        // Pattern-availability properties (Is*PatternAvailable). Added one at a
+        // time so an unsupported property never invalidates the whole request.
+        30028, // IsExpandCollapsePatternAvailable
+        30031, // IsInvokePatternAvailable
+        30039, // IsSelectionItemPatternAvailable
+        30047, // IsTogglePatternAvailable
+        30049, // IsValuePatternAvailable
+    };
+
+    private IUIAutomationCacheRequest? _cacheRequest;
+
+    private IUIAutomationCacheRequest? GetOrCreateCacheRequest()
+    {
+        if (_cacheRequest is not null) return _cacheRequest;
+        try
+        {
+            var request = _automation!.CreateCacheRequest();
+            foreach (int propertyId in CachedPropertyIds)
+            {
+                try { request.AddProperty(propertyId); }
+                catch { /* unsupported property — skip it */ }
+            }
+            _cacheRequest = request;
+            return request;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static bool RuntimeIdMatches(int[]? actual, int[] expected)
     {
         if (actual is null || actual.Length != expected.Length) return false;
@@ -354,44 +506,136 @@ internal sealed class RealUIAutomationAdapter : IUIAutomationAdapter
 
     #region Nested types
 
-    /// <summary>Wraps a native UIA element as an <see cref="IUIElement"/>.</summary>
-    private sealed class UIElementWrapper : IUIElement
+    /// <summary>
+    /// FIX CJ-P0-4: value-equality key over the FULL runtime ID, so the
+    /// exporter's cycle-detection set never collapses two distinct elements
+    /// that merely share their first two runtime-ID ints (same HWND).
+    /// </summary>
+    private sealed class RuntimeIdKey : IEquatable<RuntimeIdKey>
     {
-        private long? _runtimeIdCache;
+        private readonly int[] _id;
+        private readonly int _hash;
 
-        public IUIAutomationElement NativeElement { get; }
-
-        /// <summary>Stable identity for this element (its runtime ID), used for
-        /// de-duplication during tree walks.</summary>
-        public object NativeHandle => RuntimeIdAsLong;
-
-        public long RuntimeIdAsLong
+        public RuntimeIdKey(int[] id)
         {
-            get
+            _id = id;
+            _hash = ComputeHash(id);
+        }
+
+        public bool Equals(RuntimeIdKey? other) =>
+            other is not null && RuntimeIdMatches(_id, other._id);
+
+        public override bool Equals(object? obj) => obj is RuntimeIdKey other && Equals(other);
+
+        public override int GetHashCode() => _hash;
+
+        internal static int ComputeHash(int[] id)
+        {
+            // FNV-1a over the full array — stable composite key for the element.
+            unchecked
             {
-                if (_runtimeIdCache.HasValue) return _runtimeIdCache.Value;
-                long combined = 0;
-                try
+                ulong hash = 14695981039346656037UL;
+                foreach (int value in id)
                 {
-                    int[] id = NativeElement.GetRuntimeId();
-                    if (id is { Length: >= 2 })
-                        combined = ((long)(uint)id[0] << 32) | (uint)id[1];
+                    hash ^= (uint)value;
+                    hash *= 1099511628211UL;
                 }
-                catch
-                {
-                    // FIX P2-2: On failure, return a unique sentinel based on the
-                    // NativeElement's identity to prevent de-duplication collision.
-                    // We use the hash of the COM object pointer as a unique identifier.
-                    combined = Marshal.GetIUnknownForObject(NativeElement).ToInt64() ^ long.MinValue;
-                }
-                _runtimeIdCache = combined;
-                return combined;
+                return (int)hash;
             }
         }
+    }
+
+    /// <summary>
+    /// Wraps a native UIA element as an <see cref="IUIElement"/>.
+    /// FIX CJ-P0-4: keeps the FULL int[] runtime ID (not a 2-int truncation).
+    /// FIX CJ-P1-12: reads Cached* properties first (elements fetched via the
+    /// shared cache request already carry every exported property), falling
+    /// back to Current* for elements built without the cache request.
+    /// </summary>
+    private sealed class UIElementWrapper : IUIElement
+    {
+        private static int _nextFailedRuntimeId = int.MinValue / 2;
+
+        private int[]? _runtimeIdCache;
+        private object? _handleKeyCache;
+
+        public IUIAutomationElement NativeElement { get; }
 
         public UIElementWrapper(IUIAutomationElement element)
         {
             NativeElement = element;
+        }
+
+        /// <summary>Stable identity for this element: a value-equality key over
+        /// the FULL runtime ID, used for de-duplication during tree walks.</summary>
+        public object NativeHandle => _handleKeyCache ??= new RuntimeIdKey(RuntimeIdArray);
+
+        /// <summary>FIX CJ-P0-4: the full runtime ID. On failure a unique
+        /// negative sentinel is assigned so the element can never be
+        /// de-duplicated away (P2-2) — and no COM pointer is obtained, which
+        /// also removes the old RCW/COM leak from the failure path.</summary>
+        public int[] RuntimeIdArray
+        {
+            get
+            {
+                if (_runtimeIdCache is not null) return _runtimeIdCache;
+                int[] id;
+                try
+                {
+                    id = NativeElement.GetRuntimeId();
+                    if (id is null || id.Length == 0)
+                        throw new InvalidOperationException("Empty runtime ID");
+                }
+                catch
+                {
+                    // Unique per-wrapper sentinel (negative space the runtime ID
+                    // never uses). No COM call ⇒ no leaked IUnknown.
+                    id = new[] { Interlocked.Decrement(ref _nextFailedRuntimeId) };
+                }
+                _runtimeIdCache = id;
+                return id;
+            }
+        }
+
+        /// <summary>Stable composite key derived from the FULL runtime ID
+        /// (kept for the existing long-based API/wire format).</summary>
+        public long RuntimeIdAsLong
+        {
+            get
+            {
+                // FNV-1a over the full array, folded into 63 bits (positive long).
+                unchecked
+                {
+                    ulong hash = 14695981039346656037UL;
+                    foreach (int value in RuntimeIdArray)
+                    {
+                        hash ^= (uint)value;
+                        hash *= 1099511628211UL;
+                    }
+                    return (long)(hash & 0x7FFFFFFFFFFFFFFFUL);
+                }
+            }
+        }
+
+        public int ControlType => ReadCached(e => e.CachedControlType, e => e.CurrentControlType);
+
+        public string Name =>
+            ReadCached(e => e.CachedName, e => e.CurrentName) ?? string.Empty;
+
+        public string AutomationId =>
+            ReadCached(e => e.CachedAutomationId, e => e.CurrentAutomationId) ?? string.Empty;
+
+        public tagRECT BoundingRectangle =>
+            ReadCached(e => e.CachedBoundingRectangle, e => e.CurrentBoundingRectangle);
+
+        public bool IsPassword => ReadCached(e => e.CachedIsPassword, e => e.CurrentIsPassword) != 0;
+
+        public bool IsOffscreen => ReadCached(e => e.CachedIsOffscreen, e => e.CurrentIsOffscreen) != 0;
+
+        private T ReadCached<T>(Func<IUIAutomationElement, T> cached, Func<IUIAutomationElement, T> current)
+        {
+            try { return cached(NativeElement); }
+            catch { return current(NativeElement); }
         }
     }
 

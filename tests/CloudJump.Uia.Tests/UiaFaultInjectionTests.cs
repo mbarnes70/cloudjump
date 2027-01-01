@@ -59,6 +59,7 @@ public sealed class UiaFaultInjectionTests
         public string GetName(IUIElement element) { Gate(); return _inner.GetName(element); }
         public string GetAutomationId(IUIElement element) { Gate(); return _inner.GetAutomationId(element); }
         public long GetRuntimeIdAsLong(IUIElement element) { Gate(); return _inner.GetRuntimeIdAsLong(element); }
+        public int[] GetFullRuntimeId(IUIElement element) { Gate(); return _inner.GetFullRuntimeId(element); }
         public bool IsOffscreen(IUIElement element) { Gate(); return _inner.IsOffscreen(element); }
         public bool HasInteractivePatterns(IUIElement element) { Gate(); return _inner.HasInteractivePatterns(element); }
 

@@ -46,8 +46,19 @@ public interface IUIAutomationAdapter
 
     /// <summary>
     /// Gets the element's RuntimeId as a long (combined from the int array).
+    /// FIX CJ-P0-4: this is now a stable 64-bit hash of the FULL runtime ID
+    /// (not a truncation to the first two ints), so elements in the same
+    /// process/HWND no longer collide.
     /// </summary>
     long GetRuntimeIdAsLong(IUIElement element);
+
+    /// <summary>
+    /// FIX CJ-P0-4: Gets the FULL runtime ID of an element as an int array.
+    /// UIA runtime IDs are variable-length ([42, hwnd], [42, hwnd, 4, childId],
+    /// [7, pid, ...] for XAML/WPF); consumers must keep and compare the whole
+    /// array, never a 2-int truncation.
+    /// </summary>
+    int[] GetFullRuntimeId(IUIElement element);
 
     /// <summary>
     /// Checks if the element is off-screen.
@@ -128,7 +139,16 @@ public sealed class UiaNode
     public string AutomationId { get; init; } = string.Empty;
 
     /// <summary>
-    /// Runtime ID as a single long (combined from the int array).
+    /// FIX CJ-P0-4: The FULL UIA runtime ID (variable length). This is the
+    /// authoritative element identity; <see cref="RuntimeId"/> is only a
+    /// derived 64-bit hash kept for wire-format compatibility.
+    /// </summary>
+    public int[] RuntimeIdFull { get; init; } = Array.Empty<int>();
+
+    /// <summary>
+    /// 64-bit hash of the full runtime ID (stable composite key).
+    /// Kept for backward compatibility with the export/wire format; identity
+    /// comparisons must use <see cref="RuntimeIdFull"/>.
     /// </summary>
     public long RuntimeId { get; init; }
 
