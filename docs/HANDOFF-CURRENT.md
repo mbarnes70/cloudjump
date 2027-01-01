@@ -21,65 +21,73 @@
 
 ## 1. Header
 
-**Last updated: 2027-01-01 05:35 ET**
+**Last updated: 2027-01-01 07:30 ET**
 
 | Field | Value |
 |---|---|
 | Project | CloudJump — voice-driven desktop automation (WinUI 3 app + planner + safety gate) |
 | Repo | `C:/Users/mbarn/cloudjump`, branch `main`, remote `github.com/mbarnes70/cloudjump` (PUBLIC) |
-| HEAD | `1c5c0af` (docs: handoff) — local == origin |
-| Current version | **0.2.1** (csproj = single source of truth; ProductCode is version-derived) |
+| HEAD | pending commit (voice-fix batch: build-installer runtime staging + 0.2.2 bump + docs) — local == origin after push |
+| Current version | **0.2.2** (csproj = single source of truth; ProductCode is version-derived). 0.2.1 superseded. |
 | Orchestrator | Hermes profile `local-model---boss` (this session's rules live in its MEMORY/skills) |
 | Worker roster | freellmapi-1/2/3 (full tasks), freellmapi-4 (light only, shares Qwen4 inference box), freellmapi-5 RETIRED. Kanban board: `hermes kanban --board cloudjump` |
-| Live published release | **v0.1.0** (v0.1.1 also published 2026-12-24; see doc map). v0.2.1 is built+signed+VM-tested but **NOT published** |
+| Live published release | **v0.1.0** (v0.1.1 also published 2026-12-24; see doc map). 0.2.2 is built+signed, VM staging in progress — **NOT published** |
 
 ## 2. Current state (snapshot)
 
-- **All four user-test-fix tasks (UT-A…UT-D) DONE, verified, committed, pushed.** The user's
-  6-issue manual test of 0.2.0 (2026-12-31) is fully addressed in source:
-  - UT-D run crash (`42b888e`), UT-C voice/STT (`6ef94a7`), UT-B qwen4 preset prefill
-    (`3b44feb` + `3426b86`), UT-A window fit (`14f5ad4`, completed by orchestrator — worker
-    stalled), version bump `c9616c0`.
-- **Full regression gate GREEN at `c9616c0`**: 13/13 projects, **1,400/1,400 tests, 0 failed,
-  0 skipped** (clean worktree `C:/Users/mbarn/cj-gate-ut`; log in hermes scratch `gate-ut-a.log`).
-- **v0.2.1 x64 MSI built, signed, staged on the VM** — hashes/registry in section 4.
-- **VM smokes PASS:** upgrade-smoke 0.1.0→0.2.1 (0 failures), trial-smoke 9/9, feed gate PASS.
-- **VM 192.168.5.79 has 0.2.1 installed for user `Mike`, ready for manual retest.**
+- **2027-01-01 overnight: user retested voice on the VM — STILL BROKEN. Root cause
+  CONFIRMED and FIXED.** The bundled whisper binaries are MSVC-built and import
+  MSVCP140/VCRUNTIME140/VCRUNTIME140_1 (+VCOMP140 via ggml-base); the pinned whisper
+  ZIP does not carry them and the VM has no VC++ 2015-2022 redistributable → server
+  died at load with 0xC0000135 STATUS_DLL_NOT_FOUND (exit -1073741515). UT-C's
+  exit-code diagnostics made it identifiable. Model download had succeeded (487 MB
+  ggml-small.bin on VM) — failure was 100% server start. Full record: decision **D-42**.
+- **VM hotfix applied + VERIFIED (orchestrator):** runtime DLLs staged app-local in the
+  install-dir whisper folder; `--help` exit 0; full server start with the small model +
+  `/health` 200; test server stopped. **Voice/STT works on the VM right now.**
+- **Permanent fix committed:** `packaging/build-installer.ps1` stages the four imported
+  runtime DLLs app-local (fail-closed if the build host lacks them); version bumped to
+  **0.2.2**; MSI rebuilt (runtime DLLs verified in the File table), signed, manifest
+  regenerated + openssl-verified, feed gate PASS. Trial-smoke + VM re-stage in progress.
+- **Worker task `t_3b4831c1` (freellmapi-2) running:** decode 0xC0000135 in
+  LastStartFailure + seed runtime DLLs in the WhisperServerDownloader download path
+  (matters for arm64, which keeps the download path per D-40). Review on completion.
+- Prior UT-A…UT-D fixes remain committed (`42b888e`, `6ef94a7`, `3b44feb`+`3426b86`,
+  `14f5ad4`, `c9616c0`); gate was GREEN 1,400/1,400 at `c9616c0` (0.2.2 differs only by
+  packaging + version — a fresh full gate is queued before publish).
 
 ## 3. Pending / open items (check off as they close)
 
-- [ ] **USER MANUAL RETEST of 0.2.1 on the VM** — the gating item. User retests the six
-  original issues: window fit/scrollbars (Settings expanded, maximized), qwen4 dev preset
-  connects with prefilled key, voice enables w/o popup, STT Test green, typed "open notepad"
-  runs, onboarding. After testing, orchestrator pulls `%LOCALAPPDATA%\CloudJump` logs via
-  WinRM and triages.
-- [ ] **Antigravity code review of the UT batch** — report pending as of 2027-01-01 05:35.
+- [ ] **Finish 0.2.2 VM staging:** trial-smoke (running) → stage-vm → verify the whisper
+  dir contains the runtime DLLs after upgrade → confirm app launches.
+- [ ] **USER MANUAL RETEST on the VM** — the gating item: voice enables w/o popup, STT
+  Test green, plus the original UT items (window fit, qwen4 preset, typed command).
+  After testing, orchestrator pulls `%LOCALAPPDATA%\CloudJump` logs via WinRM and triages.
+- [ ] **t_3b4831c1** (freellmapi-2) — review + commit when worker completes.
+- [ ] **Antigravity code review** — report still pending as of 2027-01-01 07:30.
   When it lands: triage findings, file fix tasks if real, record verdict in section 6.
-- [ ] **PUBLISH v0.2.1 — HELD (decision D-41): needs explicit user go-ahead.** Publish
-  sequence when released: rebuild+sign **arm64** MSI too (not done this round — VM is x64,
-  manifest is x64-only), `gh release create v0.2.1` draft → upload 8+ assets (x64/arm64
-  plain+signed, .sha256 sidecars, manifest/.sig; large-MSI uploads need retry/300s timeout) →
-  publish → post-publish full-chain `feed-smoke.ps1` against the LIVE feed → verify unauth.
-- [ ] **UT-A visual confirmation** — layout fit verified by computation + unit tests only;
-  the user's VM retest is the eyeball check. If the retest still shows scrollbars/overflow,
-  file a fix task against MainWindow.xaml (3-column layout) + App.xaml.cs WindowSizing.
-- [ ] **STT green-run never confirmed live** — UT-C fixed diagnostics + reachability; no
-  successful end-to-end whisper run observed yet. Watch for it in the retest logs.
+- [ ] **PUBLISH 0.2.2 — HELD (decision D-41): needs explicit user go-ahead.** Before
+  publish: fresh full gate at the publish commit, rebuild+sign **arm64** MSI (deferred
+  again this round — VM is x64), `gh release create v0.2.2` draft → upload assets →
+  publish → live-feed `feed-smoke.ps1` full-chain verify.
+- [ ] **Fresh full-solution gate at the 0.2.2 commit** (last green gate was at `c9616c0`;
+  0.2.2 adds packaging + version changes only, but the gate is cheap overnight).
 - [ ] Housekeeping (low priority): gate worktree `C:/Users/mbarn/cj-gate-ut` + scratch
-  `stage-vm.ps1`/logs may be cleaned up once v0.2.1 is published.
+  scripts may be cleaned up once 0.2.2 is published.
 
 ## 4. Artifacts & key facts (verify against disk/board before trusting; re-hash if stale)
 
 | Artifact | SHA-256 |
 |---|---|
-| `packaging/out/CloudJump-0.2.1-x64.msi` (unsigned) | `86bdcc36915f7b22e5173fe396b994f29853ee5bdb56512ed6cb776919ff958f` |
-| `packaging/out/CloudJump-0.2.1-x64.signed.msi` | `03e872c5af93d02fb184d47b26336b0538ab5c24dd8f86847f76e721522febe7` |
+| `packaging/out/CloudJump-0.2.2-x64.msi` (unsigned) | `f71805ee8a7580d011ada115a71bd64eda93d7818760804fc4f895d47273cdc7` |
+| `packaging/out/CloudJump-0.2.2-x64.signed.msi` | `80bc045a14217aebc096e4bb08789b7c2c3bbad799c0b3a035b5524e8eea7499` |
 | `packaging/out/vm-staging/CloudJump-0.1.0-x64.signed.msi` (PUBLISHED baseline for upgrade tests) | `7c907c367a1c995d88968a7435f23758b56addef976da9930b1b48b7d65b133c` |
 
-- 0.2.1 x64 ProductCode **`{69827089-E24F-FB38-1702-42B2C03CB76D}`**; UpgradeCode stable;
+- 0.2.2 x64 ProductCode freshly generated (version-derived); UpgradeCode stable;
   0.1.0 PC `{C830BB12-...}`. Manifest `packaging/out/updates/update-manifest.json` pins the
-  SIGNED 0.2.1 MSI, url = GitHub v0.2.1 asset path, minVersion 0.1.0; Ed25519 key in
-  `packaging/updater-key/` (private key git-ignored).
+  SIGNED 0.2.2 MSI (`80bc045a…`), url = GitHub v0.2.2 asset path, minVersion 0.1.0; Ed25519
+  key in `packaging/updater-key/` (private key git-ignored). 0.2.1 artifacts superseded
+  (hashes in git history / decision log D-42 if ever needed).
 - Signing cert: self-signed `CN=CloudJump Test Signing`, thumbprint `3C272BB1EA2212035322959190E7B98948990675`,
   valid to 2027-12-21 (CurrentUser\My). "UnknownError" trust status is EXPECTED.
 - VM: 192.168.5.79 (ICMP blocked; WinRM 5985 up). Creds: Windows Credential Manager target
@@ -111,6 +119,10 @@
 
 ## 6. Recently closed (newest first — trim per section 8)
 
+- **2027-01-01 (overnight):** VM voice/STT failure root-caused (missing VC++ runtime →
+  0xC0000135) and fixed at three layers: VM hotfix (verified: server starts, /health 200),
+  build-installer runtime staging, 0.2.2 rebuild/sign/manifest. Decision D-42; worker task
+  `t_3b4831c1` for the download-path gap.
 - **2027-01-01:** UT-A/UT-B/UT-C/UT-D batch closed — all 6 user-test issues fixed in source,
   v0.2.1 built/signed/gate-green/VM-staged. Gate 1,400/1,400 @ `c9616c0`. (Handoff item 86
   in the historical doc has the full detail.)
@@ -124,7 +136,7 @@
 | Doc | What it holds |
 |---|---|
 | `docs/HANDOFF-2026-12-22.md` | HISTORICAL log, items 1–86 — full timeline, every decision's context. Append-only; do not trim (it's git history). Item 86 = current milestone detail. |
-| `docs/DECISIONS-OVERNIGHT-2026-12-23.md` | Decision log D-01…D-41 (D-41 = publish gate). |
+| `docs/DECISIONS-OVERNIGHT-2026-12-23.md` + `docs/DECISIONS-2026-12-27.md` | Decision log D-01…D-42 (D-41 = publish gate; D-42 = whisper VC++ runtime root cause + fix). |
 | `docs/RELEASE-PLAN-v1.1.md` + `docs/RELEASE-RUNBOOK-v1.1.md` | Ship procedure (still the template for 0.2.1+). |
 | `docs/PROPOSAL-whisper-bundling.md`, `docs/PROPOSAL-whisper-setup.md` | Whisper bundling (Option B recommended, user decision pending) + setup design. |
 | `docs/PROPOSAL-coordinate-input.md`, `docs/PROPOSAL-session-mode-language.md`, `docs/PROPOSAL-window-ux.md` | Design proposals (FB-14 labels need user sign-off). |

@@ -368,3 +368,32 @@ milestones; cron monitor stays on.
   confirmed P1/P2 -> verify + commit -> full gate -> rebuild x64+arm64 MSIs -> sign ->
   manifest+.sig -> feed-smoke -SelfTest -> VM upgrade-smoke + trial-smoke -> deliver
   updated x64 MSI + status. Publish still waits for explicit user go.
+
+## D-42 (2027-01-01 ~07:00) — VM voice/STT failure: root cause = missing VC++ runtime; fix = bundle the runtime DLLs app-local + VM hotfix
+User overnight retest on the VM: voice still broken — "Enable voice" popup error, STT
+Test never green, voice server never online despite Install Voice Server + model
+download. Orchestrator triage (logs pulled via WinRM + VM probes):
+- **Root cause CONFIRMED:** the bundled whisper-server.exe + whisper/llama/ggml DLLs
+  are MSVC-built; PE import tables require MSVCP140/VCRUNTIME140/VCRUNTIME140_1
+  (ggml-base.dll additionally VCOMP140 for OpenMP). The pinned whisper.cpp release
+  ZIP does NOT carry them, and the VM has no VC++ 2015-2022 redistributable (all
+  System32 checks False) -> server died at load with 0xC0000135 STATUS_DLL_NOT_FOUND
+  (exit -1073741515). UT-C's exit-code diagnostics made this identifiable. Model
+  download itself succeeded (ggml-small.bin 487 MB present on VM) — the failure was
+  100% server start.
+- **Fix layer 1 — VM hotfix (orchestrator, VERIFIED):** staged the runtime DLLs
+  app-local into the install-dir whisper folder; `--help` exit 0 (was -1073741515);
+  full server start with the small model + `/health` 200; test server stopped.
+- **Fix layer 2 — permanent build fix (orchestrator):** build-installer.ps1 now
+  stages the four imported runtime DLLs (msvcp140/vcruntime140/vcruntime140_1/
+  vcomp140) app-local into the bundle, fail-closed if the build host lacks them.
+  concrt140 deliberately NOT staged (not imported by anything in the closure).
+  Version bumped 0.2.1 -> 0.2.2 (contents differ; fresh ProductCode); MSI rebuilt,
+  signed, manifest regenerated, trial-smoke + re-stage.
+- **Fix layer 3 — worker task t_3b4831c1 (freellmapi-2):** decode 0xC0000135 in
+  LastStartFailure (pure function + tests) and seed runtime DLLs from the app bundle
+  into WhisperServerDownloader extraction dirs (best-effort, never overwrite ZIP
+  files) — closes the same gap for the download path (arm64 keeps the download path
+  per D-40, so this matters for arm64 installs).
+- 0.2.1 artifacts stay on record as history; **0.2.2 supersedes them**. PUBLISH
+  remains user-gated (D-41) — the publish target becomes 0.2.2.

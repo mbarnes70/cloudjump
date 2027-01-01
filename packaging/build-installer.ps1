@@ -234,6 +234,28 @@ if (-not (Test-Path $whisperExe)) {
 $staged = @(Get-ChildItem -Path $whisperTarget -File | Sort-Object Name)
 Write-Host ("      staged " + $staged.Count + " whisper files under whisper\: " + (($staged.Name) -join ', '))
 
+# UT-E (2027-01-01, user-reported voice failure on VM 192.168.5.79): the pinned
+# whisper.cpp binaries are MSVC-built and dynamically link the VC++ runtime
+# (PE import tables: whisper-server.exe/whisper.dll/llama.dll/ggml.dll ->
+# MSVCP140+VCRUNTIME140+VCRUNTIME140_1; ggml-base.dll additionally -> VCOMP140
+# for OpenMP). The release ZIP does NOT carry them, and clean VMs have no VC++
+# 2015-2022 redistributable -> whisper-server.exe died at load with 0xC0000135
+# STATUS_DLL_NOT_FOUND (exit -1073741515). Stage the four imported runtime DLLs
+# app-local next to the exe (redistributable; the application directory wins
+# over System32 in the loader search order). Fail-closed: a build host missing
+# any of them aborts instead of shipping a bundle that cannot start.
+# concrt140.dll is NOT imported by anything in the closure - deliberately absent.
+$vcruntimeDlls = @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcomp140.dll')
+$system32 = Join-Path $env:WINDIR 'System32'
+foreach ($rtDll in $vcruntimeDlls) {
+    $rtSrc = Join-Path $system32 $rtDll
+    if (-not (Test-Path $rtSrc)) {
+        throw "VC++ runtime $rtDll not found in $system32 - cannot stage a self-contained whisper bundle (install the VC++ 2015-2022 redistributable on the build host)"
+    }
+    Copy-Item -Path $rtSrc -Destination (Join-Path $whisperTarget $rtDll) -Force
+}
+Write-Host ("      staged " + $vcruntimeDlls.Count + " VC++ runtime DLLs app-local (msvcp140/vcruntime140/vcruntime140_1/vcomp140 - fixes 0xC0000135 on machines without the redistributable)")
+
 # --- 4. Harvest publish output -> Components.wxs ------------------------------
 Write-Host '[4/7] Harvesting publish output into Components.wxs...'
 
