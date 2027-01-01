@@ -20,13 +20,17 @@ public partial class App : Application
     private const int CompactHeightDip = 560;
 
     /// <summary>
-    /// FB-12: responsive window sizing math, factored out as a pure static
-    /// helper so it is unit-testable without a live window (tests/
-    /// CloudJump.App.Tests/WindowSizingTests.cs). The rule: prefer the FB-8
-    /// compact size (960x560 DIP), clamp to the monitor work area, but never
-    /// go BELOW the 800x560 minimum unless the work area itself is smaller —
-    /// in that case the work area wins so the window always fits on screen
-    /// (any remaining overflow is reachable via the MainWindow ScrollViewer).
+    /// FB-12/UT-A: responsive window sizing math, factored out as a pure
+    /// static helper so it is unit-testable without a live window (tests/
+    /// CloudJump.App.Tests/WindowSizingTests.cs). The rule: prefer the
+    /// content-friendly maximum (UT-A: 1200x680 DIP — the whole app incl.
+    /// expanded Settings fits inside that box with the 3-column MainWindow),
+    /// clamp to the monitor work area, but never go BELOW the 800x560
+    /// minimum unless the work area itself is smaller — in that case the
+    /// work area wins so the window always fits on screen (any remaining
+    /// overflow is reachable via the MainWindow ScrollViewer).
+    /// UT-A history: the old FB-8 compact 960x560 cap forced scrollbars on
+    /// every display big enough to show the content without them.
     /// All inputs/outputs in DIPs; the caller converts work-area physical
     /// pixels to DIPs with the window's actual DPI (same conversion the
     /// SetWindowPos path uses, so DPI handling stays consistent).
@@ -36,6 +40,13 @@ public partial class App : Application
         public const int MinWidthDip = 800;
         public const int MinHeightDip = 560;
 
+        // UT-A: content-friendly maximum. 1200x680 DIP fits the entire
+        // restructured MainWindow (3 columns + status row, Settings
+        // expanded) without scrollbars; the cap keeps the window from
+        // stretching edge-to-edge on very large displays.
+        public const int ContentMaxWidthDip = 1200;
+        public const int ContentMaxHeightDip = 680;
+
         /// <summary>Converts physical pixels to DIPs at the given DPI.</summary>
         public static int PxToDip(int px, uint dpi)
             => dpi == 0 ? px : (int)((long)px * 96 / dpi);
@@ -44,10 +55,10 @@ public partial class App : Application
         public static (int Width, int Height) ComputeSizeDip(int workAreaWidthDip, int workAreaHeightDip)
         {
             int w = workAreaWidthDip >= MinWidthDip
-                ? Math.Min(CompactWidthDip, workAreaWidthDip)
+                ? Math.Min(ContentMaxWidthDip, workAreaWidthDip)
                 : workAreaWidthDip;
             int h = workAreaHeightDip >= MinHeightDip
-                ? Math.Min(CompactHeightDip, workAreaHeightDip)
+                ? Math.Min(ContentMaxHeightDip, workAreaHeightDip)
                 : workAreaHeightDip;
             return (Math.Max(w, 1), Math.Max(h, 1));
         }

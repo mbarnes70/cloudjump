@@ -4,11 +4,20 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:CloudJump.App"
     xmlns:confirm="clr-namespace:CloudJump.App.Confirmations;assembly=CloudJump.App">
-    <!-- FB-12: RootGrid now hosts a ScrollViewer so ALL content stays
-         reachable on smaller / hi-DPI displays (no more clipped off-screen
-         stacks). The original 6-row layout grid is unchanged inside; the
-         FB-18 ModeIndicator row (inside the task-input grid) scrolls with
-         the content and is never cropped. -->
+    <!-- UT-A (kanban t_a594a521): fit-in-maximized-window layout.
+         The old single-column stack (FB-12) needed ~1180 DIP of height with
+         everything expanded, so scrollbars showed even maximized on a
+         1280x672-DIP work area. The content now splits into three columns:
+           col 0: Connections card        col 1: Settings expander
+           col 2: task input + pills + timeline/task panel
+         with the status line spanning the bottom. Fixed heights were
+         compacted (task input 80->56, exclusion list 120->64, task panel
+         160->96, timeline capped at 100) so ALL content — including the
+         expanded Settings — fits a maximized window without scrollbars.
+         The root ScrollViewer stays as a safety net for small displays;
+         ScrollbarStyles.xaml (merged in App.xaml) keeps any scrollbar that
+         does appear visible and high-contrast. Every x:Name and event
+         handler is preserved unchanged from the FB-12 layout. -->
     <Grid x:Name="RootGrid" Background="#FF1E1E1E" Padding="8">
         <ScrollViewer x:Name="MainScroll"
                       VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
@@ -17,54 +26,55 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="1.15*" />
+        </Grid.ColumnDefinitions>
 
-        <!-- Row 0: Connections settings (LLM + TTS).
-             FB-8: wrapped in a collapsible Expander (default expanded) so the
-             card shrinks once configured; inner markup unchanged, no settings
-             persistence added in T6b (PROPOSAL-window-ux.md §3.6). -->
-        <Border Grid.Row="0" Background="#FF252525" CornerRadius="8" Padding="12" BorderBrush="#FF444444" BorderThickness="1" Margin="0,0,0,4">
+        <!-- Column 0: Connections settings (LLM + TTS).
+             FB-8: collapsible Expander (default expanded). UT-A: input
+             boxes narrowed 300->200 and labels 90->80 so the card fits a
+             ~1/3-width column; inner markup otherwise unchanged. -->
+        <Border Grid.Column="0" Background="#FF252525" CornerRadius="8" Padding="12" BorderBrush="#FF444444" BorderThickness="1" Margin="0,0,4,4" VerticalAlignment="Top">
             <Expander Header="Connections" IsExpanded="True" Foreground="#FFCCCCCC">
-            <StackPanel Spacing="10">
+            <StackPanel Spacing="8">
 
                 <!-- LLM Section -->
                 <Border BorderBrush="#FF444444" BorderThickness="0,0,0,1" Padding="0,0,0,8" Margin="0,0,0,8">
-                    <StackPanel Spacing="8">
+                    <StackPanel Spacing="6">
                         <TextBlock Text="LLM (Planner)" Foreground="#FFCCCCCC" FontSize="12" FontWeight="Medium" />
 
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <TextBlock Text="LLM Provider:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
-                            <ComboBox x:Name="LlmProviderCombo" Width="180"
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="LLM Provider:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="80" />
+                            <ComboBox x:Name="LlmProviderCombo" Width="160"
                                       SelectionChanged="OnLlmProviderSelectionChanged"
                                       ToolTipService.ToolTip="Select the LLM provider. Built-in presets include OpenAI, Anthropic, Google Gemini, and local qwen4 (dev). Custom allows any endpoint URL." />
-                            <TextBox x:Name="LlmEndpointBox" Width="300" MaxLength="300"
+                            <TextBox x:Name="LlmEndpointBox" Width="200" MaxLength="300"
                                      Visibility="Collapsed"
                                      LostFocus="OnSettingsLostFocus"
                                      ToolTipService.ToolTip="Custom endpoint URL. Shown when 'Custom...' is selected in the provider dropdown." />
                         </StackPanel>
 
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <TextBlock Text="Model:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
-                            <ComboBox x:Name="LlmModelCombo" Width="200"
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="Model:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="80" />
+                            <ComboBox x:Name="LlmModelCombo" Width="160"
                                       IsEditable="True" LostFocus="OnSettingsLostFocus"
                                       ToolTipService.ToolTip="Planner model name. Populated from {endpoint}/v1/models. Saved to settings on change." />
-                            <Button x:Name="RefreshModelsButton" Content="Refresh" MinWidth="72" VerticalAlignment="Center"
+                            <Button x:Name="RefreshModelsButton" Content="Refresh" MinWidth="60" VerticalAlignment="Center"
                                     Click="OnRefreshModelsClicked"
                                     ToolTipService.ToolTip="Query {endpoint}/v1/models to populate the dropdown." />
                             <TextBlock x:Name="LlmModelFetchStatus" Text="⬤" Foreground="#FF888888" VerticalAlignment="Center" FontSize="16"
                                        ToolTipService.ToolTip="Model fetch status. Hover for details." />
                         </StackPanel>
 
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <TextBlock Text="API Key:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
-                            <PasswordBox x:Name="LlmApiKeyBox" Width="300" MaxLength="200"
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="API Key:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="80" />
+                            <PasswordBox x:Name="LlmApiKeyBox" Width="200" MaxLength="200"
                                          PasswordChanged="OnLlmApiKeyChanged"
                                          ToolTipService.ToolTip="API key for the LLM endpoint. Stored securely via Windows DPAPI (never in settings file)." />
-                            <Button x:Name="TestLlmConnectionButton" Content="Test" MinWidth="60" VerticalAlignment="Center"
+                            <Button x:Name="TestLlmConnectionButton" Content="Test" MinWidth="52" VerticalAlignment="Center"
                                     Click="OnTestLlmConnectionClicked"
                                     ToolTipService.ToolTip="Test the LLM connection (queries /v1/models)." />
                             <TextBlock x:Name="LlmConnectionStatus" Text="⬤" Foreground="#FF888888" VerticalAlignment="Center" FontSize="16"
@@ -74,22 +84,22 @@
                 </Border>
 
                 <!-- TTS Section -->
-                <StackPanel Spacing="8">
+                <StackPanel Spacing="6">
                     <TextBlock Text="TTS (Text-to-Speech)" Foreground="#FFCCCCCC" FontSize="12" FontWeight="Medium" />
 
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <TextBlock Text="Endpoint:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
-                        <TextBox x:Name="TtsEndpointBox" Width="300" MaxLength="300"
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock Text="Endpoint:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="80" />
+                        <TextBox x:Name="TtsEndpointBox" Width="200" MaxLength="300"
                                  LostFocus="OnSettingsLostFocus"
                                  ToolTipService.ToolTip="TTS endpoint URL (e.g. http://127.0.0.1:8080/v1). Saved to settings on change." />
                     </StackPanel>
 
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <TextBlock Text="API Key:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="90" />
-                        <PasswordBox x:Name="TtsApiKeyBox" Width="300" MaxLength="200"
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock Text="API Key:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="80" />
+                        <PasswordBox x:Name="TtsApiKeyBox" Width="200" MaxLength="200"
                                      PasswordChanged="OnTtsApiKeyChanged"
                                      ToolTipService.ToolTip="API key for the TTS endpoint. Stored securely via Windows DPAPI (never in settings file)." />
-                        <Button x:Name="TestTtsConnectionButton" Content="Test" MinWidth="60" VerticalAlignment="Center"
+                        <Button x:Name="TestTtsConnectionButton" Content="Test" MinWidth="52" VerticalAlignment="Center"
                                 Click="OnTestTtsConnectionClicked"
                                 ToolTipService.ToolTip="Test the TTS connection." />
                         <TextBlock x:Name="TtsConnectionStatus" Text="⬤" Foreground="#FF888888" VerticalAlignment="Center" FontSize="16"
@@ -100,103 +110,22 @@
             </Expander>
         </Border>
 
-        <!-- Row 1: task input (Enter runs, Shift+Enter newline) + Run / Stop + Test confirm. -->
-        <Grid Grid.Row="1" Margin="0,12,0,4">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <TextBox x:Name="TaskInput" Grid.Column="0"
-                     AcceptsReturn="True" TextWrapping="Wrap"
-                     VerticalAlignment="Top" Height="80"
-                     KeyDown="OnTaskKeyDown"
-                     PlaceholderText="Type a task and press Run — voice push-to-talk lives in Settings → Voice (hold Ctrl+Space)."
-                     ToolTipService.ToolTip="Type the task. Enter runs it; Shift+Enter adds a newline." />
-            <Button x:Name="RunButton" Grid.Column="1" Content="Run" MinWidth="72" Margin="8,0,8,0"
-                    Click="OnRunClicked" VerticalAlignment="Top"
-                    ToolTipService.ToolTip="Start the dry-run session." />
-            <Button x:Name="StopButton" Grid.Column="2" Content="Stop" MinWidth="72"
-                    Click="OnStopClicked" VerticalAlignment="Top" IsEnabled="False"
-                    ToolTipService.ToolTip="Cancels the in-flight dry-run session." />
-            <Button x:Name="TestConfirmButton" Grid.Column="3" Content="Test confirmation" MinWidth="110" Margin="8,0,8,0"
-                    Click="OnTestConfirmation" VerticalAlignment="Top"
-                    ToolTipService.ToolTip="Opens a sample confirmation popup (20 s countdown) through the real ConfirmationGate." />
-            <CheckBox x:Name="AutoProceedCheck" Grid.Column="4" Content="Auto-proceed on timeout"
-                      IsChecked="True" VerticalAlignment="Top" Margin="8,0,0,0"
-                      ToolTipService.ToolTip="When checked, the confirmation popup auto-Allows on expiry; unchecked auto-Denies (SafetyConfig.CountdownAutoProceeds)." />
-            <!-- FB-19: one-line how-to-give-tasks pointer (visible hint near the
-                 task input; complements the TaskInput placeholder). -->
-            <TextBlock Grid.Row="1" Grid.ColumnSpan="5" Margin="0,4,0,0"
-                       Foreground="#FF888888" FontSize="12" TextWrapping="Wrap"
-                       Text="How to give tasks: type above and press Run. Voice: hold Ctrl+Space and speak (set up under Settings → Voice). No wake word — push-to-talk only."
-                       ToolTipService.ToolTip="How to give CloudJump tasks (typed or voice)." />
-            <!-- Guide-mode narration strip (P2-11 §6.10): explains each step in Guide mode. -->
-            <TextBlock x:Name="GuideNarration" Grid.Row="2" Grid.ColumnSpan="5" Margin="0,6,0,0"
-                       Foreground="#FF9CDCFE" FontSize="12" TextWrapping="Wrap" Text=""
-                       ToolTipService.ToolTip="Guide mode narration: what the current step does and why." />
-            <!-- FB-18 F2: persistent active-mode indicator + discoverable selector (always visible). -->
-            <StackPanel Grid.Row="3" Grid.ColumnSpan="5" Orientation="Horizontal" Spacing="8" Margin="0,6,0,0" VerticalAlignment="Center">
-                <TextBlock x:Name="ModeIndicator" VerticalAlignment="Center" FontSize="12" FontWeight="SemiBold"
-                           Foreground="#FF6FD3FF" Text=""
-                           ToolTipService.ToolTip="Active session mode — always shown so you never wonder whether a typed command will execute." />
-                <Button x:Name="ChangeModeButton" Content="Change mode…" MinWidth="92" Margin="6,0,0,0"
-                        VerticalAlignment="Center" Click="OnChangeModeButtonClicked"
-                        ToolTipService.ToolTip="Open Settings → Session Mode to switch modes: Rehearse, Explain, Quiet mode, Hands-on." />
-            </StackPanel>
-        </Grid>
-
-        <!-- Row 2: confirmation pills (ItemsControl bound to Pills collection). -->
-        <ItemsControl x:Name="ConfirmationPills" Grid.Row="2" Margin="0,8,0,8"
-                      ItemsSource="{x:Bind Pills, Mode=OneWay}">
-            <ItemsControl.ItemTemplate>
-                <DataTemplate>
-                    <Border Background="#FF33290F" BorderBrush="#FFFFA500" BorderThickness="1"
-                            CornerRadius="12" Padding="12,8" Margin="0,0,0,4"
-                            HorizontalAlignment="Left">
-                        <StackPanel Orientation="Horizontal" Spacing="12">
-                            <TextBlock Text="{Binding DisplayText}"
-                                       Foreground="#FFFFF0D0" VerticalAlignment="Center" FontSize="14" />
-                            <Button Content="Cancel" MinWidth="64"
-                                    Click="OnPillCancel"
-                                    DataContext="{Binding}"
-                                    Foreground="#FFDDDDDD"
-                                    Background="#FF442200"
-                                    BorderBrush="#FFFFA500"
-                                    BorderThickness="1"
-                                    ToolTipService.ToolTip="Deny this action." />
-                            <Button Content="Now" MinWidth="64"
-                                    Click="OnPillNow"
-                                    DataContext="{Binding}"
-                                    Foreground="#FF1E1E1E"
-                                    Background="#FFFFA500"
-                                    BorderThickness="0"
-                                    ToolTipService.ToolTip="Allow this action immediately." />
-                        </StackPanel>
-                    </Border>
-                </DataTemplate>
-            </ItemsControl.ItemTemplate>
-        </ItemsControl>
-
-        <!-- Row 3: Settings expander -->
-        <Expander x:Name="SettingsExpander" Grid.Row="3" Margin="0,8,0,8" Header="Settings" Foreground="#FFCCCCCC" IsExpanded="False">
-            <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="400">
-                <StackPanel Spacing="12" Margin="4">
+        <!-- Column 1: Settings expander.
+             UT-A: inner ScrollViewer MaxHeight cap REMOVED (it forced an
+             inner scrollbar even when the column had room); content
+             compacted (spacing 12->8, exclusion list 120->64, voice
+             buttons split over two rows) so the expanded section fits a
+             maximized window. -->
+        <Expander x:Name="SettingsExpander" Grid.Column="1" Margin="4,0,4,4" Header="Settings" Foreground="#FFCCCCCC" IsExpanded="False" VerticalAlignment="Top">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel Spacing="8" Margin="2">
                     <!-- Session Mode Selector -->
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <TextBlock Text="Session Mode:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="100" />
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock Text="Session Mode:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="88" />
                         <!-- FB-14 §4.3: plain-language labels (engineer name kept in the
                              Tag so parsing/persistence stay unchanged) + per-item tooltips
                              carrying the §3 subtitle + mechanism detail. -->
-                        <ComboBox x:Name="ModeCombo" Width="160" SelectionChanged="OnModeSelectionChanged"
+                        <ComboBox x:Name="ModeCombo" Width="150" SelectionChanged="OnModeSelectionChanged"
                                   ToolTipService.ToolTip="Choose how CloudJump acts. Hover each mode for details. Default: Rehearse.">
                             <ComboBoxItem Content="Rehearse (DryRun)" Tag="DryRun"
                                           ToolTipService.ToolTip="Shows what it would do, step by step — touches nothing on your PC. Plans are recorded, never executed. The safe default." />
@@ -207,13 +136,15 @@
                             <ComboBoxItem Content="Hands-on (Drive)" Tag="Drive"
                                           ToolTipService.ToolTip="Sends real mouse and keyboard input. Requires the 'Enable real input' checkbox below. Only for apps Quiet mode can't reach." />
                         </ComboBox>
-                        <CheckBox x:Name="DriveOptInCheck" Content="Drive Opt-In" VerticalAlignment="Center"
-                                  ToolTipService.ToolTip="Allow Hands-on (Drive) mode: CloudJump will move your real mouse and type on your real keyboard. Off = cannot select Drive."
-                                  Checked="OnDriveOptInChanged" Unchecked="OnDriveOptInChanged" />
                     </StackPanel>
+                    <!-- UT-A: Drive opt-in moved to its own row so the mode row
+                         fits the narrower column. -->
+                    <CheckBox x:Name="DriveOptInCheck" Content="Drive Opt-In" Margin="88,0,0,0"
+                              ToolTipService.ToolTip="Allow Hands-on (Drive) mode: CloudJump will move your real mouse and type on your real keyboard. Off = cannot select Drive."
+                              Checked="OnDriveOptInChanged" Unchecked="OnDriveOptInChanged" />
 
                     <!-- Capture Exclusion List Editor -->
-                    <StackPanel Spacing="8">
+                    <StackPanel Spacing="6">
                         <TextBlock Text="Capture Exclusions (process names):" Foreground="#FFCCCCCC" />
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -222,15 +153,16 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <TextBox x:Name="ExclusionInput" Grid.Column="0"
-                                     PlaceholderText="e.g. notepad, chrome, passwordmanager"
+                                     PlaceholderText="e.g. notepad, chrome"
                                      KeyDown="OnExclusionKeyDown"
                                      ToolTipService.ToolTip="Enter a process name (without .exe) to exclude from capture. Press Enter to add." />
-                            <Button x:Name="AddExclusionButton" Grid.Column="1" Content="Add" MinWidth="60" Margin="8,0,0,0"
+                            <Button x:Name="AddExclusionButton" Grid.Column="1" Content="Add" MinWidth="52" Margin="6,0,0,0"
                                     Click="OnAddExclusionClicked" VerticalAlignment="Bottom" />
-                            <Button x:Name="RemoveExclusionButton" Grid.Column="2" Content="Remove Selected" MinWidth="110" Margin="8,0,0,0"
-                                    Click="OnRemoveExclusionClicked" VerticalAlignment="Bottom" />
+                            <Button x:Name="RemoveExclusionButton" Grid.Column="2" Content="Remove" MinWidth="64" Margin="6,0,0,0"
+                                    Click="OnRemoveExclusionClicked" VerticalAlignment="Bottom"
+                                    ToolTipService.ToolTip="Remove the selected exclusion." />
                         </Grid>
-                        <ListView x:Name="ExclusionListView" Height="120" SelectionMode="Single"
+                        <ListView x:Name="ExclusionListView" Height="64" SelectionMode="Single"
                                   ItemsSource="{x:Bind Exclusions, Mode=OneWay}"
                                   ToolTipService.ToolTip="Processes excluded from screen capture. Hard refusals (terminals, Code) are always excluded.">
                             <ListView.ItemTemplate>
@@ -244,12 +176,13 @@
                     <!-- Voice / STT (CloudJump.Voice — push-to-talk voice input).
                          FB-16c: language shown as spelled-out names (stored value
                          stays an ISO-639-1 code); server executable moved behind
-                         an Advanced disclosure. -->
-                    <StackPanel Spacing="8" BorderBrush="#FF444444" BorderThickness="0,1,0,0" Padding="0,8,0,0">
-                        <TextBlock Text="Voice (local whisper.cpp, push-to-talk Ctrl+Space):" Foreground="#FF888888" FontSize="12" />
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <TextBlock Text="STT Language:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="100" />
-                            <ComboBox x:Name="SttLanguageCombo" Width="180"
+                         an Advanced disclosure. UT-A: endpoint box narrowed,
+                         download buttons split over two rows for the column. -->
+                    <StackPanel Spacing="6" BorderBrush="#FF444444" BorderThickness="0,1,0,0" Padding="0,6,0,0">
+                        <TextBlock Text="Voice (local whisper.cpp, push-to-talk Ctrl+Space):" Foreground="#FF888888" FontSize="12" TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="STT Language:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="88" />
+                            <ComboBox x:Name="SttLanguageCombo" Width="130"
                                       SelectionChanged="OnSttLanguageSelectionChanged"
                                       ToolTipService.ToolTip="Language the transcription recognizes. 'Auto-detect' lets whisper.cpp decide (stored as empty).">
                                 <ComboBoxItem Content="Auto-detect" Tag="" />
@@ -265,30 +198,32 @@
                                 <ComboBoxItem Content="Chinese" Tag="zh" />
                                 <ComboBoxItem Content="Korean" Tag="ko" />
                             </ComboBox>
-                            <TextBlock Text="Whisper Model:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Margin="12,0,4,0" />
-                            <ComboBox x:Name="WhisperModelCombo" Width="120" SelectionChanged="OnVoiceSettingsSelectionChanged"
+                            <TextBlock Text="Whisper Model:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Margin="8,0,2,0" />
+                            <ComboBox x:Name="WhisperModelCombo" Width="110" SelectionChanged="OnVoiceSettingsSelectionChanged"
                                       ToolTipService.ToolTip="Whisper model size. Saved to settings.">
                                 <ComboBoxItem Content="Small (~250 MB)" Tag="Small" />
                                 <ComboBoxItem Content="Turbo (~1.1 GB)" Tag="Turbo" />
                             </ComboBox>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <TextBlock Text="STT Endpoint:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="100" />
-                            <TextBox x:Name="SttEndpointBox" Width="236" MaxLength="300"
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="STT Endpoint:" Foreground="#FFCCCCCC" VerticalAlignment="Center" Width="88" />
+                            <TextBox x:Name="SttEndpointBox" Width="160" MaxLength="300"
                                      LostFocus="OnVoiceSettingsLostFocus"
                                      ToolTipService.ToolTip="Local whisper.cpp server endpoint (loopback only). Saved to settings." />
-                            <Button x:Name="TestSttEndpointButton" Content="Test" MinWidth="60" VerticalAlignment="Center"
+                            <Button x:Name="TestSttEndpointButton" Content="Test" MinWidth="52" VerticalAlignment="Center"
                                     Click="OnTestSttEndpointClicked"
                                     ToolTipService.ToolTip="Probe this endpoint's /health (loopback only, never leaves this machine). Result shows on the dot + voice status." />
                             <TextBlock x:Name="SttEndpointStatus" Text="⬤" Foreground="#FF888888" VerticalAlignment="Center" FontSize="16"
                                        ToolTipService.ToolTip="STT endpoint status. Hover for details." />
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
                             <Button x:Name="EnableVoiceButton" Content="Enable Voice" Click="OnEnableVoiceClicked"
                                     ToolTipService.ToolTip="Compose the voice pipeline (PTT to mic to local STT to decider). Transcribed speech fills the task box." />
-                            <Button x:Name="DownloadServerButton" Content="Download Voice Server" Click="OnDownloadServerClicked"
+                            <Button x:Name="DownloadServerButton" Content="Download Server" Click="OnDownloadServerClicked"
                                     ToolTipService.ToolTip="Download the local whisper.cpp server (whisper-server.exe) from official releases. SHA-256 verified. Required for voice." />
-                            <Button x:Name="DownloadModelButton" Content="Download Voice Model" Click="OnDownloadModelClicked"
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Button x:Name="DownloadModelButton" Content="Download Model" Click="OnDownloadModelClicked"
                                     ToolTipService.ToolTip="Download the Whisper model (ggml-small.bin) from official releases. SHA-256 verified. Required for voice." />
                             <TextBlock x:Name="VoiceStatusLabel" Text="voice: off" Foreground="#FF888888"
                                        VerticalAlignment="Center" FontSize="12" TextWrapping="Wrap" />
@@ -303,8 +238,8 @@
                             <StackPanel Spacing="6">
                                 <TextBlock Text="Full path to whisper-server.exe. Leave empty to use the standard install location; the app never launches it automatically."
                                            Foreground="#FF888888" FontSize="12" TextWrapping="Wrap" />
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <TextBox x:Name="WhisperServerExeBox" Width="360" MaxLength="400"
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <TextBox x:Name="WhisperServerExeBox" Width="240" MaxLength="400"
                                              LostFocus="OnVoiceSettingsLostFocus"
                                              ToolTipService.ToolTip="Advanced: full path to whisper-server.exe. Empty = canonical install location. The app never launches it automatically." />
                                     <TextBlock Text="Leave empty unless you installed whisper.cpp elsewhere."
@@ -315,32 +250,34 @@
                     </StackPanel>
 
                     <!-- Safety Toggles (read from shared SafetyConfig) -->
-                    <StackPanel Spacing="8" BorderBrush="#FF444444" BorderThickness="0,1,0,0" Padding="0,8,0,0">
+                    <StackPanel Spacing="6" BorderBrush="#FF444444" BorderThickness="0,1,0,0" Padding="0,6,0,0">
                         <TextBlock Text="Safety Rules (ConfirmBeforeX toggles):" Foreground="#FF888888" FontSize="12" />
-                        <StackPanel Orientation="Horizontal" Spacing="16">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
                             <CheckBox x:Name="ConfirmSendCheck" Content="Confirm before Send" IsChecked="True"
                                       Checked="OnSafetyToggleChanged" Unchecked="OnSafetyToggleChanged" />
                             <CheckBox x:Name="ConfirmDeleteCheck" Content="Confirm before Delete" IsChecked="True"
                                       Checked="OnSafetyToggleChanged" Unchecked="OnSafetyToggleChanged" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="12">
                             <CheckBox x:Name="ConfirmPayCheck" Content="Confirm before Pay" IsChecked="True"
                                       Checked="OnSafetyToggleChanged" Unchecked="OnSafetyToggleChanged" />
                             <CheckBox x:Name="ConfirmCredsCheck" Content="Confirm before Credentials" IsChecked="True"
                                       Checked="OnSafetyToggleChanged" Unchecked="OnSafetyToggleChanged" />
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="16">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
                             <CheckBox x:Name="TakeoverEnabledCheck" Content="Takeover Enabled" IsChecked="True"
                                       Checked="OnSafetyToggleChanged" Unchecked="OnSafetyToggleChanged" />
                             <CheckBox x:Name="KillSwitchEnabledCheck" Content="Kill Switch Enabled" IsChecked="True"
                                       Checked="OnSafetyToggleChanged" Unchecked="OnSafetyToggleChanged" />
                         </StackPanel>
                     <!-- Update Check (stub, off by default) -->
-                    <StackPanel Orientation="Horizontal" Spacing="8">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
                         <CheckBox x:Name="UpdateCheckEnabledCheck" Content="Check for updates"
                                   IsChecked="False" VerticalAlignment="Center"
                                   Checked="OnUpdateCheckChanged" Unchecked="OnUpdateCheckChanged"
                                   ToolTipService.ToolTip="Check for app updates (stub only, no auto-download). Default: disabled." />
                         <Button x:Name="CheckNowButton" Content="Check Now"
-                                Margin="8,0,0,0" VerticalAlignment="Center"
+                                Margin="6,0,0,0" VerticalAlignment="Center"
                                 Click="OnCheckNowClicked"
                                 ToolTipService.ToolTip="Immediately check for available updates." />
                     </StackPanel>
@@ -349,148 +286,242 @@
             </ScrollViewer>
         </Expander>
 
-        <!-- Row 4: Phase indicator + step timeline + Task Panel side by side -->
-        <Grid Grid.Row="4" Margin="0,8,0,8">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="300" />
-            </Grid.ColumnDefinitions>
+        <!-- Column 2: task input + confirmation pills + phase/timeline/task panel. -->
+        <Grid Grid.Column="2" Margin="4,0,0,4">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
 
-            <!-- Left: Phase + Timeline (existing) -->
-            <StackPanel Grid.Column="0" Margin="0,0,8,0">
-                <TextBlock x:Name="PhaseLabel" Text="idle" Foreground="#FF6FD3FF" FontSize="16" FontWeight="SemiBold" />
-                <ListView x:Name="Timeline" Margin="0,8,0,0" SelectionMode="None"
-                          ItemsSource="{x:Bind Steps, Mode=OneWay}">
-                    <ListView.ItemTemplate>
-                        <DataTemplate>
-                            <Grid Margin="0,2">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="70" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="120" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="{Binding TurnPrefix}" Foreground="#FF8A8A8A" />
-                                <TextBlock Grid.Column="1" Text="{Binding Detail}" Foreground="#FFDDDDDD" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Grid.Column="2" Text="{Binding Status}" Foreground="#FF66CC66" TextAlignment="Right" />
-                            </Grid>
-                        </DataTemplate>
-                    </ListView.ItemTemplate>
-                </ListView>
+            <!-- Row 0: task input (Enter runs, Shift+Enter newline) + Run / Stop + Test confirm.
+                 UT-A: input on its own row (full column width), buttons on the
+                 row below; input height 80->56. -->
+            <Grid Grid.Row="0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBox x:Name="TaskInput" Grid.Row="0"
+                         AcceptsReturn="True" TextWrapping="Wrap"
+                         VerticalAlignment="Top" Height="56"
+                         KeyDown="OnTaskKeyDown"
+                         PlaceholderText="Type a task and press Run — voice push-to-talk lives in Settings → Voice (hold Ctrl+Space)."
+                         ToolTipService.ToolTip="Type the task. Enter runs it; Shift+Enter adds a newline." />
+                <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6" Margin="0,8,0,0">
+                    <Button x:Name="RunButton" Content="Run" MinWidth="64"
+                            Click="OnRunClicked" VerticalAlignment="Top"
+                            ToolTipService.ToolTip="Start the dry-run session." />
+                    <Button x:Name="StopButton" Content="Stop" MinWidth="64"
+                            Click="OnStopClicked" VerticalAlignment="Top" IsEnabled="False"
+                            ToolTipService.ToolTip="Cancels the in-flight dry-run session." />
+                    <Button x:Name="TestConfirmButton" Content="Test confirmation" MinWidth="100"
+                            Click="OnTestConfirmation" VerticalAlignment="Top"
+                            ToolTipService.ToolTip="Opens a sample confirmation popup (20 s countdown) through the real ConfirmationGate." />
+                    <CheckBox x:Name="AutoProceedCheck" Content="Auto-proceed on timeout"
+                              IsChecked="True" VerticalAlignment="Center" Margin="6,0,0,0"
+                              ToolTipService.ToolTip="When checked, the confirmation popup auto-Allows on expiry; unchecked auto-Denies (SafetyConfig.CountdownAutoProceeds)." />
+                </StackPanel>
+                <!-- FB-19: one-line how-to-give-tasks pointer (visible hint near the
+                     task input; complements the TaskInput placeholder). -->
+                <TextBlock Grid.Row="2" Margin="0,4,0,0"
+                           Foreground="#FF888888" FontSize="12" TextWrapping="Wrap"
+                           Text="How to give tasks: type above and press Run. Voice: hold Ctrl+Space and speak (set up under Settings → Voice). No wake word — push-to-talk only."
+                           ToolTipService.ToolTip="How to give CloudJump tasks (typed or voice)." />
+                <!-- Guide-mode narration strip (P2-11 §6.10): explains each step in Guide mode. -->
+                <TextBlock x:Name="GuideNarration" Grid.Row="3" Margin="0,6,0,0"
+                           Foreground="#FF9CDCFE" FontSize="12" TextWrapping="Wrap" Text=""
+                           ToolTipService.ToolTip="Guide mode narration: what the current step does and why." />
+                <!-- FB-18 F2: persistent active-mode indicator + discoverable selector (always visible). -->
+                <StackPanel Grid.Row="4" Orientation="Horizontal" Spacing="6" Margin="0,6,0,0" VerticalAlignment="Center">
+                    <TextBlock x:Name="ModeIndicator" VerticalAlignment="Center" FontSize="12" FontWeight="SemiBold"
+                               Foreground="#FF6FD3FF" Text=""
+                               ToolTipService.ToolTip="Active session mode — always shown so you never wonder whether a typed command will execute." />
+                    <Button x:Name="ChangeModeButton" Content="Change mode…" MinWidth="88" Margin="6,0,0,0"
+                            VerticalAlignment="Center" Click="OnChangeModeButtonClicked"
+                            ToolTipService.ToolTip="Open Settings → Session Mode to switch modes: Rehearse, Explain, Quiet mode, Hands-on." />
+                </StackPanel>
+            </Grid>
 
-                <!-- P2-33: six-clock timing log (DESIGN.md §4.2 item 4, §6.4).
-                     Additive: the legacy Steps ListView above is untouched.
-                     FB-8: collapsed by default inside an Expander (was an
-                     always-visible ~210px block); the title moved into the
-                     Expander header, Refresh + status stay inside. Inner grid
-                     markup is unchanged. -->
-                <Expander Header="Timing (6 clocks)" IsExpanded="False" Foreground="#FFCCCCCC" Margin="0,12,0,0">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-                    <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="RefreshTimelineButton" Content="Refresh" MinWidth="72"
-                                Click="OnRefreshTimelineClicked" VerticalAlignment="Center"
-                                ToolTipService.ToolTip="Reload the most recent timing log from %LOCALAPPDATA%\CloudJump\runs\." />
-                        <TextBlock x:Name="RunTimelineStatus" Text="" Foreground="#FF888888" FontSize="12"
-                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
-                    <!-- Column headers (identical column widths as the row template below). -->
-                    <Grid Grid.Row="1" Margin="0,6,0,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="44" />
-                            <ColumnDefinition Width="80" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="76" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="Step" Foreground="#FF888888" FontSize="11" />
-                        <TextBlock Grid.Column="1" Text="Status" Foreground="#FF888888" FontSize="11" />
-                        <TextBlock Grid.Column="2" Text="Obs" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="Observation" />
-                        <TextBlock Grid.Column="3" Text="Trans" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="Transport" />
-                        <TextBlock Grid.Column="4" Text="Infer" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="Inference" />
-                        <TextBlock Grid.Column="5" Text="Disp" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="Dispatch" />
-                        <TextBlock Grid.Column="6" Text="AppRsp" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="App response" />
-                        <TextBlock Grid.Column="7" Text="Fdbk" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="Feedback" />
-                        <TextBlock Grid.Column="8" Text="Bottleneck" Foreground="#FF888888" FontSize="11" TextTrimming="CharacterEllipsis" />
-                    </Grid>
-                    <!-- Items bound to RunTimelineRow (preformatted strings copied
-                         verbatim from TimelineEntryViewModel — see RunTimelineRow
-                         for why the row type exists instead of binding the record). -->
-                    <ListView x:Name="RunTimelineList" Grid.Row="2" Margin="0,4,0,0" SelectionMode="None"
-                              MaxHeight="180"
-                              ItemsSource="{x:Bind RunTimelineEntries, Mode=OneWay}">
+            <!-- Row 1: confirmation pills (ItemsControl bound to Pills collection). -->
+            <ItemsControl x:Name="ConfirmationPills" Grid.Row="1" Margin="0,8,0,0"
+                          ItemsSource="{x:Bind Pills, Mode=OneWay}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border Background="#FF33290F" BorderBrush="#FFFFA500" BorderThickness="1"
+                                CornerRadius="12" Padding="12,8" Margin="0,0,0,4"
+                                HorizontalAlignment="Left">
+                            <StackPanel Orientation="Horizontal" Spacing="12">
+                                <TextBlock Text="{Binding DisplayText}"
+                                           Foreground="#FFFFF0D0" VerticalAlignment="Center" FontSize="14" />
+                                <Button Content="Cancel" MinWidth="64"
+                                        Click="OnPillCancel"
+                                        DataContext="{Binding}"
+                                        Foreground="#FFDDDDDD"
+                                        Background="#FF442200"
+                                        BorderBrush="#FFFFA500"
+                                        BorderThickness="1"
+                                        ToolTipService.ToolTip="Deny this action." />
+                                <Button Content="Now" MinWidth="64"
+                                        Click="OnPillNow"
+                                        DataContext="{Binding}"
+                                        Foreground="#FF1E1E1E"
+                                        Background="#FFFFA500"
+                                        BorderThickness="0"
+                                        ToolTipService.ToolTip="Allow this action immediately." />
+                            </StackPanel>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <!-- Row 2: Phase indicator + step timeline above the Task Panel.
+                 UT-A: the old side-by-side (* + 300) split did not fit the
+                 narrower column, so the panel stacks below the timeline;
+                 Timeline ListView capped at 100 DIP (was unbounded Auto,
+                 which grew with every step and forced the root scrollbar);
+                 TaskListView 160->96 (scrolls internally). -->
+            <Grid Grid.Row="2" Margin="0,8,0,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <!-- Phase + Timeline (existing) -->
+                <StackPanel Grid.Row="0">
+                    <TextBlock x:Name="PhaseLabel" Text="idle" Foreground="#FF6FD3FF" FontSize="16" FontWeight="SemiBold" />
+                    <ListView x:Name="Timeline" Margin="0,8,0,0" SelectionMode="None" MaxHeight="100"
+                              ItemsSource="{x:Bind Steps, Mode=OneWay}">
                         <ListView.ItemTemplate>
                             <DataTemplate>
                                 <Grid Margin="0,2">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="44" />
-                                        <ColumnDefinition Width="80" />
+                                        <ColumnDefinition Width="60" />
                                         <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="76" />
+                                        <ColumnDefinition Width="100" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="{Binding StepIndex}" Foreground="#FF8A8A8A" />
-                                    <TextBlock Grid.Column="1" Text="{Binding Status}" Foreground="#FF66CC66" />
-                                    <TextBlock Grid.Column="2" Text="{Binding Observation}" Foreground="#FFDDDDDD" />
-                                    <TextBlock Grid.Column="3" Text="{Binding Transport}" Foreground="#FFDDDDDD" />
-                                    <TextBlock Grid.Column="4" Text="{Binding Inference}" Foreground="#FFDDDDDD" />
-                                    <TextBlock Grid.Column="5" Text="{Binding Dispatch}" Foreground="#FFDDDDDD" />
-                                    <TextBlock Grid.Column="6" Text="{Binding AppResponse}" Foreground="#FFDDDDDD" />
-                                    <TextBlock Grid.Column="7" Text="{Binding Feedback}" Foreground="#FFDDDDDD" />
-                                    <TextBlock Grid.Column="8" Text="{Binding Bottleneck}" Foreground="#FFFFA500" />
+                                    <TextBlock Grid.Column="0" Text="{Binding TurnPrefix}" Foreground="#FF8A8A8A" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Detail}" Foreground="#FFDDDDDD" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Status}" Foreground="#FF66CC66" TextAlignment="Right" />
                                 </Grid>
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
-                    <TextBlock x:Name="RunTimelineEmptyText" Grid.Row="2" Text="no timing log yet"
-                               Foreground="#FF888888" Margin="0,4,0,0" Visibility="Visible" />
-                </Grid>
-                </Expander>
-            </StackPanel>
 
-            <!-- Right: Task Panel -->
-            <Border Grid.Column="1" Background="#FF252525" CornerRadius="8" Padding="8" BorderBrush="#FF444444" BorderThickness="1">
-                <StackPanel>
-                    <TextBlock Text="Task Panel" Foreground="#FF6FD3FF" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,8" />
-                    <!-- FB-8: 350 -> 160 so the panel fits the compact default window
-                         height; the ListView already scrolls internally. -->
-                    <ListView x:Name="TaskListView" Height="160" SelectionMode="Single"
-                              ItemsSource="{x:Bind Tasks, Mode=OneWay}">
-                        <ListView.ItemTemplate>
-                            <DataTemplate>
-                                <StackPanel Margin="0,4">
-                                    <TextBlock Text="{Binding Title}" Foreground="#FFDDDDDD" TextTrimming="CharacterEllipsis" FontWeight="Medium" />
-                                    <TextBlock Text="{Binding PhaseElapsed}" Foreground="#FF6FD3FF" FontSize="12" />
-                                    <TextBlock Text="{Binding Status}" Foreground="#FF88CC88" FontSize="12" />
-                                </StackPanel>
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
-                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
-                        <Button x:Name="TaskDoneButton" Content="Mark Done" MinWidth="90"
-                                Click="OnTaskDoneClicked"
-                                ToolTipService.ToolTip="Mark the selected task as done." />
-                        <Button x:Name="TaskClearButton" Content="Clear Done" MinWidth="90"
-                                Click="OnTaskClearClicked"
-                                ToolTipService.ToolTip="Remove completed tasks from the list." />
-                    </StackPanel>
+                    <!-- P2-33: six-clock timing log (DESIGN.md §4.2 item 4, §6.4).
+                         FB-8: collapsed by default inside an Expander; the title
+                         moved into the Expander header, Refresh + status stay
+                         inside. Inner grid markup is unchanged. -->
+                    <Expander Header="Timing (6 clocks)" IsExpanded="False" Foreground="#FFCCCCCC" Margin="0,8,0,0">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="6">
+                            <Button x:Name="RefreshTimelineButton" Content="Refresh" MinWidth="64"
+                                    Click="OnRefreshTimelineClicked" VerticalAlignment="Center"
+                                    ToolTipService.ToolTip="Reload the most recent timing log from %LOCALAPPDATA%\CloudJump\runs\." />
+                            <TextBlock x:Name="RunTimelineStatus" Text="" Foreground="#FF888888" FontSize="12"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <!-- Column headers (identical column widths as the row template below). -->
+                        <Grid Grid.Row="1" Margin="0,6,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="36" />
+                                <ColumnDefinition Width="64" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="64" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="Step" Foreground="#FF888888" FontSize="11" />
+                            <TextBlock Grid.Column="1" Text="Status" Foreground="#FF888888" FontSize="11" />
+                            <TextBlock Grid.Column="2" Text="Obs" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="Observation" />
+                            <TextBlock Grid.Column="3" Text="Trans" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="Transport" />
+                            <TextBlock Grid.Column="4" Text="Infer" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="Inference" />
+                            <TextBlock Grid.Column="5" Text="Disp" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="Dispatch" />
+                            <TextBlock Grid.Column="6" Text="AppRsp" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="App response" />
+                            <TextBlock Grid.Column="7" Text="Fdbk" Foreground="#FF888888" FontSize="11" ToolTipService.ToolTip="Feedback" />
+                            <TextBlock Grid.Column="8" Text="Bottl" Foreground="#FF888888" FontSize="11" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="Bottleneck" />
+                        </Grid>
+                        <!-- Items bound to RunTimelineRow (preformatted strings copied
+                             verbatim from TimelineEntryViewModel — see RunTimelineRow
+                             for why the row type exists instead of binding the record). -->
+                        <ListView x:Name="RunTimelineList" Grid.Row="2" Margin="0,4,0,0" SelectionMode="None"
+                                  MaxHeight="140"
+                                  ItemsSource="{x:Bind RunTimelineEntries, Mode=OneWay}">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,2">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="36" />
+                                            <ColumnDefinition Width="64" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="64" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{Binding StepIndex}" Foreground="#FF8A8A8A" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Status}" Foreground="#FF66CC66" />
+                                        <TextBlock Grid.Column="2" Text="{Binding Observation}" Foreground="#FFDDDDDD" />
+                                        <TextBlock Grid.Column="3" Text="{Binding Transport}" Foreground="#FFDDDDDD" />
+                                        <TextBlock Grid.Column="4" Text="{Binding Inference}" Foreground="#FFDDDDDD" />
+                                        <TextBlock Grid.Column="5" Text="{Binding Dispatch}" Foreground="#FFDDDDDD" />
+                                        <TextBlock Grid.Column="6" Text="{Binding AppResponse}" Foreground="#FFDDDDDD" />
+                                        <TextBlock Grid.Column="7" Text="{Binding Feedback}" Foreground="#FFDDDDDD" />
+                                        <TextBlock Grid.Column="8" Text="{Binding Bottleneck}" Foreground="#FFFFA500" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                        <TextBlock x:Name="RunTimelineEmptyText" Grid.Row="2" Text="no timing log yet"
+                                   Foreground="#FF888888" Margin="0,4,0,0" Visibility="Visible" />
+                    </Grid>
+                    </Expander>
                 </StackPanel>
-            </Border>
+
+                <!-- Task Panel (stacked below the timeline; UT-A) -->
+                <Border Grid.Row="1" Background="#FF252525" CornerRadius="8" Padding="8" BorderBrush="#FF444444" BorderThickness="1" Margin="0,8,0,0">
+                    <StackPanel>
+                        <TextBlock Text="Task Panel" Foreground="#FF6FD3FF" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,6" />
+                        <ListView x:Name="TaskListView" Height="96" SelectionMode="Single"
+                                  ItemsSource="{x:Bind Tasks, Mode=OneWay}">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="0,4">
+                                        <TextBlock Text="{Binding Title}" Foreground="#FFDDDDDD" TextTrimming="CharacterEllipsis" FontWeight="Medium" />
+                                        <TextBlock Text="{Binding PhaseElapsed}" Foreground="#FF6FD3FF" FontSize="12" />
+                                        <TextBlock Text="{Binding Status}" Foreground="#FF88CC88" FontSize="12" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,6,0,0">
+                            <Button x:Name="TaskDoneButton" Content="Mark Done" MinWidth="84"
+                                    Click="OnTaskDoneClicked"
+                                    ToolTipService.ToolTip="Mark the selected task as done." />
+                            <Button x:Name="TaskClearButton" Content="Clear Done" MinWidth="84"
+                                    Click="OnTaskClearClicked"
+                                    ToolTipService.ToolTip="Remove completed tasks from the list." />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Grid>
         </Grid>
 
-        <!-- Row 5: status line (session status, scrubbed error, replay path, elapsed) + copy. -->
-        <Grid Grid.Row="5">
+        <!-- Status row (session status, scrubbed error, replay path, elapsed) + copy — spans all columns. -->
+        <Grid Grid.Row="1" Grid.ColumnSpan="3" Margin="0,8,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />

@@ -7,6 +7,10 @@
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+                <!-- UT-A (kanban t_a594a521): high-contrast, always-visible
+                     scrollbars. Merged AFTER XamlControlsResources so the
+                     overrides win. -->
+                <ResourceDictionary Source="ScrollbarStyles.xaml" />
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
     </Application.Resources>
