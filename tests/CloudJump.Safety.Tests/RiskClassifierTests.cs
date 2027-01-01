@@ -157,4 +157,86 @@ public class RiskClassifierTests
         Assert.False(m.NeedsConfirmation);
         Assert.Equal("heuristic", m.Source);
     }
+
+    // ===== CJ-P1-2: word-boundary keyword matching =====
+
+    [Fact]
+    public void Pay_Keyword_DoesNotMatchInsideLongerWord()
+    {
+        // "display" contains "pay" as a substring; with whole-word matching
+        // it must NOT trigger the Pay class.
+        var r = RiskClassifier.Classify(new ActionIntent("display", Text: "display the dashboard"), Default);
+        Assert.False(r.NeedsConfirmation);
+        Assert.Equal(RiskCategory.None, r.Category);
+    }
+
+    [Fact]
+    public void SubstringKeywords_DontMatchInsideLongerWords()
+    {
+        // "repayment" contains "pay" and "order" inside "reordered" — neither
+        // may flag. ("repayment" genuinely IS payment-adjacent, but the
+        // heuristic floor is deliberately conservative about word shapes;
+        // the model advisor layer covers semantic cases.)
+        var r1 = RiskClassifier.Classify(new ActionIntent("display", Text: "the reordered shipment"), Default);
+        Assert.False(r1.NeedsConfirmation);
+
+        // "sender" contains "send"; "deletion" contains "delete".
+        var r2 = RiskClassifier.Classify(new ActionIntent("type", Text: "the sender of the deletion notice"), Default);
+        Assert.False(r2.NeedsConfirmation);
+    }
+
+    [Fact]
+    public void GenuineKeyword_StillMatches_AntiRegression()
+    {
+        var pay = RiskClassifier.Classify(new ActionIntent("pay", Text: "pay the invoice"), Default);
+        Assert.True(pay.NeedsConfirmation);
+        Assert.Equal(RiskCategory.Pay, pay.Category);
+
+        var send = RiskClassifier.Classify(new ActionIntent("type", Text: "please send this email"), Default);
+        Assert.True(send.NeedsConfirmation);
+        Assert.Equal(RiskCategory.Send, send.Category);
+
+        var del = RiskClassifier.Classify(new ActionIntent("delete file"), Default);
+        Assert.True(del.NeedsConfirmation);
+        Assert.Equal(RiskCategory.Delete, del.Category);
+    }
+
+    [Fact]
+    public void Keyword_WithSurroundingPunctuation_StillMatches()
+    {
+        // Tokenizer strips surrounding non-alphanumeric punctuation.
+        var r = RiskClassifier.Classify(new ActionIntent("type", Text: "\"Pay\" the invoice, please!"), Default);
+        Assert.True(r.NeedsConfirmation);
+        Assert.Equal(RiskCategory.Pay, r.Category);
+    }
+
+    [Fact]
+    public void MultiWordPhrase_StillMatchesWholePhrase()
+    {
+        var r = RiskClassifier.Classify(new ActionIntent("type", Text: "please clear history now"), Default);
+        Assert.True(r.NeedsConfirmation);
+        Assert.Equal(RiskCategory.Delete, r.Category);
+    }
+
+    [Fact]
+    public void MultiWordPhrase_DoesNotMatchPartialWords()
+    {
+        // "clear" alone is not a keyword; only the phrase "clear history" is.
+        // "cleared history" must not match (whole-word, not prefix).
+        var r = RiskClassifier.Classify(new ActionIntent("type", Text: "cleared history of errors"), Default);
+        Assert.False(r.NeedsConfirmation);
+    }
+
+    [Fact]
+    public void CaseInsensitive_StillMatches_UppercaseAndMixedCase()
+    {
+        // Behavior preserved: Normalize lowercases both sides.
+        var upper = RiskClassifier.Classify(new ActionIntent("DISPLAY", Text: "PAY the invoice"), Default);
+        Assert.True(upper.NeedsConfirmation);
+        Assert.Equal(RiskCategory.Pay, upper.Category);
+
+        var mixed = RiskClassifier.Classify(new ActionIntent("Type", Text: "Clear History"), Default);
+        Assert.True(mixed.NeedsConfirmation);
+        Assert.Equal(RiskCategory.Delete, mixed.Category);
+    }
 }

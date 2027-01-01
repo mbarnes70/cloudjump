@@ -112,23 +112,82 @@ public static class RiskClassifier
     {
         matched = string.Empty;
         // The action verb itself is the strongest signal; check it first.
+        string[] actionTokens = Tokenize(action);
         foreach (string kw in keywords)
         {
-            if (action.Contains(kw, StringComparison.Ordinal))
+            if (ContainsKeyword(actionTokens, kw))
             {
                 matched = kw;
                 return true;
             }
         }
+        string[] tokens = Tokenize(haystack);
         foreach (string kw in keywords)
         {
-            if (haystack.Contains(kw, StringComparison.Ordinal))
+            if (ContainsKeyword(tokens, kw))
             {
                 matched = kw;
                 return true;
             }
         }
         return false;
+    }
+
+    /// <summary>
+    /// CJ-P1-2: whole-word keyword matching. A keyword matches only when it
+    /// appears as a complete word (single-word keywords) or complete phrase
+    /// (multi-word keywords like "clear history") — never as a substring
+    /// inside a longer word. This mirrors the proven InstantCmds pattern:
+    /// whitespace tokenization + strip surrounding non-alphanumeric
+    /// punctuation + whole-token comparison. Both inputs are already
+    /// lowercased by <see cref="Normalize"/>, and the keyword sets are
+    /// lowercase, so matching stays case-insensitive (behavior preserved).
+    /// </summary>
+    private static bool ContainsKeyword(string[] tokens, string keyword)
+    {
+        string[] kwWords = keyword.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (kwWords.Length == 0) return false;
+
+        if (kwWords.Length == 1)
+        {
+            foreach (string token in tokens)
+            {
+                if (token == kwWords[0]) return true;
+            }
+            return false;
+        }
+
+        // Phrase keyword: require the words to appear consecutively.
+        for (int i = 0; i + kwWords.Length <= tokens.Length; i++)
+        {
+            bool seq = true;
+            for (int j = 0; j < kwWords.Length; j++)
+            {
+                if (tokens[i + j] != kwWords[j]) { seq = false; break; }
+            }
+            if (seq) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Split <paramref name="s"/> (already lowercased) into whole-word tokens:
+    /// split on whitespace, then strip surrounding non-alphanumeric
+    /// punctuation ("pay," → "pay", "\"send\"" → "send"). Internal
+    /// punctuation is preserved ("e-mail" stays "e-mail"). Empty tokens
+    /// (pure-punctuation fragments) are dropped.
+    /// </summary>
+    private static string[] Tokenize(string s)
+    {
+        var tokens = new List<string>();
+        foreach (string raw in s.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            int start = 0, end = raw.Length;
+            while (start < end && !char.IsLetterOrDigit(raw[start])) start++;
+            while (end > start && !char.IsLetterOrDigit(raw[end - 1])) end--;
+            if (end > start) tokens.Add(raw[start..end]);
+        }
+        return tokens.ToArray();
     }
 
     private static string? BuildReason(RiskCategory category, bool needsConfirmation) => category switch
