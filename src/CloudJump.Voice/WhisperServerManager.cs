@@ -181,6 +181,19 @@ public sealed class WhisperServerManager : IAsyncDisposable
     /// <summary>True once the health endpoint answered and the process is still running.</summary>
     public bool IsReady { get; private set; }
 
+    /// <summary>
+    /// Detailed diagnostic from the last <see cref="StartAsync"/> attempt.
+    /// Null when the server is ready or no start has been attempted.
+    /// Contains the process exit code, stderr tail, and a human-readable reason
+    /// (e.g. missing VC++ runtime, port in use, model load timeout).
+    /// </summary>
+    public string? LastStartFailure { get; private set; }
+
+    /// <summary>
+    /// Last ~10 lines of the server's stdout/stderr, for diagnostic display.
+    /// </summary>
+    public string? LastOutputTail { get; private set; }
+
     /// <summary>The loopback URL the server is served from.</summary>
     public Uri BaseUrl => _config.BaseUrl;
 
@@ -232,6 +245,8 @@ public sealed class WhisperServerManager : IAsyncDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (IsReady)
         {
+            LastStartFailure = null;
+            LastOutputTail = null;
             return true;
         }
 
@@ -261,7 +276,18 @@ public sealed class WhisperServerManager : IAsyncDisposable
                 RedirectStandardError = true,
                 CreateNoWindow = true,
             };
-            process = _launcher.Start(startInfo);
+            try
+            {
+                process = _launcher.Start(startInfo);
+            }
+            catch (Exception ex)
+            {
+                // Process launch failed (e.g. missing VC++ runtime, exe not found).
+                _startInProgress = false;
+                LastStartFailure = $"could not start '{_config.ServerExecutablePath}': {ex.Message} (missing native dependency? ensure the Visual C++ Redistributable 2015-2022 is installed).";
+                LastOutputTail = string.Empty;
+                return false;
+            }
             _process = process;
             process.OutputLine += OnOutputLine;
             _startInProgress = true;
@@ -278,6 +304,8 @@ public sealed class WhisperServerManager : IAsyncDisposable
             {
                 _startInProgress = false;
                 IsReady = true;
+                LastStartFailure = null;
+                LastOutputTail = null;
                 return true;
             }
 
@@ -289,6 +317,18 @@ public sealed class WhisperServerManager : IAsyncDisposable
             {
                 _startInProgress = false;
                 IsReady = false;
+                var code = 0;
+                string tail = "";
+                lock (_gate)
+                {
+                    if (_process is { } p)
+                    {
+                        code = p.ExitCode;
+                        tail = LastOutputCore();
+                    }
+                }
+                LastStartFailure = $"server process exited before it became ready (exit code {code}); last output: '{tail}'.";
+                LastOutputTail = tail;
                 return false;
             }
 
@@ -297,6 +337,8 @@ public sealed class WhisperServerManager : IAsyncDisposable
             {
                 _startInProgress = false;
                 IsReady = false;
+                LastStartFailure = "server start cancelled by caller.";
+                LastOutputTail = LastOutputCore();
                 return false;
             }
         }
@@ -305,6 +347,8 @@ public sealed class WhisperServerManager : IAsyncDisposable
         // cancelled). Clear the in-flight flag so the next attempt is not poisoned.
         _startInProgress = false;
         IsReady = false;
+        LastStartFailure = $"server did not answer /health within {_config.StartupTimeoutSeconds}s (model load in progress on a slow machine?).";
+        LastOutputTail = LastOutputCore();
         return false;
     }
 
@@ -371,6 +415,27 @@ public sealed class WhisperServerManager : IAsyncDisposable
         }
 
         IsReady = false;
+    }
+
+    /// <summary>
+    /// Stops managing the server process WITHOUT killing it (the server keeps running).
+    /// Used by the STT Test button when it auto-starts the bundled server:
+    /// the test spawns the server, verifies it works, then calls Detach() so the
+    /// process survives for the user's session (adopted by the next Enable Voice).
+    /// Safe to call repeatedly; called by DisposeAsync unless Detach() was invoked first.
+    /// </summary>
+    public void Detach()
+    {
+        lock (_gate)
+        {
+            if (_process is not null)
+            {
+                _process.OutputLine -= OnOutputLine;
+                _process = null;
+            }
+            _startInProgress = false;
+        }
+        // IsReady remains true (the server is still healthy on the port)
     }
 
     /// <inheritdoc/>

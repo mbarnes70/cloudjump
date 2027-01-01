@@ -114,6 +114,11 @@ public sealed class VoiceComposition : IAsyncDisposable
                 $"Whisper model not found: {ExpectedModelPath(settings)}. Use the 'Download Voice Model' button in Settings → Voice to install the selected model before enabling voice.");
         }
 
+        // Scale startup timeout by model size: small (487MB) → 60s, turbo (1.6GB) → 180s.
+        // On slow VMs, loading 487MB can exceed 30s; turbo is 3.3× larger.
+        var isTurbo = settings.Voice.Model == WhisperModel.Turbo;
+        var startupTimeout = isTurbo ? 180 : 60;
+
         var config = new VoiceConfig
         {
             ServerExecutablePath = serverExe,
@@ -129,6 +134,7 @@ public sealed class VoiceComposition : IAsyncDisposable
             WakeWord = string.IsNullOrWhiteSpace(voice.WakeWord)
                 ? VoiceDefaults.WakeWord
                 : voice.WakeWord.Trim(),
+            StartupTimeoutSeconds = startupTimeout,
         };
 
         // 4. Compose. Any exception here is a configuration problem, not a
@@ -331,7 +337,9 @@ public sealed class VoiceComposition : IAsyncDisposable
             return true;
         }
 
-        Error = "Whisper server did not become ready within the startup timeout.";
+        // Use the manager's detailed diagnostics (process exit code, stderr tail,
+        // missing VC++ runtime, etc.) instead of the generic timeout message.
+        Error = _serverManager.LastStartFailure ?? "Whisper server did not become ready within the startup timeout.";
         return false;
     }
 
