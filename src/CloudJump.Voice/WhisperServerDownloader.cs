@@ -49,6 +49,19 @@ public sealed class WhisperServerDownloader : IDisposable
     }
 
     /// <summary>
+    /// The four VC++ runtime DLLs that whisper-server.exe (MSVC build) imports.
+    /// These are not included in the pinned whisper.cpp release ZIP but are staged
+    /// app-local by the CloudJump installer (UT-E fix for 0xC0000135).
+    /// </summary>
+    private static readonly string[] VcRuntimeDlls =
+    {
+        "MSVCP140.dll",
+        "VCRUNTIME140.dll",
+        "VCRUNTIME140_1.dll",
+        "VCOMP140.dll"
+    };
+
+    /// <summary>
     /// Downloads the server ZIP, verifies its SHA-256, extracts all files
     /// to <paramref name="destinationDirectory"/>, and returns the path to
     /// the extracted whisper-server.exe.
@@ -63,7 +76,8 @@ public sealed class WhisperServerDownloader : IDisposable
         WhisperServerInfo info,
         string destinationDirectory,
         IProgress<DownloadProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? bundleDirectory = null)
     {
         if (info is null)
             throw new ArgumentNullException(nameof(info));
@@ -88,6 +102,14 @@ public sealed class WhisperServerDownloader : IDisposable
             // 3. Extract all files from the ZIP to the destination directory
             await ExtractZipAsync(tempZipPath, destinationDirectory, cancellationToken)
                 .ConfigureAwait(false);
+
+            // 3a. Seed VC++ runtime DLLs from the app's bundle directory (best-effort, non-fail-closed).
+            // Only copies if the source has the DLL and the destination doesn't already have it
+            // (never overwrites files that shipped in the ZIP). When no explicit bundle directory
+            // is given, default to the installer-staged bundle next to the executable
+            // (install-dir\whisper — where build-installer.ps1 places the runtime DLLs).
+            var effectiveBundleDir = bundleDirectory ?? Path.Combine(AppContext.BaseDirectory, "whisper");
+            SeedVcRuntimeDlls(effectiveBundleDir, destinationDirectory);
 
             // 4. Verify the EXE was extracted
             if (!File.Exists(finalExePath))
@@ -115,9 +137,10 @@ public sealed class WhisperServerDownloader : IDisposable
     public Task<string> DownloadAsync(
         string destinationDirectory,
         IProgress<DownloadProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? bundleDirectory = null)
     {
-        return DownloadAsync(WhisperServerCatalog.Server, destinationDirectory, progress, cancellationToken);
+        return DownloadAsync(WhisperServerCatalog.Server, destinationDirectory, progress, cancellationToken, bundleDirectory);
     }
 
     /// <summary>
@@ -287,6 +310,44 @@ public sealed class WhisperServerDownloader : IDisposable
         catch (IOException)
         {
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Best-effort seeding of VC++ runtime DLLs from the app's bundle directory
+    /// (the install-dir whisper folder next to the executable) into the extraction
+    /// directory. Only copies a DLL if:
+    /// 1. The bundle directory exists and contains the DLL
+    /// 2. The extraction directory does NOT already have that DLL (never overwrites
+    ///    files that shipped in the downloaded ZIP)
+    /// Missing source DLLs are silently skipped — the download path must not
+    /// become fail-closed.
+    /// </summary>
+    /// <param name="bundleDirectory">The app's bundle directory (e.g. AppContext.BaseDirectory + "\\whisper"). Can be null.</param>
+    /// <param name="destinationDirectory">The extraction directory where the ZIP was unpacked.</param>
+    public static void SeedVcRuntimeDlls(string? bundleDirectory, string destinationDirectory)
+    {
+        if (string.IsNullOrEmpty(bundleDirectory) || !Directory.Exists(bundleDirectory))
+            return;
+
+        try
+        {
+            foreach (string dll in VcRuntimeDlls)
+            {
+                string srcPath = Path.Combine(bundleDirectory, dll);
+                string dstPath = Path.Combine(destinationDirectory, dll);
+
+                // Only copy if source exists AND destination does NOT exist (never overwrite ZIP files)
+                if (File.Exists(srcPath) && !File.Exists(dstPath))
+                {
+                    File.Copy(srcPath, dstPath);
+                }
+            }
+        }
+        catch
+        {
+            // Best-effort: any failure (permissions, locked files, etc.) is silently ignored.
+            // The download path must not become fail-closed.
         }
     }
 }

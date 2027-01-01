@@ -137,6 +137,45 @@ public class WhisperServerManagerTests
     }
 
     [Fact]
+    public async Task ProcessExitsWithDllNotFound_LastStartFailureIncludesHint()
+    {
+        // Custom launcher that returns a handle pre-configured to exit with 0xC0000135
+        const int dllNotFound = unchecked((int)0xC0000135);
+        var launcher = new DllNotFoundLauncher(dllNotFound);
+        int deadPort = FakeHttpServer.GetFreePort();
+        var config = new VoiceConfig
+        {
+            ServerExecutablePath = @"C:\tools\whisper-server.exe",
+            Port = deadPort,
+            StartupTimeoutSeconds = 1,
+        };
+
+        using var client = LoopbackHttpClientFactory.Create(config.BaseUrl);
+        await using var manager = new WhisperServerManager(config, launcher, client, pollIntervalMs: 20);
+
+        Assert.False(await manager.StartAsync());
+
+        // LastStartFailure should include the human-readable hint
+        Assert.NotNull(manager.LastStartFailure);
+        Assert.Contains("0xC0000135", manager.LastStartFailure);
+        Assert.Contains("Visual C++ runtime", manager.LastStartFailure);
+        Assert.Contains("VC++ 2015-2022", manager.LastStartFailure);
+    }
+
+    private sealed class DllNotFoundLauncher : IProcessLauncher
+    {
+        private readonly int _exitCode;
+        public DllNotFoundLauncher(int exitCode) => _exitCode = exitCode;
+
+        public IProcessHandle Start(ProcessStartInfo startInfo)
+        {
+            var handle = new FakeProcessHandle();
+            handle.Exit(_exitCode);
+            return handle;
+        }
+    }
+
+    [Fact]
     public void NonLoopbackConfig_IsRejectedAtConstruction()
     {
         using var client = new HttpClient();
@@ -231,5 +270,31 @@ public class WhisperServerManagerTests
 
         Assert.False(healthy);
         Assert.Contains("loopback", error);
+    }
+
+    // ── UT-E: DecodeExitCode pure function tests ───────────────────────────
+
+    [Fact]
+    public static void DecodeExitCode_DllNotFound_ReturnsHint()
+    {
+        // 0xC0000135 = STATUS_DLL_NOT_FOUND = -1073741515 (signed 32-bit)
+        const int dllNotFound = unchecked((int)0xC0000135);
+
+        string? hint = WhisperServerManager.DecodeExitCode(dllNotFound);
+
+        Assert.NotNull(hint);
+        Assert.Contains("0xC0000135", hint);
+        Assert.Contains("Visual C++ runtime", hint);
+        Assert.Contains("VC++ 2015-2022", hint);
+    }
+
+    [Fact]
+    public static void DecodeExitCode_OtherCodes_ReturnsNull()
+    {
+        Assert.Null(WhisperServerManager.DecodeExitCode(0));
+        Assert.Null(WhisperServerManager.DecodeExitCode(1));
+        Assert.Null(WhisperServerManager.DecodeExitCode(-1));
+        Assert.Null(WhisperServerManager.DecodeExitCode(42));
+        Assert.Null(WhisperServerManager.DecodeExitCode(-1073741514)); // adjacent code
     }
 }

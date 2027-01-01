@@ -1,3 +1,4 @@
+using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
 
@@ -326,5 +327,102 @@ public class WhisperServerDownloaderTests : IDisposable
         string manual = ComputeSha256Hex(data);
         string catalog = WhisperServerCatalog.HashHex(data);
         Assert.Equal(manual, catalog);
+    }
+
+    // ── UT-E: SeedVcRuntimeDlls tests ──────────────────────────────────────
+
+    [Fact]
+    public void SeedVcRuntimeDlls_NullBundleDir_DoesNothing()
+    {
+        using var temp = new TempDir();
+        WhisperServerDownloader.SeedVcRuntimeDlls(null, temp.Path);
+        WhisperServerDownloader.SeedVcRuntimeDlls("", temp.Path);
+
+        // No exception, no files created
+        Assert.Empty(Directory.GetFiles(temp.Path));
+    }
+
+    [Fact]
+    public void SeedVcRuntimeDlls_NonExistentBundleDir_DoesNothing()
+    {
+        using var temp = new TempDir();
+        string missingDir = Path.Combine(temp.Path, "missing");
+        WhisperServerDownloader.SeedVcRuntimeDlls(missingDir, temp.Path);
+
+        Assert.Empty(Directory.GetFiles(temp.Path));
+    }
+
+    [Fact]
+    public void SeedVcRuntimeDlls_CopiesMissingDlls_WhenSourceHasThem()
+    {
+        using var src = new TempDir();
+        using var dst = new TempDir();
+
+        // Create two of the four DLLs in the source
+        File.WriteAllBytes(Path.Combine(src.Path, "MSVCP140.dll"), [0x4D, 0x5A]);
+        File.WriteAllBytes(Path.Combine(src.Path, "VCRUNTIME140.dll"), [0x4D, 0x5A]);
+
+        WhisperServerDownloader.SeedVcRuntimeDlls(src.Path, dst.Path);
+
+        // Only the two present in source should be copied
+        Assert.True(File.Exists(Path.Combine(dst.Path, "MSVCP140.dll")));
+        Assert.True(File.Exists(Path.Combine(dst.Path, "VCRUNTIME140.dll")));
+        Assert.False(File.Exists(Path.Combine(dst.Path, "VCRUNTIME140_1.dll")));
+        Assert.False(File.Exists(Path.Combine(dst.Path, "VCOMP140.dll")));
+    }
+
+    [Fact]
+    public void SeedVcRuntimeDlls_DoesNotOverwrite_ExistingDllInDestination()
+    {
+        using var src = new TempDir();
+        using var dst = new TempDir();
+
+        // Source has the DLL
+        File.WriteAllBytes(Path.Combine(src.Path, "MSVCP140.dll"), [0x4D, 0x5A, 0x01]); // source version
+        // Destination already has a different version (simulating ZIP-provided DLL)
+        File.WriteAllBytes(Path.Combine(dst.Path, "MSVCP140.dll"), [0x4D, 0x5A, 0x02]); // ZIP version
+
+        WhisperServerDownloader.SeedVcRuntimeDlls(src.Path, dst.Path);
+
+        // Destination should keep the ZIP version (not overwritten)
+        byte[] dstContent = File.ReadAllBytes(Path.Combine(dst.Path, "MSVCP140.dll"));
+        Assert.Equal([0x4D, 0x5A, 0x02], dstContent);
+    }
+
+    [Fact]
+    public void SeedVcRuntimeDlls_AllFourDlls_CopiedWhenPresent()
+    {
+        using var src = new TempDir();
+        using var dst = new TempDir();
+
+        // Create all four DLLs in the source
+        foreach (string dll in new[] { "MSVCP140.dll", "VCRUNTIME140.dll", "VCRUNTIME140_1.dll", "VCOMP140.dll" })
+        {
+            File.WriteAllBytes(Path.Combine(src.Path, dll), [0x4D, 0x5A]);
+        }
+
+        WhisperServerDownloader.SeedVcRuntimeDlls(src.Path, dst.Path);
+
+        // All four should be copied
+        Assert.True(File.Exists(Path.Combine(dst.Path, "MSVCP140.dll")));
+        Assert.True(File.Exists(Path.Combine(dst.Path, "VCRUNTIME140.dll")));
+        Assert.True(File.Exists(Path.Combine(dst.Path, "VCRUNTIME140_1.dll")));
+        Assert.True(File.Exists(Path.Combine(dst.Path, "VCOMP140.dll")));
+    }
+
+    private sealed class TempDir : IDisposable
+    {
+        public string Path { get; }
+
+        public TempDir()
+        {
+            Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cloudjump-seed-test", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path);
+        }
+
+        public void Dispose()
+        {
+            try { Directory.Delete(Path, recursive: true); } catch { }
+        }
     }
 }

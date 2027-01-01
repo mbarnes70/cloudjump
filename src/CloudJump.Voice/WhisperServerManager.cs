@@ -201,6 +201,38 @@ public sealed class WhisperServerManager : IAsyncDisposable
     public event EventHandler<WhisperServerCrashedEventArgs>? Crashed;
 
     /// <summary>
+    /// The exit code for STATUS_DLL_NOT_FOUND (0xC0000135), which occurs when
+    /// a native dependency (e.g. VC++ runtime DLLs) is missing at process load.
+    /// </summary>
+    private const int DllNotFoundExitCode = unchecked((int)0xC0000135); // -1073741515
+
+    /// <summary>
+    /// Pure function: decodes a known process exit code into a human-readable
+    /// diagnostic hint, or <c>null</c> if the code is not recognized.
+    /// <para>
+    /// Designed to be unit-testable without spawning any process.
+    /// </para>
+    /// </summary>
+    /// <param name="exitCode">The process exit code (e.g. from <see cref="IProcessHandle.ExitCode"/>).</param>
+    /// <returns>A user-facing hint string, or <c>null</c> if no specific hint is known.</returns>
+    public static string? DecodeExitCode(int exitCode)
+    {
+        return exitCode == DllNotFoundExitCode
+            ? "Missing Visual C++ runtime DLLs (0xC0000135). Install the VC++ 2015-2022 x64 redistributable, or reinstall CloudJump (the installer bundles the runtime)."
+            : null;
+    }
+
+    /// <summary>
+    /// Returns a formatted hint suffix for <see cref="LastStartFailure"/> messages.
+    /// Returns <c>string.Empty</c> if no hint is known for the exit code.
+    /// </summary>
+    private static string DecodeHint(int exitCode)
+    {
+        var hint = DecodeExitCode(exitCode);
+        return string.IsNullOrEmpty(hint) ? string.Empty : $" — {hint}";
+    }
+
+    /// <summary>
     /// P2-38: composes the <c>whisper-server.exe</c> command line. Long-form
     /// flags only — the server rejects the short <c>-ip</c>/<c>-p</c> forms.
     /// Host is always loopback (never off-box); the inference path defaults to
@@ -327,7 +359,7 @@ public sealed class WhisperServerManager : IAsyncDisposable
                         tail = LastOutputCore();
                     }
                 }
-                LastStartFailure = $"server process exited before it became ready (exit code {code}); last output: '{tail}'.";
+                LastStartFailure = $"server process exited before it became ready (exit code {code}); last output: '{tail}'{DecodeHint(code)}.";
                 LastOutputTail = tail;
                 return false;
             }
