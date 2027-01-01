@@ -114,6 +114,9 @@ public sealed class RealInputSink : IInputSink
     [DllImport("user32.dll")]
     private static extern bool PostMessageW(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll")]
+    private static extern bool ScreenToClient(IntPtr hwnd, ref Point pt);
+
     [DllImport("user32.dll", EntryPoint = "GetForegroundWindow")]
     private static extern IntPtr GetForegroundWindowNative();
 
@@ -353,9 +356,43 @@ public sealed class RealInputSink : IInputSink
             _ => (0, 0, 0)
         };
         int msg = isDown ? downMsg : upMsg;
-        // lParam = MAKELPARAM(x, y); wParam = the button flag.
-        IntPtr lParam = new IntPtr(unchecked((ushort)y) << 16 | unchecked((ushort)x));
+        // lParam = MAKELPARAM(x, y); wParam = the button flag. CJ-P1-7: client
+        // coordinates can be NEGATIVE (child windows whose origin lies to the
+        // left/above of the point — e.g. scrolled content), so the low/high
+        // words must keep the two's-complement bit patterns, which the old
+        // (ushort)-only packing already did for x but corrupted for y via the
+        // shift. Mask each coordinate to its 16 bits explicitly.
+        IntPtr lParam = new IntPtr(unchecked((x & 0xFFFF) | ((y & 0xFFFF) << 16)));
         return PostMessageW(hwnd, msg, new IntPtr(mouseFlag), lParam);
+    }
+
+    /// <summary>
+    /// CJ-P1-7: WM_LBUTTONDOWN lParam must be the CLIENT coordinates of the
+    /// window that receives the message. The old path posted UIA SCREEN
+    /// coordinates to the top-level target window, so the click landed
+    /// offset by the window position (or on the wrong child). Resolve the
+    /// child window under the screen point, verify it belongs to the
+    /// target's root, convert with ScreenToClient and post to the child.
+    /// </summary>
+    public bool PostMouseClickAtScreenPoint(IntPtr targetWindow, int screenX, int screenY, MouseButton button)
+    {
+        if (targetWindow == IntPtr.Zero)
+            return false;
+
+        IntPtr child = WindowFromPoint(new Point { x = screenX, y = screenY });
+        if (child == IntPtr.Zero)
+            return false;
+
+        // The child must live in the target's own top-level window (never
+        // another app's) — same ownership rule as VerifyWindowOwnership.
+        if (GetAncestor(child, GA_ROOT) != GetAncestor(targetWindow, GA_ROOT))
+            return false;
+
+        var client = new Point { x = screenX, y = screenY };
+        if (!ScreenToClient(child, ref client))
+            return false;
+
+        return PostMouseClick(child, client.x, client.y, button);
     }
 
     public IntPtr GetForegroundWindow()

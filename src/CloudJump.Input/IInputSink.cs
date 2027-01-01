@@ -117,6 +117,16 @@ public interface IInputSink
     /// <summary>Post a mouse-button down-or-up event to the window (hold tracking).</summary>
     bool PostMouseToWindow(IntPtr hwnd, int x, int y, MouseButton button, bool isDown);
 
+    /// <summary>
+    /// CJ-P1-7: post a mouse click at a SCREEN point by resolving the actual
+    /// child window under that point (WindowFromPoint), verifying it belongs
+    /// to the target's root window, converting to the child's CLIENT
+    /// coordinates (ScreenToClient — WM_LBUTTONDOWN lParam must be client
+    /// coordinates), and posting down+up to that child. Returns false when
+    /// the point resolves outside the target's root window.
+    /// </summary>
+    bool PostMouseClickAtScreenPoint(IntPtr targetWindow, int screenX, int screenY, MouseButton button);
+
     /// <summary>The system's foreground window (window-ownership check for drive mode).</summary>
     IntPtr GetForegroundWindow();
 }

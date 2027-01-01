@@ -70,7 +70,11 @@ public class InputServiceTests
 
         Assert.True(result.Succeeded);
         Assert.Equal(InputPathUsed.RawPost, result.Path);
-        Assert.Single(sink.PostedMouseClicks);
+        // CJ-P1-7: the click goes through the screen-point → child-window →
+        // client-coordinates path, not a direct top-level-window post.
+        Assert.Single(sink.PostedScreenClicks);
+        Assert.Equal(new IntPtr(0x42), sink.PostedScreenClicks[0].TargetWindow);
+        Assert.Equal(new Point(100, 100), new Point(sink.PostedScreenClicks[0].ScreenX, sink.PostedScreenClicks[0].ScreenY));
     }
 
     [Fact]

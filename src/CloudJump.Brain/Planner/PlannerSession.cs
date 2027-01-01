@@ -36,6 +36,15 @@ public sealed class PlannerSession
     private readonly List<TelemetryTickEvent> _telemetry = [];
     private int _turnNumber = 0;
 
+    /// <summary>CJ-P1-4: bound on consecutive failed actions before the session gives up.</summary>
+    internal const int MaxConsecutiveActionErrors = 3;
+
+    /// <summary>CJ-P1-4: bound on consecutive replies with no usable action before giving up.</summary>
+    internal const int MaxUnparseableReplies = 3;
+
+    private int _consecutiveActionErrors = 0;
+    private int _consecutiveUnparseableReplies = 0;
+
     public PlannerSession(PlannerConfig config, IPlannerClient client, IElementProvider elementProvider, IFrameProvider frameProvider, IInstantCommandMatcher? instantMatcher, IDryRunExecutor executor, string replayLogPath, SessionMode mode = SessionMode.DryRun)
     {
         _config = config ?? throw new ArgumentNullException(nameof(config));
@@ -149,7 +158,20 @@ public sealed class PlannerSession
             var icDispatch = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             await _replayWriter.WriteAsync(new ToolCallEvent { TimestampMs = icDispatch, TurnNumber = turnNum, CallId = callId, ToolName = toolName, ArgumentsJson = argsJson }, ct);
 
-            var action = await _executor.ExecuteAsync(turnNum, callId, toolName, args, elementRef, ct);
+            // CJ-P1-3/CJ-P1-4: an instant command that cannot execute (empty tree,
+            // vetoed, stale element) ends the session with a clean failure summary —
+            // never an unhandled exception past the session boundary.
+            DryRunAction action;
+            try
+            {
+                action = await _executor.ExecuteAsync(turnNum, callId, toolName, args, elementRef, ct);
+            }
+            catch (PlanExecutionException pex)
+            {
+                var failSummary = $"Instant command failed: {pex.Reason}";
+                await _replayWriter.WriteAsync(new DoneEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = turnNum, Summary = failSummary, Success = false }, ct);
+                return (IsDone: true, Success: false, Summary: failSummary);
+            }
             _actions.Add(action);
 
             await _replayWriter.WriteAsync(new DryRunActionEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = turnNum, CallId = callId, ActionType = toolName, ArgumentsJson = argsJson, ElementRef = elementRef }, ct);
@@ -174,20 +196,20 @@ public sealed class PlannerSession
         var modeString = _mode.ToString().ToLowerInvariant();
         var userPrompt = PlannerPrompts.BuildUserPrompt(taskText, modeString, elementList, recentSummaries, targetApp);
 
-        // FIX #1: Append a fresh user message on every turn (not just Turn 1)
-        // This ensures the model always sees the current UI element list and context
-        // Update the latest user message if one exists (shouldn't normally happen), otherwise add new one
-        var existingUserMsgIndex = _messages.FindLastIndex(m => m.Role == MessageRole.User);
-        if (existingUserMsgIndex >= 0)
+        // CJ-P0-2 fix 3: the history must stay in chronological order. The old code
+        // REPLACED the previous user message in place (FindLastIndex), so the newest UI
+        // state sat before the prior turns' assistant/tool messages — real servers then
+        // rejected the history ("Cannot have 2 or more assistant messages at the end of
+        // the list") or mis-paired tool results. Append a NEW user message per turn.
+        // Only the LATEST user message keeps a screenshot: strip images from older ones
+        // so history doesn't accumulate multi-MB frames.
+        for (int i = 0; i < _messages.Count; i++)
         {
-            // Replace the existing user message with updated context
-            _messages[existingUserMsgIndex] = ChatMessage.User(userPrompt);
-        }
-        else
-        {
-            _messages.Add(ChatMessage.User(userPrompt));
-            // Track the newly added user message index for vision update below
-            existingUserMsgIndex = _messages.Count - 1;
+            var m = _messages[i];
+            if (m.Role == MessageRole.User && m.ImageDataUri is not null)
+            {
+                _messages[i] = ChatMessage.User(m.Content);
+            }
         }
 
         // FIX #3: Wire up vision - get frame if frame provider supports it
@@ -206,13 +228,7 @@ public sealed class PlannerSession
             // The frameProvider implementation may not support vision
         }
 
-        // If we have frame data, update the last user message to include it
-        if (frameDataUri != null)
-        {
-            // Fix #3 (BUG): Use the same index as fix #1 to update the user message in-place,
-            // not Count - 1 which would overwrite the tool message on turn 2+
-            _messages[existingUserMsgIndex] = ChatMessage.User(userPrompt, frameDataUri);
-        }
+        _messages.Add(ChatMessage.User(userPrompt, frameDataUri));
 
         var request = new PlannerRequest(_messages, ResolveModel(), _config.GetEffectiveReasoningEffort(), _config.Temperature, _config.MaxTokens, PlannerTools.GetAll());
 
@@ -238,8 +254,13 @@ public sealed class PlannerSession
         }
         var tLastToken = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
-        // Add assistant response to messages
-        if (!string.IsNullOrEmpty(response.Content))
+        // CJ-P0-2 fix 1: record the assistant turn WITH its tool_calls (even when the
+        // content is empty — the normal shape for tool calls). This is what lets the
+        // server pair the following role=tool results, and what stopped the
+        // "2 or more assistant messages at the end" 400.
+        if (response.ToolCalls is { Count: > 0 })
+            _messages.Add(ChatMessage.AssistantWithToolCalls(response.Content, response.ToolCalls));
+        else if (!string.IsNullOrEmpty(response.Content))
             _messages.Add(ChatMessage.Assistant(response.Content));
 
         // Process tool calls
@@ -259,14 +280,45 @@ public sealed class PlannerSession
                 if (tc.Name == "click" || tc.Name == "type" || tc.Name == "scroll" || tc.Name == "inspect") { if (args != null) elementRef = args["element"]?.ToString(); }
                 else if (tc.Name == "drag") { if (args != null) elementRef = args["from"]?.ToString(); }
 
-                // Execute dry-run - need JsonObject, convert from JsonNode
-                var action = await _executor.ExecuteAsync(turnNum, tc.Id, tc.Name, args ?? new JsonObject(), elementRef, ct);
-                _actions.Add(action);
+                // CJ-P1-4: a failed action is returned to the model as the tool result
+                // ("error: ...") so it can retry with a corrected call — one failed step
+                // no longer kills the whole session. Bounded by consecutive-failure limit;
+                // safety vetoes / user declines still end the session immediately.
+                string resultText;
+                var tComplete = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                try
+                {
+                    var action = await _executor.ExecuteAsync(turnNum, tc.Id, tc.Name, args ?? new JsonObject(), elementRef, ct);
+                    _actions.Add(action);
+                    resultText = $"ok: {tc.Name} executed (mode={modeString})";
+                    _consecutiveActionErrors = 0;
+                }
+                catch (PlanExecutionException pex)
+                {
+                    // The executor records the failed attempt in its own log; mirror a
+                    // failed action into the session's action list for the replay log.
+                    _actions.Add(new DryRunAction
+                    {
+                        TurnNumber = turnNum,
+                        ActionType = tc.Name,
+                        Parameters = args ?? new JsonObject(),
+                        ElementRef = elementRef,
+                        TimestampMs = tComplete,
+                        CallId = tc.Id,
+                    });
+                    resultText = $"error: {pex.Reason}";
+                    _consecutiveActionErrors++;
+
+                    if (IsTerminalExecutionError(pex.Reason))
+                    {
+                        var failSummary = $"Session stopped: {pex.Reason}";
+                        await _replayWriter.WriteAsync(new DoneEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = turnNum, Summary = failSummary, Success = false }, ct);
+                        return (IsDone: true, Success: false, Summary: failSummary);
+                    }
+                }
 
                 // Write dry-run action event
                 await _replayWriter.WriteAsync(new DryRunActionEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = turnNum, CallId = tc.Id, ActionType = tc.Name, ArgumentsJson = tc.JsonArguments, ElementRef = elementRef }, ct);
-
-                var tComplete = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
                 // Record telemetry tick
                 var tStart = tEnqueue; // Non-streaming: start = enqueue
@@ -280,6 +332,9 @@ public sealed class PlannerSession
                     var summary = args["summary"]?.ToString() ?? "";
                     var success = args["success"]?.GetValue<bool>() ?? false;
 
+                    // CJ-P0-2: pair the result with the tool_call_id even on the final call.
+                    _messages.Add(ChatMessage.ToolResult(tc.Id, resultText));
+
                     await _replayWriter.WriteAsync(new DoneEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = turnNum, Summary = summary, Success = success }, ct);
 
                     recentSummaries.Add($"done: {summary}");
@@ -288,11 +343,22 @@ public sealed class PlannerSession
                     return (IsDone: true, Success: success, Summary: summary);
                 }
 
-                recentSummaries.Add(tc.Name);
+                // CJ-P1-4: bound the retry loop — after too many consecutive failed
+                // actions the model is clearly stuck; end the session instead of
+                // burning turns (or letting a failed action loop forever).
+                if (_consecutiveActionErrors >= MaxConsecutiveActionErrors)
+                {
+                    var failSummary = $"Aborting after {MaxConsecutiveActionErrors} consecutive failed actions (last: {resultText})";
+                    await _replayWriter.WriteAsync(new DoneEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = turnNum, Summary = failSummary, Success = false }, ct);
+                    return (IsDone: true, Success: false, Summary: failSummary);
+                }
+
+                recentSummaries.Add($"{tc.Name} → {(resultText.StartsWith("ok") ? "ok" : "error")}");
                 if (recentSummaries.Count > 10) recentSummaries.RemoveAt(0);
 
-                // FIX #2: Use actual mode instead of hardcoded "dry-run"
-                _messages.Add(ChatMessage.Tool($"Action {tc.Name} recorded (mode={modeString})"));
+                // CJ-P0-2 fix 2: the tool result carries tool_call_id AND the real
+                // outcome (ok / error reason) — never the opaque "Action X recorded".
+                _messages.Add(ChatMessage.ToolResult(tc.Id, resultText));
             }
         }
         else if (!string.IsNullOrEmpty(response.Content))
@@ -308,14 +374,46 @@ public sealed class PlannerSession
                 var lDispatch = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 await _replayWriter.WriteAsync(new ToolCallEvent { TimestampMs = lDispatch, TurnNumber = turnNum, CallId = callId, ToolName = toolName, ArgumentsJson = argsJson }, ct);
 
-                var action = await _executor.ExecuteAsync(turnNum, callId, toolName, args, elementRef, ct);
-                _actions.Add(action);
+                // CJ-P1-4 (line-mode path): same error-recovery contract as tool calls.
+                // NOTE: the assistant turn here carries NO tool_calls, so appending a
+                // role=tool message would violate the OpenAI protocol on strict servers.
+                // The outcome goes into recentSummaries (folded into the next user
+                // prompt) instead of a role=tool message.
+                string resultText;
+                var lComplete = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                try
+                {
+                    var action = await _executor.ExecuteAsync(turnNum, callId, toolName, args, elementRef, ct);
+                    _actions.Add(action);
+                    resultText = $"ok: {toolName} executed (line-mode, mode={modeString})";
+                    _consecutiveActionErrors = 0;
+                }
+                catch (PlanExecutionException pex)
+                {
+                    _actions.Add(new DryRunAction
+                    {
+                        TurnNumber = turnNum,
+                        ActionType = toolName,
+                        Parameters = args,
+                        ElementRef = elementRef,
+                        TimestampMs = lComplete,
+                        CallId = callId,
+                    });
+                    resultText = $"error: {pex.Reason}";
+                    _consecutiveActionErrors++;
+
+                    if (IsTerminalExecutionError(pex.Reason))
+                    {
+                        var failSummary = $"Session stopped: {pex.Reason}";
+                        await _replayWriter.WriteAsync(new DoneEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = turnNum, Summary = failSummary, Success = false }, ct);
+                        return (IsDone: true, Success: false, Summary: failSummary);
+                    }
+                }
 
                 await _replayWriter.WriteAsync(new DryRunActionEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = turnNum, CallId = callId, ActionType = toolName, ArgumentsJson = argsJson, ElementRef = elementRef }, ct);
 
                 var lEnqueue = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 var lLastToken = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                var lComplete = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 var tick = new TelemetryTickEvent { TimestampMs = lComplete, TurnNumber = turnNum, CallId = callId, EnqueueMs = lEnqueue, StartMs = lEnqueue, FirstTokenMs = 0, LastTokenMs = lLastToken, DispatchMs = lDispatch, CompleteMs = lComplete };
                 _telemetry.Add(tick);
                 await _replayWriter.WriteAsync(tick, ct);
@@ -330,14 +428,59 @@ public sealed class PlannerSession
                     return (IsDone: true, Success: success, Summary: summary);
                 }
 
-                recentSummaries.Add(toolName);
-                if (recentSummaries.Count > 10) recentSummaries.RemoveAt(0);
+                if (_consecutiveActionErrors >= MaxConsecutiveActionErrors)
+                {
+                    var failSummary = $"Aborting after {MaxConsecutiveActionErrors} consecutive failed actions (last: {resultText})";
+                    await _replayWriter.WriteAsync(new DoneEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = turnNum, Summary = failSummary, Success = false }, ct);
+                    return (IsDone: true, Success: false, Summary: failSummary);
+                }
 
-                _messages.Add(ChatMessage.Tool($"Action {toolName} (line-mode) recorded"));
+                recentSummaries.Add($"{toolName} → {(resultText.StartsWith("ok") ? "ok" : resultText)}");
+                if (recentSummaries.Count > 10) recentSummaries.RemoveAt(0);
             }
+            else
+            {
+                // CJ-P1-4: an unparseable reply used to loop the same prompt until
+                // MaxTurns. Nudge the model once per miss; after the budget is spent,
+                // end the session with a clear reason.
+                _consecutiveUnparseableReplies++;
+                if (_consecutiveUnparseableReplies >= MaxUnparseableReplies)
+                {
+                    var failSummary = $"Model returned no tool call and no parseable action in {MaxUnparseableReplies} consecutive replies (last content: {response.Content[..Math.Min(120, response.Content.Length)]})";
+                    await _replayWriter.WriteAsync(new DoneEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = turnNum, Summary = failSummary, Success = false }, ct);
+                    return (IsDone: true, Success: false, Summary: failSummary);
+                }
+                _messages.Add(ChatMessage.User("Your last reply contained no tool call and no parseable action line. Respond with exactly one tool call (or a done call when the task is complete)."));
+            }
+        }
+        else
+        {
+            // CJ-P1-4: empty reply (no content, no tool calls) — same bounded nudge.
+            _consecutiveUnparseableReplies++;
+            if (_consecutiveUnparseableReplies >= MaxUnparseableReplies)
+            {
+                var failSummary = $"Model returned an empty reply in {MaxUnparseableReplies} consecutive turns";
+                await _replayWriter.WriteAsync(new DoneEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = turnNum, Summary = failSummary, Success = false }, ct);
+                return (IsDone: true, Success: false, Summary: failSummary);
+            }
+            _messages.Add(ChatMessage.User("Your last reply was empty. Respond with exactly one tool call."));
         }
 
         return (IsDone: false, Success: false, Summary: null);
+    }
+
+    /// <summary>
+    /// CJ-P1-4: execution failures the model can recover from (stale ref, malformed
+    /// args, unsupported key) become tool results. Safety vetoes and user declines are
+    /// human/safety decisions — those still end the session immediately, fail-closed.
+    /// </summary>
+    private static bool IsTerminalExecutionError(string reason)
+    {
+        return reason.Contains("safety gate vetoed", StringComparison.OrdinalIgnoreCase)
+            || reason.Contains("veto", StringComparison.OrdinalIgnoreCase)
+            || reason.Contains("declined", StringComparison.OrdinalIgnoreCase)
+            || reason.Contains("kill", StringComparison.OrdinalIgnoreCase)
+            || reason.Contains("takeover", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -347,21 +490,26 @@ public sealed class PlannerSession
     /// </summary>
     internal static (string ToolName, string ArgumentsJson, string? ElementRef) MapInstantCommand(InstantCommand cmd)
     {
+        // CJ-P1-3: instant commands have no element list, so "#0" was always rejected by
+        // RequireElement (index < 1) and every click/type/scroll instant command failed.
+        // Target the focused/last element instead: "#focus" resolves to the last element
+        // of the live UIA snapshot in InputPlanExecutor (or errors cleanly when the tree
+        // is empty).
         return cmd.Kind switch
         {
-            InstantCommandKind.ScrollUp => ("scroll", "{\"element\":\"#0\",\"direction\":\"up\"}", "#0"),
-            InstantCommandKind.ScrollDown => ("scroll", "{\"element\":\"#0\",\"direction\":\"down\"}", "#0"),
+            InstantCommandKind.ScrollUp => ("scroll", "{\"element\":\"#focus\",\"direction\":\"up\"}", "#focus"),
+            InstantCommandKind.ScrollDown => ("scroll", "{\"element\":\"#focus\",\"direction\":\"down\"}", "#focus"),
             InstantCommandKind.NextTab => ("press", "{\"keys\":\"ctrl+tab\"}", null),
             InstantCommandKind.PreviousTab => ("press", "{\"keys\":\"ctrl+shift+tab\"}", null),
             InstantCommandKind.ZoomIn => ("press", new JsonObject { ["keys"] = "ctrl+=" }.ToJsonString(), null),
             InstantCommandKind.ZoomOut => ("press", new JsonObject { ["keys"] = "ctrl+-" }.ToJsonString(), null),
             InstantCommandKind.PressKey => ("press", new JsonObject { ["keys"] = FormatKey(cmd.Key, cmd.Modifiers) }.ToJsonString(), null),
-            InstantCommandKind.Click => ("click", "{\"element\":\"#0\"}", "#0"),
-            InstantCommandKind.DoubleClick => ("click", "{\"element\":\"#0\"}", "#0"),
-            InstantCommandKind.RightClick => ("click", "{\"element\":\"#0\"}", "#0"),
-            InstantCommandKind.TypeText => ("type", new JsonObject { ["element"] = "#0", ["text"] = cmd.Text ?? "" }.ToJsonString(), "#0"),
+            InstantCommandKind.Click => ("click", "{\"element\":\"#focus\"}", "#focus"),
+            InstantCommandKind.DoubleClick => ("click", "{\"element\":\"#focus\"}", "#focus"),
+            InstantCommandKind.RightClick => ("click", "{\"element\":\"#focus\"}", "#focus"),
+            InstantCommandKind.TypeText => ("type", new JsonObject { ["element"] = "#focus", ["text"] = cmd.Text ?? "" }.ToJsonString(), "#focus"),
             InstantCommandKind.Open => ("open", new JsonObject { ["target"] = cmd.OpenArgument ?? "" }.ToJsonString(), null),
-            InstantCommandKind.Again => ("scroll", "{\"element\":\"#0\",\"direction\":\"down\",\"amount\":3}", "#0"),
+            InstantCommandKind.Again => ("scroll", "{\"element\":\"#focus\",\"direction\":\"down\",\"amount\":3}", "#focus"),
             _ => ("press", "{\"keys\":\"unknown\"}", null)
         };
     }

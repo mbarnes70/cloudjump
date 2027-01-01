@@ -252,23 +252,23 @@ public class PlannerSessionCore2Tests
         // Verify exactly 2 turns were sent
         Assert.Equal(2, capturedRequests.Count);
 
-        // The turn-2 request should carry full history:
-        // [system, user(turn2), assistant(turn1), tool(turn1)]
-        // The BUG was that the frame update overwrote the tool message, giving:
-        // [system, user(turn2), assistant(turn1), user(turn2,frame)] - WRONG
+        // The turn-2 request should carry full history with new append-per-turn protocol:
+        // [system, user(t1,no img), assistant(t1), tool(t1), user(t2,img)] — 5 messages.
+        // The OLD buggy behavior was: [system, user(t2,img), assistant(t1), tool(t1)] (user replaced)
+        // or [system, user(t2,img), assistant(t1), user(t2,img)] (tool dropped).
         var turn2Messages = capturedRequests[1].Messages;
-        Assert.Equal(
-            "System,User,Assistant,Tool,Assistant",
-            string.Join(",", turn2Messages.Select(m => m.Role.ToString())));
         Assert.Equal(5, turn2Messages.Count);
 
+        Assert.Equal("System,User,Assistant,Tool,User",
+            string.Join(",", turn2Messages.Select(m => m.Role.ToString())));
+
         // Verify message roles in order:
-        // 0: system, 1: user(turn2), 2: assistant(turn1), 3: tool(turn1), 4: assistant(turn2)
+        // 0: system, 1: user(turn1, image stripped), 2: assistant(turn1), 3: tool(turn1), 4: user(turn2, image)
         Assert.Equal(MessageRole.System, turn2Messages[0].Role);
         Assert.Equal(MessageRole.User, turn2Messages[1].Role);
         Assert.Equal(MessageRole.Assistant, turn2Messages[2].Role);
-        Assert.Equal(MessageRole.Tool, turn2Messages[3].Role);  // THIS MUST BE Tool, not User (the bug)
-        Assert.Equal(MessageRole.Assistant, turn2Messages[4].Role);
+        Assert.Equal(MessageRole.Tool, turn2Messages[3].Role);  // tool message preserved!
+        Assert.Equal(MessageRole.User, turn2Messages[4].Role);
 
         // Verify the turn 1 tool message exists (its content records the click action)
         var toolMsg = turn2Messages[3];
@@ -276,7 +276,7 @@ public class PlannerSessionCore2Tests
         Assert.Contains("click", toolMsg.Content);
 
         // Verify turn 2 user message has image data
-        var turn2UserMsg = turn2Messages[1];
+        var turn2UserMsg = turn2Messages[4];
         Assert.Equal(MessageRole.User, turn2UserMsg.Role);
         Assert.NotNull(turn2UserMsg.ImageDataUri);
         Assert.Equal(testImageDataUri, turn2UserMsg.ImageDataUri);

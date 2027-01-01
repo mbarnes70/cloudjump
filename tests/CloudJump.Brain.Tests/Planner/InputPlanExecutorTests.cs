@@ -532,13 +532,18 @@ public class InputPlanExecutorTests
                 Assert.Single(f.Gate.Requests);
                 Assert.Equal(InputMode.Drive, f.Gate.Requests[0].Mode);
 
-                // Drive path uses SendInput, not UIA patterns
-                Assert.Empty(f.Driver.Calls); // no pattern calls in Drive mode
-                // Click = button down + up as two tagged SendInputs batches
-                // (the split lets Hold send only the down and defer the up).
-                Assert.Equal(2, f.Sink.SendInputsCalls.Count);
-                Assert.True(f.Sink.SendInputsCalls[0].Records[0].IsDown);
-                Assert.False(f.Sink.SendInputsCalls[1].Records[0].IsDown);
+                // CJ-P0-3 (target guard): the ONLY UIA pattern call in Drive mode is the
+                // SetFocus precheck — the click itself travels as SendInput, not Invoke.
+                Assert.NotEmpty(f.Driver.Calls);
+                Assert.All(f.Driver.Calls, c => Assert.Equal(PatternKind.Focus, c.Kind));
+
+                // CJ-P0-3: click = ONE coordinate batch, Move(abs) BEFORE the button
+                // press (never a bare down/up at the current cursor position).
+                var batch = Assert.Single(f.Sink.CoordinateSendInputsCalls);
+                Assert.Equal(3, batch.Records.Count);
+                Assert.True(batch.Records[0].IsMove);
+                Assert.True(batch.Records[1].IsDown);
+                Assert.False(batch.Records[2].IsDown);
             }
 
             [Fact]

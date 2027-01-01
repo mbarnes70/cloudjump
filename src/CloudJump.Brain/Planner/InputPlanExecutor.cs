@@ -271,6 +271,13 @@ public sealed class InputPlanExecutor : IDryRunExecutor
 
     private IUIElement RequireElement(string? elementRef)
     {
+        // CJ-P1-3: "#focus" (and legacy "#0", emitted by instant commands) has no index
+        // in the element list — resolve it to the LAST element of the snapshot (closest
+        // proxy for the focused/most-recent element available from this seam), or fail
+        // cleanly when there is nothing to resolve.
+        if (elementRef is "#focus" or "#0")
+            return ResolveLastElement();
+
         if (string.IsNullOrEmpty(elementRef) || elementRef[0] != '#'
             || !int.TryParse(elementRef[1..], out int index) || index < 1)
             throw new PlanExecutionException(
@@ -289,6 +296,28 @@ public sealed class InputPlanExecutor : IDryRunExecutor
         if (_adapter.GetRuntimeIdAsLong(element) != node.RuntimeId)
             throw new PlanExecutionException(
                 $"element #{index} changed identity after resolution (was runtime ID {node.RuntimeId})");
+
+        return element;
+    }
+
+    /// <summary>
+    /// CJ-P1-3: resolves the "#focus"/"#0" instant-command target. The IUIAutomationAdapter
+    /// seam exposes no GetFocusedElement (that belongs to the Uia layer), so the last
+    /// element of the current snapshot is used as the focused/last-element proxy. Fails
+    /// cleanly when the snapshot is empty or the element is stale.
+    /// </summary>
+    private IUIElement ResolveLastElement()
+    {
+        IReadOnlyList<UiaNode> nodes = CurrentSnapshot();
+        if (nodes.Count == 0)
+            throw new PlanExecutionException(
+                "element '#focus' requested but the UIA tree snapshot is empty; nothing to act on");
+
+        UiaNode node = nodes[^1];
+        IUIElement? element = _adapter.GetElementByRuntimeId(RuntimeIdToArray(node.RuntimeId));
+        if (element is null)
+            throw new PlanExecutionException(
+                $"element '#focus' is stale: runtime ID {node.RuntimeId} no longer resolves in the live tree");
 
         return element;
     }

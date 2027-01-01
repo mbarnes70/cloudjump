@@ -75,6 +75,22 @@ internal class WireMessage
     /// of content parts: [{"type":"text","text":...},{"type":"image_url","image_url":{"url":...}}].
     /// </summary>
     public JsonNode? Content { get; set; }
+
+    /// <summary>
+    /// CJ-P0-2: tool calls carried by an ASSISTANT message (OpenAI tool protocol).
+    /// Serialized as message.tool_calls; omitted when null.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonPropertyName("tool_calls")]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<WireToolCall>? ToolCalls { get; set; }
+
+    /// <summary>
+    /// CJ-P0-2: the tool_call_id a TOOL result message answers (OpenAI tool
+    /// protocol). Serialized as message.tool_call_id; omitted when null.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonPropertyName("tool_call_id")]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ToolCallId { get; set; }
 }
 
 /// <summary>
@@ -130,7 +146,11 @@ internal class ChatCompletionChoice
     [System.Text.Json.Serialization.JsonPropertyName("finish_reason")]
     public string? FinishReason { get; set; }
 
-    /// <summary>The tool calls, if any.</summary>
+    /// <summary>
+    /// CJ-P0-1: DEPRECATED fallback. The OpenAI spec (and llama.cpp, vLLM, LM Studio,
+    /// Ollama) put tool calls at choices[i].message.tool_calls — read that first. This
+    /// choice-level property only supports non-conformant servers that emit it here.
+    /// </summary>
     [System.Text.Json.Serialization.JsonPropertyName("tool_calls")]
     public List<WireToolCall>? ToolCalls { get; set; }
 }
@@ -203,6 +223,13 @@ public class OpenAiCompatibleClient
     private readonly string _baseUrl;
     private readonly string? _apiKey;
     private readonly int _defaultTimeoutSeconds;
+
+    /// <summary>
+    /// CJ-P3-3: when a 400 proves this endpoint rejects reasoning_effort, remember it so
+    /// later requests don't send it at all (and don't burn a second multi-MB upload on
+    /// every call). One client instance == one endpoint.
+    /// </summary>
+    private bool _reasoningEffortUnsupported;
 
     /// <summary>
     /// Creates a new OpenAiCompatibleClient.
@@ -278,8 +305,9 @@ public class OpenAiCompatibleClient
                 .ToList();
         }
 
-        // Add reasoning_effort if specified (Qwen4/llama.cpp accept it)
-        if (!string.IsNullOrEmpty(req.ReasoningEffort))
+        // Add reasoning_effort if specified (Qwen4/llama.cpp accept it).
+        // CJ-P3-3: skip entirely once this endpoint has proven it rejects the field.
+        if (!string.IsNullOrEmpty(req.ReasoningEffort) && !_reasoningEffortUnsupported)
         {
             chatRequest.ReasoningEffort = req.ReasoningEffort;
         }
@@ -305,10 +333,23 @@ public class OpenAiCompatibleClient
 
             if (!response.IsSuccessStatusCode)
             {
-                // If 400 on reasoning_effort, retry once without it
+                // CJ-P3-3: retry WITHOUT reasoning_effort only when the 400 actually
+                // blames reasoning_effort. A 400 about context overflow, malformed
+                // messages, bad model names, etc. is not fixable by dropping the field —
+                // blind-retrying used to double the upload and fail again. The
+                // "unsupported" verdict is cached per endpoint.
                 if (response.StatusCode == System.Net.HttpStatusCode.BadRequest &&
                     !string.IsNullOrEmpty(chatRequest.ReasoningEffort))
                 {
+                    var errorBody = await response.Content.ReadAsStringAsync(ct);
+
+                    if (!errorBody.Contains("reasoning_effort", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw ProviderBadResponseException.Create(response.StatusCode, _baseUrl, errorBody);
+                    }
+
+                    _reasoningEffortUnsupported = true;
+
                     // Retry without reasoning_effort — preserve EVERY other field of the
                     // original request (Model, Messages, Tools, ResponseFormat, Temperature,
                     // MaxTokens). Only ReasoningEffort is dropped.
@@ -388,6 +429,26 @@ public class OpenAiCompatibleClient
         {
             // Text-only format: content as a JSON string (byte-identical to before)
             wireMsg.Content = JsonValue.Create(msg.Content);
+        }
+
+        // CJ-P0-2: serialize the OpenAI tool protocol fields. Assistant messages carry
+        // their tool_calls (so the server can pair the following tool results); tool
+        // result messages carry the tool_call_id they answer. Omitted when null.
+        if (msg.ToolCalls is { Count: > 0 } toolCalls)
+        {
+            wireMsg.ToolCalls = toolCalls
+                .Select(tc => new WireToolCall
+                {
+                    Id = tc.Id,
+                    Type = "function",
+                    Function = new WireFunctionCall { Name = tc.Name, Arguments = tc.JsonArguments }
+                })
+                .ToList();
+        }
+
+        if (!string.IsNullOrEmpty(msg.ToolCallId))
+        {
+            wireMsg.ToolCallId = msg.ToolCallId;
         }
 
         return wireMsg;
@@ -622,9 +683,14 @@ public class OpenAiCompatibleClient
         var content = choice?.Message?.Content?.ToString() ?? string.Empty;
         var finishReason = string.IsNullOrEmpty(choice?.FinishReason) ? "stop" : choice!.FinishReason!;
 
-        // Parse tool calls if present (nested function object per OpenAI spec)
+        // CJ-P0-1: parse tool calls from choices[i].message.tool_calls (the OpenAI spec
+        // location used by llama.cpp, vLLM, LM Studio and Ollama). Fall back to the
+        // choice-level tool_calls only for non-conformant servers that emit it there.
         List<ToolCall>? parsedToolCalls = null;
-        if (choice?.ToolCalls is { Count: > 0 } toolCalls)
+        var wireToolCalls = (choice?.Message?.ToolCalls is { Count: > 0 } msgCalls)
+            ? msgCalls
+            : choice?.ToolCalls;
+        if (wireToolCalls is { Count: > 0 } toolCalls)
         {
             parsedToolCalls = new List<ToolCall>();
             foreach (var tc in toolCalls)

@@ -139,8 +139,9 @@ public sealed class ProviderParserRobustnessTests
     {
         // A tool call without a function NAME is kept but with an empty name (the
         // InputPlanExecutor gate rejects unknown/empty tool names downstream).
-        var body = "{\"choices\":[{\"message\":{\"content\":\"\"},\"finish_reason\":\"tool_calls\"," +
-            "\"tool_calls\":[{\"id\":\"a\"},{\"id\":\"b\",\"function\":{\"name\":\"go\",\"arguments\":\"{}\"}}]}]}";
+        // CJ-P0-1: tool_calls belong INSIDE choices[i].message (the real server shape).
+        var body = "{\"choices\":[{\"message\":{\"content\":\"\",\"tool_calls\":[" +
+            "{\"id\":\"a\"},{\"id\":\"b\",\"function\":{\"name\":\"go\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
         var handler = new MockHandler((_, _) => Task.FromResult(JsonBody(body)));
         var client = CreateClient(handler);
 
@@ -155,8 +156,9 @@ public sealed class ProviderParserRobustnessTests
     [Fact]
     public async Task CompleteAsync_ToolCallMissingIdAndArguments_GetsDefaults()
     {
-        var body = "{\"choices\":[{\"message\":{\"content\":\"\"},\"finish_reason\":\"tool_calls\"," +
-            "\"tool_calls\":[{\"function\":{\"name\":\"go\"}}]}]}";
+        // CJ-P0-1: tool_calls belong INSIDE choices[i].message (the real server shape).
+        var body = "{\"choices\":[{\"message\":{\"content\":\"\",\"tool_calls\":[" +
+            "{\"function\":{\"name\":\"go\"}}]},\"finish_reason\":\"tool_calls\"}]}";
         var handler = new MockHandler((_, _) => Task.FromResult(JsonBody(body)));
         var client = CreateClient(handler);
 

@@ -126,5 +126,16 @@ public sealed class FakeInputSink : IInputSink
         return true;
     }
 
+    /// <summary>Every screen-point click posted via the CJ-P1-7 child-window path.</summary>
+    public List<(IntPtr TargetWindow, int ScreenX, int ScreenY, MouseButton Button)> PostedScreenClicks { get; } = new();
+
+    public bool PostMouseClickAtScreenPoint(IntPtr targetWindow, int screenX, int screenY, MouseButton button)
+    {
+        if (!PostSucceeds)
+            return false;
+        PostedScreenClicks.Add((targetWindow, screenX, screenY, button));
+        return true;
+    }
+
     public IntPtr GetForegroundWindow() => ForegroundWindow;
 }

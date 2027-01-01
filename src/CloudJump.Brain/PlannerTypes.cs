@@ -35,15 +35,32 @@ public class ChatMessage
     /// </summary>
     public string? ImageDataUri { get; }
 
+    /// <summary>
+    /// CJ-P0-2: tool calls requested by the model on an ASSISTANT message (OpenAI
+    /// tool protocol). Sent on the wire as message.tool_calls; null otherwise.
+    /// </summary>
+    public IReadOnlyList<ToolCall>? ToolCalls { get; }
+
+    /// <summary>
+    /// CJ-P0-2: the tool_call_id a TOOL result message answers (OpenAI tool
+    /// protocol). Sent on the wire as message.tool_call_id; null otherwise.
+    /// </summary>
+    public string? ToolCallId { get; }
+
     /// <summary>Creates a new ChatMessage.</summary>
     /// <param name="role">The role of the message sender.</param>
     /// <param name="content">The text content.</param>
     /// <param name="imageDataUri">Optional base64 data-URI image.</param>
-    public ChatMessage(MessageRole role, string content, string? imageDataUri = null)
+    /// <param name="toolCalls">Tool calls carried by an assistant message.</param>
+    /// <param name="toolCallId">Tool-call id answered by a tool result message.</param>
+    public ChatMessage(MessageRole role, string content, string? imageDataUri = null,
+        IReadOnlyList<ToolCall>? toolCalls = null, string? toolCallId = null)
     {
         Role = role;
         Content = content ?? throw new ArgumentNullException(nameof(content));
         ImageDataUri = imageDataUri;
+        ToolCalls = toolCalls;
+        ToolCallId = toolCallId;
     }
 
     /// <summary>Creates a system message.</summary>
@@ -57,6 +74,21 @@ public class ChatMessage
 
     /// <summary>Creates a tool message.</summary>
     public static ChatMessage Tool(string content) => new(MessageRole.Tool, content);
+
+    /// <summary>
+    /// CJ-P0-2: creates an assistant message that carries the model's tool calls
+    /// (role=assistant + tool_calls on the wire). Content may be empty — real
+    /// servers return an empty content with tool calls.
+    /// </summary>
+    public static ChatMessage AssistantWithToolCalls(string? content, IReadOnlyList<ToolCall> toolCalls)
+        => new(MessageRole.Assistant, content ?? string.Empty, toolCalls: toolCalls);
+
+    /// <summary>
+    /// CJ-P0-2: creates a tool result message answering a specific tool call
+    /// (role=tool + tool_call_id on the wire).
+    /// </summary>
+    public static ChatMessage ToolResult(string toolCallId, string content)
+        => new(MessageRole.Tool, content, toolCallId: toolCallId);
 }
 
 /// <summary>
@@ -177,7 +209,11 @@ public class PlannerRequest
         IReadOnlyList<ToolDefinition>? toolDefinitions = null,
         string? jsonSchema = null)
     {
-        Messages = messages ?? throw new ArgumentNullException(nameof(messages));
+        // Defensive copy: the caller's list (usually the session's live _messages)
+        // will be mutated after the request is sent (assistant + tool messages added).
+        // We must snapshot it here so recorded requests in tests reflect what was
+        // actually sent, not what the session later becomes.
+        Messages = (messages ?? throw new ArgumentNullException(nameof(messages))).ToList();
         Model = model ?? throw new ArgumentNullException(nameof(model));
         ReasoningEffort = reasoningEffort ?? "none";
         Temperature = temperature;

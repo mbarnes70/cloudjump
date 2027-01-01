@@ -77,17 +77,22 @@ public sealed class OpenAiCompatibleClientTests
                 new()
                 {
                     Index = 0,
-                    Message = new WireMessage { Role = "assistant", Content = "" },
-                    FinishReason = "tool_calls",
-                    ToolCalls = new List<WireToolCall>
+                    // CJ-P0-1: real servers put tool_calls INSIDE choices[i].message.
+                    Message = new WireMessage
                     {
-                        new()
+                        Role = "assistant",
+                        Content = "",
+                        ToolCalls = new List<WireToolCall>
                         {
-                            Id = "call-123",
-                            Type = "function",
-                            Function = new WireFunctionCall { Name = "get_weather", Arguments = "{\"location\":\"Tokyo\"}" }
+                            new()
+                            {
+                                Id = "call-123",
+                                Type = "function",
+                                Function = new WireFunctionCall { Name = "get_weather", Arguments = "{\"location\":\"Tokyo\"}" }
+                            }
                         }
-                    }
+                    },
+                    FinishReason = "tool_calls"
                 }
             },
             Usage = new ChatCompletionUsage { PromptTokens = 15, CompletionTokens = 5 }
@@ -713,6 +718,10 @@ internal record WireMessage
 
     [JsonPropertyName("content")]
     public object? Content { get; init; } = "";
+
+    // CJ-P0-1: real servers nest tool_calls inside the message object.
+    [JsonPropertyName("tool_calls")]
+    public List<WireToolCall>? ToolCalls { get; init; }
 }
 
 internal record WireToolCall

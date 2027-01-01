@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Threading;
 using System.Threading.Tasks;
+using CloudJump.Uia;
 
 namespace CloudJump.Input;
 
@@ -355,7 +356,12 @@ public sealed class InputService
             return InputResult.Fail(InputFailReason.OwnershipCheckFailed,
                 "WindowFromPoint does not resolve to the target window; raw post refused");
 
-        return _sink.PostMouseClick(request.TargetWindow, center.X, center.Y, MouseButton.Left)
+        // CJ-P1-7: WM_LBUTTONDOWN needs CLIENT coordinates of the window that
+        // receives it. Let the sink resolve the child window under the screen
+        // point, verify it belongs to the target root, convert to client
+        // coordinates and post there — posting screen coords to the top-level
+        // window landed offset by the window position.
+        return _sink.PostMouseClickAtScreenPoint(request.TargetWindow, center.X, center.Y, MouseButton.Left)
             ? InputResult.Ok(InputPathUsed.RawPost)
             : InputResult.Fail(InputFailReason.PostFailed, "PostMessage click failed");
     }
@@ -369,10 +375,10 @@ public sealed class InputService
             InputActionKind.TypeText => await DriveTypeTextAsync(request, ct).ConfigureAwait(false),
             InputActionKind.SetValue => await DriveTypeTextAsync(request, ct).ConfigureAwait(false),
             InputActionKind.PressKey => await DrivePressKeyAsync(request, ct).ConfigureAwait(false),
-            InputActionKind.Invoke => DriveMouseButton(request, MouseButton.Left),
-            InputActionKind.Toggle or InputActionKind.Select => await DriveTapKeyAsync(request, VK_SPACE, ct).ConfigureAwait(false),
-            InputActionKind.Expand => await DriveTapKeyAsync(request, VK_DOWN, ct).ConfigureAwait(false),
-            InputActionKind.Collapse => await DriveTapKeyAsync(request, VK_UP, ct).ConfigureAwait(false),
+            InputActionKind.Invoke => await DriveMouseButtonAsync(request, MouseButton.Left, ct).ConfigureAwait(false),
+            InputActionKind.Toggle or InputActionKind.Select => await DriveTapKeyOnTargetAsync(request, VK_SPACE, ct).ConfigureAwait(false),
+            InputActionKind.Expand => await DriveTapKeyOnTargetAsync(request, VK_DOWN, ct).ConfigureAwait(false),
+            InputActionKind.Collapse => await DriveTapKeyOnTargetAsync(request, VK_UP, ct).ConfigureAwait(false),
             InputActionKind.Focus => InputResult.Fail(InputFailReason.Unsupported,
                 "Focus requires the UIA SetFocus pattern; drive mode cannot focus"),
             InputActionKind.Scroll => InputResult.Fail(InputFailReason.Unsupported,
@@ -405,12 +411,79 @@ public sealed class InputService
             : InputResult.Fail(InputFailReason.SendInputTruncated, "key up was truncated; key may still be held");
     }
 
-    private InputResult DriveMouseButton(InputRequest request, MouseButton button)
+    /// <summary>
+    /// CJ-P0-3 target guard: resolve the element's center in SCREEN pixels,
+    /// verify the target window owns that point, and focus the element via
+    /// UIA SetFocus — all BEFORE the first record is sent. Without this the
+    /// drive click/keys would land wherever the cursor/focus happens to be
+    /// (the "click #12 hits Send instead of Cancel" safety bug). Returns the
+    /// failure to surface, or null when the target is confirmed and focused.
+    /// </summary>
+    private InputResult? DriveTargetGuard(InputRequest request)
     {
-        var batch = new List<SyntheticInputRecord>(request.Hold ? 1 : 2)
+        var el = request.Element;
+        if (el is null)
+            return null; // no element target (e.g. raw PressKey) — nothing to confirm
+
+        Point center = _driver.GetElementCenter(el);
+        if (center == Point.Empty)
+            return InputResult.Fail(InputFailReason.OwnershipCheckFailed,
+                "element has no bounds; refusing to send drive input to an unverified target");
+        if (request.TargetWindow != IntPtr.Zero
+            && !_sink.VerifyWindowOwnership(request.TargetWindow, center.X, center.Y))
+            return InputResult.Fail(InputFailReason.OwnershipCheckFailed,
+                "WindowFromPoint does not resolve to the target window; drive input refused");
+
+        PatternResult focus = _driver.SetFocus(el);
+        return focus.Ok
+            ? null
+            : InputResult.Fail(InputFailReason.PostFailed,
+                $"could not focus the target element before sending drive input: {focus.Error ?? "unknown"}");
+    }
+
+    /// <summary>CJ-P0-3: drive CLICK at the element center. The move and the
+    /// button press travel in ONE SendInput batch so there is no window in
+    /// which the pointer sits at the target while the press has not happened
+    /// — and no risk of pressing wherever the cursor already was.</summary>
+    private async Task<InputResult> DriveMouseButtonAsync(InputRequest request, MouseButton button, CancellationToken ct)
+    {
+        await Task.CompletedTask.ConfigureAwait(false);
+
+        Point center = _driver.GetElementCenter(request.Element!);
+        if (center == Point.Empty)
+            return InputResult.Fail(InputFailReason.OwnershipCheckFailed,
+                "element has no bounds; refusing to click an unverified target");
+        if (request.TargetWindow != IntPtr.Zero
+            && !_sink.VerifyWindowOwnership(request.TargetWindow, center.X, center.Y))
+            return InputResult.Fail(InputFailReason.OwnershipCheckFailed,
+                "WindowFromPoint does not resolve to the target window; drive click refused");
+        PatternResult focus = _driver.SetFocus(request.Element!);
+        if (!focus.Ok)
+            return InputResult.Fail(InputFailReason.PostFailed,
+                $"could not focus the target element before clicking: {focus.Error ?? "unknown"}");
+
+        // One tagged batch: Move(abs) + Down [+ Up]. Coordinate records carry
+        // MOUSEEVENTF_ABSOLUTE, so the move lands before the press in-order.
+        var batch = new List<CoordinateInputRecord>(request.Hold ? 2 : 3)
         {
-            new() { IsDown = true, IsMouse = 1, Vk = 0, Button = button },
+            CoordinateInputRecord.Move(center.X, center.Y, _tag),
         };
+        batch.Add((button, isDown: true) switch
+        {
+            (MouseButton.Left, true) => CoordinateInputRecord.LeftDown(center.X, center.Y, _tag),
+            (MouseButton.Right, true) => CoordinateInputRecord.RightDown(center.X, center.Y, _tag),
+            _ => CoordinateInputRecord.MiddleDown(center.X, center.Y, _tag),
+        });
+        if (!request.Hold)
+        {
+            batch.Add((button, isDown: false) switch
+            {
+                (MouseButton.Left, false) => CoordinateInputRecord.LeftUp(center.X, center.Y, _tag),
+                (MouseButton.Right, false) => CoordinateInputRecord.RightUp(center.X, center.Y, _tag),
+                _ => CoordinateInputRecord.MiddleUp(center.X, center.Y, _tag),
+            });
+        }
+
         SendInputsResult sent = _sink.SendInputs(batch, _tag);
         if (!sent.AllSent)
             return InputResult.Fail(InputFailReason.SendInputTruncated,
@@ -419,12 +492,20 @@ public sealed class InputService
         if (request.Hold)
         {
             Ledger.HoldButton(button, isDrive: true);
-            return InputResult.Ok(InputPathUsed.SendInput, "button held; release via ForceReleaseAll");
+            return InputResult.Ok(InputPathUsed.SendInput, "button held at the element center; release via ForceReleaseAll");
         }
-        SendInputsResult up = _sink.SendInputs(new[] { new SyntheticInputRecord { IsDown = false, IsMouse = 1, Vk = 0, Button = button } }, _tag);
-        return up.AllSent
-            ? InputResult.Ok(InputPathUsed.SendInput)
-            : InputResult.Fail(InputFailReason.SendInputTruncated, "button up was truncated; button may still be held");
+        return InputResult.Ok(InputPathUsed.SendInput, $"clicked at ({center.X},{center.Y}) as one move+down+up batch");
+    }
+
+    /// <summary>CJ-P0-3: focus/ownership guard, then tap SPACE/arrow on the
+    /// focused target — the key lands on the element we confirmed, not on
+    /// whatever happened to hold focus.</summary>
+    private async Task<InputResult> DriveTapKeyOnTargetAsync(InputRequest request, uint vk, CancellationToken ct)
+    {
+        InputResult? guarded = DriveTargetGuard(request);
+        if (guarded is not null)
+            return guarded;
+        return await DriveTapKeyAsync(request, vk, ct).ConfigureAwait(false);
     }
 
     private async Task<InputResult> DriveTapKeyAsync(InputRequest request, uint vk, CancellationToken ct)
@@ -448,6 +529,13 @@ public sealed class InputService
         if (text.Length > TypeCharLimit)
             return InputResult.Fail(InputFailReason.OverLength,
                 $"text of {text.Length} chars exceeds the {TypeCharLimit}-char cap per type action");
+
+        // CJ-P0-3: focus the target element BEFORE the first keystroke so the
+        // text goes into the confirmed field, not whatever currently holds
+        // focus. PressKey with no element keeps its raw behavior.
+        InputResult? guarded = DriveTargetGuard(request);
+        if (guarded is not null)
+            return guarded;
 
         int skipped = 0;
         int pacedMs = 0;
@@ -543,7 +631,8 @@ public sealed class InputService
     /// <returns>InputResult indicating success or failure reason.</returns>
     public async Task<InputResult> ExecuteCoordinateInputAsync(
         IReadOnlyList<CoordinateInputRecord> records,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IUIElement? gateElement = null)
     {
         // 1. Validate records
         if (records is null || records.Count == 0)
@@ -568,13 +657,17 @@ public sealed class InputService
             return InputResult.Fail(InputFailReason.InvalidArgument,
                 "CoordinateInputEnabled is false; coordinate input is disabled");
 
-        // 3. Safety gate: construct a pseudo-request for Decide
-        // We create a minimal InputRequest for the safety decision.
+        // 3. Safety gate: construct a pseudo-request for Decide.
+        // CJ-P1-14: carry the element we are acting on (when the caller
+        // resolved one) so the gate's password-field floor can actually fire
+        // — the old synthetic request had Element = null, so every
+        // drag/scroll target bypassed it.
         var safetyRequest = new InputRequest
         {
             Kind = InputActionKind.Invoke, // generic kind for coordinate input
             Mode = InputMode.Drive,
             TargetWindow = _sink.GetForegroundWindow(),
+            Element = gateElement,
         };
         GateDecision decision = _gate.Decide(safetyRequest);
         if (!decision.Allowed)
@@ -593,26 +686,19 @@ public sealed class InputService
             return InputResult.Fail(InputFailReason.ForegroundMismatch,
                 "foreground window does not own the target coordinates");
 
-        // 6. Ledger hold/release: we hold no keys for coordinate input,
-        // but we wrap in try/finally to guarantee ForceReleaseAll
-        // (IsStopped is already checked via SafetyService.Decide in the safety gate above)
-        try
-        {
-            ct.ThrowIfCancellationRequested();
+        // 6. Execute. CJ-P1-14: coordinate input creates NO ledger holds, so
+        // the old `finally { ForceReleaseAll(); }` never had anything of its
+        // own to clean up — it only drained holds that OTHER in-flight
+        // requests legitimately owned (their keys/buttons got released under
+        // them). Run the sink call directly.
+        ct.ThrowIfCancellationRequested();
 
-            // 8. Sink call with our tag
-            SendInputsResult sent = _sink.SendInputs(records, _tag);
-            if (!sent.AllSent)
-                return InputResult.Fail(InputFailReason.SendInputTruncated,
-                    $"SendInput accepted {sent.Sent}/{sent.Requested} coordinate records");
+        SendInputsResult sent = _sink.SendInputs(records, _tag);
+        if (!sent.AllSent)
+            return InputResult.Fail(InputFailReason.SendInputTruncated,
+                $"SendInput accepted {sent.Sent}/{sent.Requested} coordinate records");
 
-            return InputResult.Ok(InputPathUsed.SendInput, "coordinate input executed");
-        }
-        finally
-        {
-            // Guaranteed cleanup on any exception or cancellation
-            ForceReleaseAll();
-        }
+        return InputResult.Ok(InputPathUsed.SendInput, "coordinate input executed");
     }
 
     /// <summary>
@@ -626,14 +712,15 @@ public sealed class InputService
     /// <returns>InputResult from the gated entry.</returns>
     public async Task<InputResult> ExecuteCoordinateScrollAsync(
         int x, int y, int delta,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IUIElement? gateElement = null)
     {
         var records = new List<CoordinateInputRecord>
         {
             CoordinateInputRecord.Move(x, y, _tag),
             CoordinateInputRecord.Wheel(x, y, delta, _tag),
         };
-        return await ExecuteCoordinateInputAsync(records, ct).ConfigureAwait(false);
+        return await ExecuteCoordinateInputAsync(records, ct, gateElement).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -646,11 +733,18 @@ public sealed class InputService
     /// <param name="endX">Drag end X coordinate.</param>
     /// <param name="endY">Drag end Y coordinate.</param>
     /// <param name="ct">Cancellation token.</param>
+    /// <param name="startGateElement">Element resolved for the drag START
+    /// (optional; passed to the safety gate so its element checks fire —
+    /// CJ-P1-14). The sequence always sends Move(start) BEFORE LeftDown so
+    /// the press lands at the start point, not at the cursor (CJ-P1-6).</param>
     /// <returns>InputResult from the gated entry.</returns>
     public async Task<InputResult> ExecuteDragAsync(
         int startX, int startY, int endX, int endY,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IUIElement? startGateElement = null)
     {
+        // CJ-P1-6: the drag START must be preceded by its own move — the
+        // button-down record below is the THIRD record, never the first.
         var records = new List<CoordinateInputRecord>
         {
             CoordinateInputRecord.Move(startX, startY, _tag),
@@ -658,6 +752,6 @@ public sealed class InputService
             CoordinateInputRecord.Move(endX, endY, _tag),
             CoordinateInputRecord.LeftUp(endX, endY, _tag),
         };
-        return await ExecuteCoordinateInputAsync(records, ct).ConfigureAwait(false);
+        return await ExecuteCoordinateInputAsync(records, ct, startGateElement).ConfigureAwait(false);
     }
 }
