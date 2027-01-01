@@ -21,69 +21,68 @@
 
 ## 1. Header
 
-**Last updated: 2027-01-01 02:45 ET**
+**Last updated: 2027-01-01 18:30 ET**
 
 | Field | Value |
 |---|---|
 | Project | CloudJump — voice-driven desktop automation (WinUI 3 app + planner + safety gate) |
 | Repo | `C:/Users/mbarn/cloudjump`, branch `main`, remote `github.com/mbarnes70/cloudjump` (PUBLIC) |
-| HEAD | `7cba596` (merge UT-E follow-up t_3b4831c1) — local == origin after push |
+| HEAD | `b71caf2` (Safety hardening) — local ahead of origin (push at next milestone) |
 | Current version | **0.2.2** (csproj = single source of truth; ProductCode is version-derived). 0.2.1 superseded. |
 | Orchestrator | Hermes profile `local-model---boss` (this session's rules live in its MEMORY/skills) |
 | Worker roster | freellmapi-1/2/3 (full tasks), freellmapi-4 (light only, shares Qwen4 inference box), freellmapi-5 RETIRED. Kanban board: `hermes kanban --board cloudjump` |
-| Live published release | **v0.1.0** (v0.1.1 also published 2026-12-24; see doc map). 0.2.2 is built+signed, VM staging in progress — **NOT published** |
+| Live published release | **v0.1.0** (v0.1.1 also published 2026-12-24; see doc map). 0.2.2 is built+signed, VM-staged — **NOT published** (D-41) |
 
 ## 2. Current state (snapshot)
 
-- **2027-01-01 overnight: user retested voice on the VM — STILL BROKEN. Root cause
-  CONFIRMED and FIXED.** The bundled whisper binaries are MSVC-built and import
-  MSVCP140/VCRUNTIME140/VCRUNTIME140_1 (+VCOMP140 via ggml-base); the pinned whisper
-  ZIP does not carry them and the VM has no VC++ 2015-2022 redistributable → server
-  died at load with 0xC0000135 STATUS_DLL_NOT_FOUND (exit -1073741515). UT-C's
-  exit-code diagnostics made it identifiable. Model download had succeeded (487 MB
-  ggml-small.bin on VM) — failure was 100% server start. Full record: decision **D-42**.
-- **VM hotfix applied + VERIFIED (orchestrator):** runtime DLLs staged app-local in the
-  install-dir whisper folder; `--help` exit 0; full server start with the small model +
-  `/health` 200; test server stopped. **Voice/STT works on the VM right now.**
-- **Permanent fix committed:** `packaging/build-installer.ps1` stages the four imported
-  runtime DLLs app-local (fail-closed if the build host lacks them); version bumped to
-  **0.2.2**; MSI rebuilt (runtime DLLs verified in the File table), signed, manifest
-  regenerated + openssl-verified, feed gate PASS. Trial-smoke + VM re-stage in progress.
-- **Worker task `t_3b4831c1` (freellmapi-2) DONE + reviewed + merged (`7cba596`):**
-  DecodeExitCode maps 0xC0000135 → VC++ runtime hint in LastStartFailure; downloader
-  seeds the 4 runtime DLLs into the download path (orchestrator review fix: default
-  bundleDirectory = AppContext.BaseDirectory\whisper so existing callers get it).
-  Voice tests 154/154.
-- **0.2.2 MSI rebuilt at `7cba596`** (includes the Voice changes), signed
-  (`c06ed4f1…`), manifest regenerated + openssl-verified, feed gate PASS. Final full
-  gate + trial-smoke running at time of writing.
-- Prior UT-A…UT-D fixes remain committed (`42b888e`, `6ef94a7`, `3b44feb`+`3426b86`,
-  `14f5ad4`, `c9616c0`); gate was GREEN 1,400/1,400 at `c9616c0` (0.2.2 differs only by
-  packaging + version — a fresh full gate is queued before publish).
+- **ACTIVE: remediation batch (orchestrated from docs/REMEDIATION-PLAN-2027-01-01.md +
+  the Antigravity review at C:/Users/mbarn/Downloads/cloudjump_code_review.md).**
+  Core wave DONE + committed: CJ-P0-1/P0-2 (Brain tool-call parsing + chat history,
+  `3cca159`), CJ-P0-3 (Input move+focus, `3cca159`), CJ-P0-4+CJ-P1-5/P1-12 (Uia runtime ID
+  + unified snapshot, `b4d3bec`), User#3 (instant-cmd multi-step deferral, `79483d7`),
+  CJ-P1-2 (whole-word keywords, `c9e8ac5`).
+- **Safety hardening COMMITTED `b71caf2`** (t_c2ae6761, freellmapi-2; orchestrator-verified:
+  build 0 warnings, Safety.Tests 165/165): CJ-P1-1 hook-thread decoupling via new
+  InputEventPump (bounded drop-oldest channel) + 5 s watchdog with HookLost fail-closed;
+  CJ-P2-7 per-start state (stale-abort latch fixed); CJ-P1-11 dangerous-open widened
+  (extensions, bare LOLBin names, URI-path extraction, trailing dot/space normalization);
+  CJ-P1-2 gate guard: OpenDangerous/Credentials/Pay NEVER auto-proceed.
+  Worker-flagged follow-ups needing cards: CJ-P2-11 (UpdateService TOCTOU, App) and
+  MCP CreateFake default-deny (Mcp.Server).
+- **3 wave-2 tasks RUNNING** (deliver in-tree, orchestrator verifies+commits):
+  - t_3aa15ceb (freellmapi-3): User#2 voice — Enable-Voice health-check + TTS false-red
+    (empty TtsEndpoint = not-configured) + CJ-P2-13 stale IsReady. Owns Voice +
+    ConnectionSettings/ConsoleStatusViewModel. Files in tree: WhisperServerManager.cs,
+    SttHealthCheck.cs (+tests), ConnectionSettings.cs, ConsoleStatusViewModel.cs.
+  - t_d7ddaa4b (freellmapi-1): User#1+#5 onboarding/UX — WiX uninstall data prompt
+    (Product.wxs + UninstallData*.vbs), Show tour/Reset data (UserDataReset.cs),
+    Test-confirmation clarity. Owns App + packaging.
+  - t_0c7876c5 (freellmapi-4): CJ-P1-8/9/10 — restartable capture + CTS race +
+    MicCapture clipping. Owns Capture + Voice mic files. CaptureService.cs in tree.
+- **NEWLY FILED:** t_1619d569 (freellmapi-2, ready): CJ-P2-15/P2-17 + CJ-P3-1/2/12 —
+  Brain hardening (lenient success parse, WS server token+Origin, static serializer
+  options, per-request auth + disposal) + ConfirmationGate subscriber-throw guard.
+- Unfiled backlog (file as workers free up): CJ-P1-3 (instant #0 refs/chords), CJ-P1-4
+  (per-action recovery), CJ-P1-13 (MCP planner config), CJ-P2-8 (EgressGuard wiring),
+  CJ-P2-9/10 (capture exclusion/occlusion — after t_0c7876c5), CJ-P2-11/12 (UpdateService —
+  after t_d7ddaa4b), CJ-P2-14 (whisper hash verify — after t_3aa15ceb), CJ-P2-16 (MCP
+  single-session), CJ-P3-4…11 remainder, MCP CreateFake default-deny.
+- **ENDGAME:** all backlog done+verified+committed → full-solution gate (per-project
+  counts, 0 warnings) → ONE test MSI (x64) signed per windows-msi-release skill →
+  VM 192.168.5.79 clean-install test. **Do NOT publish (D-41).**
+- Prior 0.2.2 state (still true): MSI built/signed at `7cba596`, VM-staged, app running on
+  VM for user test; gate was GREEN 1,400/1,400 at `c9616c0`.
 
 ## 3. Pending / open items (check off as they close)
 
-- [x] **0.2.2 VM staging DONE + verified (2027-01-01 ~02:40):** trial-smoke steps 1–8 PASS
-  (install → launch → full boot → stop → uninstall; step 9 fails only on a pre-existing
-  EMPTY dir locked by an unknown handle — environmental artifact, not MSI residue; the MSI
-  uninstall removes everything it owns, proven by the dir being empty). Staged via
-  stage-vm.ps1; post-stage verify: registry 0.2.2, all 4 runtime DLLs in the whisper dir,
-  `whisper-server --help` exit 0, app RUNNING in interactive session 1 (tray + boot.log
-  "OnLaunched: complete"). **The app is left running on the VM for the user's morning test.**
-- [ ] **USER MANUAL RETEST on the VM** — the gating item: voice enables w/o popup, STT
-  Test green, plus the original UT items (window fit, qwen4 preset, typed command).
-  After testing, orchestrator pulls `%LOCALAPPDATA%\CloudJump` logs via WinRM and triages.
-- [x] **t_3b4831c1** (freellmapi-2) — done, reviewed (1 wiring fix added), merged `7cba596`.
-- [ ] **Final full-solution gate at `7cba596`** — running (clean worktree `C:/Users/mbarn/cj-gate-ut`,
-  log `$TMPDIR/gate-022-final.log`). Interim gate at `afb9921` was green (13/13 projects).
-- [ ] **Antigravity code review** — report still pending. When it lands: triage findings,
-  file fix tasks if real, record verdict in section 6.
-- [ ] **PUBLISH 0.2.2 — HELD (decision D-41): needs explicit user go-ahead.** Before
-  publish: fresh full gate at the publish commit (in flight), rebuild+sign **arm64** MSI
-  (deferred — VM is x64), `gh release create v0.2.2` draft → upload assets → publish →
-  live-feed `feed-smoke.ps1` full-chain verify.
-- [ ] Housekeeping (low priority): gate worktree + scratch scripts cleanup after publish;
-  the locked empty `...\Programs\CloudJump` dir on the VM may clear at reboot (harmless).
+- [ ] **Wave-2 verifications:** t_3aa15ceb (Voice), t_d7ddaa4b (App/WiX), t_0c7876c5
+  (Capture/mic) — verify + commit each as it goes done (rule 1).
+- [ ] **t_1619d569** (freellmapi-2) — Brain hardening batch, just filed.
+- [ ] **File remaining backlog** as workers free up (list in section 2).
+- [ ] **ENDGAME:** full-solution gate → test MSI (x64) → sign → VM clean-install test.
+  NOT published (D-41 needs explicit user go-ahead).
+- [ ] Housekeeping (low priority): gate worktree cleanup after endgame; push local commits
+  to origin at the next milestone.
 
 ## 4. Artifacts & key facts (verify against disk/board before trusting; re-hash if stale)
 
@@ -130,6 +129,9 @@
 
 ## 6. Recently closed (newest first — trim per section 8)
 
+- **2027-01-01 (evening):** remediation core wave committed (`3cca159`, `b4d3bec`,
+  `79483d7`, `c9e8ac5`); Safety hardening `b71caf2` (t_c2ae6761, 165/165); wave-2 filed
+  (t_3aa15ceb, t_d7ddaa4b, t_c2ae6761, t_0c7876c5); Brain batch t_1619d569 filed.
 - **2027-01-01 (overnight):** VM voice/STT failure root-caused (missing VC++ runtime →
   0xC0000135) and fixed at three layers: VM hotfix (verified: server starts, /health 200),
   build-installer runtime staging, 0.2.2 rebuild/sign/manifest. Decision D-42; worker task
