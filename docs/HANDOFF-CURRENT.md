@@ -27,7 +27,7 @@
 |---|---|
 | Project | CloudJump — voice-driven desktop automation (WinUI 3 app + planner + safety gate) |
 | Repo | `C:/Users/mbarn/cloudjump`, branch `main`, remote `github.com/mbarnes70/cloudjump` (PUBLIC) |
-| HEAD | pending commit (voice-fix batch: build-installer runtime staging + 0.2.2 bump + docs) — local == origin after push |
+| HEAD | `a2605ac` (UT-E: VC++ runtime staging + 0.2.2 bump + docs) — local == origin after push |
 | Current version | **0.2.2** (csproj = single source of truth; ProductCode is version-derived). 0.2.1 superseded. |
 | Orchestrator | Hermes profile `local-model---boss` (this session's rules live in its MEMORY/skills) |
 | Worker roster | freellmapi-1/2/3 (full tasks), freellmapi-4 (light only, shares Qwen4 inference box), freellmapi-5 RETIRED. Kanban board: `hermes kanban --board cloudjump` |
