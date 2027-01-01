@@ -143,12 +143,42 @@ public class AppFrameProviderTests
         // Arrange: Create a source and provider
         var source = new TestFrameSource(TestFrameSource.CreateFrame());
         var provider = new AppFrameProvider(source, privateModeEnabled: false);
-        
+
         // Act: Dispose twice
         provider.Dispose();
         var ex = Record.Exception(() => provider.Dispose());
-        
+
         // Assert: No exception
         Assert.Null(ex);
+    }
+
+    /// <summary>
+    /// Regression test for UT-D (P0): AppFrameProvider must not dispose the borrowed
+    /// CaptureService, allowing it to be reused for subsequent runs.
+    /// Verifies: dispose AppFrameProvider -> create new AppFrameProvider with same
+    /// CaptureService -> no ObjectDisposedException or InvalidOperationException.
+    /// </summary>
+    [Fact]
+    public void CaptureService_CanBeReused_AfterAppFrameProviderDisposed()
+    {
+        // Arrange: Create a real CaptureService (not a test source)
+        var captureService = new CaptureService();
+
+        // Act 1: Create first provider (starts capture), then dispose it
+        var provider1 = new AppFrameProvider(captureService, privateModeEnabled: false);
+        provider1.Dispose();
+
+        // Act 2: Create second provider with SAME CaptureService
+        // This must not throw ObjectDisposedException (if capture was disposed)
+        // or InvalidOperationException (if capture was stopped)
+        var provider2 = new AppFrameProvider(captureService, privateModeEnabled: false);
+
+        // Assert: Second provider constructed successfully; capture is still usable
+        // (In headless environments, frames may not flow, but construction must succeed)
+        Assert.NotNull(provider2);
+
+        // Cleanup
+        provider2.Dispose();
+        captureService.Dispose();
     }
 }

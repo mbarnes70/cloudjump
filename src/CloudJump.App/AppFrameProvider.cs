@@ -168,25 +168,17 @@ public sealed class AppFrameProvider : IFrameProvider, IDisposable
     }
 
     /// <summary>
-    /// Stops capture and disposes resources. Must be called when the session ends.
+    /// Stops the frame consumer and releases resources. Must be called when the session ends.
+    /// The borrowed CaptureService is NOT stopped or disposed — it is owned by SafetyComposition
+    /// and reused across runs.
     /// </summary>
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        
+
         _cts.Cancel();
-        
-        // Stop the capture service if we own it (idempotent)
-        if (_captureService is not null)
-        {
-            try
-            {
-                _captureService.Stop();
-            }
-            catch { /* Stop is idempotent; ignore if already stopped */ }
-        }
-        
+
         // Await the consumer task with a timeout, ignoring any exceptions
         try
         {
@@ -196,10 +188,14 @@ public sealed class AppFrameProvider : IFrameProvider, IDisposable
         {
             // Expected: the task may have thrown OperationCanceledException or ObjectDisposedException
         }
-        
+
         _cts.Dispose();
-        
-        // Dispose capture service if we own it
-        _captureService?.Dispose();
+
+        // NOTE: We do NOT call _captureService.Stop() or _captureService.Dispose().
+        // The CaptureService is owned by SafetyComposition and shared across runs.
+        // Stopping it would prevent restart (InvalidOperationException on subsequent Start()).
+        // Disposing it would cause ObjectDisposedException on subsequent runs.
+        // The capture loop runs continuously after first Start(); the bounded channel
+        // drops frames when no consumer is attached (MaxQueuedFrames=4, DropOldest).
     }
 }
