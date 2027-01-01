@@ -176,6 +176,9 @@ public sealed class InstantCommandMatcher
 
         if (rest[0] == '"')
         {
+            // Quoted form: the user explicitly delimited literal text, so the
+            // multi-intent guard does NOT apply (quotes are the escape hatch for
+            // typing text that happens to contain "and"/"then"/action verbs).
             ReadOnlySpan<char> inner = rest[1..];
             int close = -1;
             for (int i = 0; i < inner.Length; i++)
@@ -189,6 +192,12 @@ public sealed class InstantCommandMatcher
             };
         }
 
+        // Unquoted form: the remainder is ambiguous — it could be literal text OR a
+        // multi-step instruction ("type hello and then click ok"). Apply the same
+        // single-atomic-action guard as "open" (User#3): if it carries sequencing/
+        // multi-intent language, defer to the planner instead of hijacking it.
+        if (HasMultiIntent(rest)) return null;
+
         return new InstantCommand
         {
             Kind = InstantCommandKind.TypeText,
@@ -201,18 +210,35 @@ public sealed class InstantCommandMatcher
         ReadOnlySpan<char> rest = RestAfter(span, "open");
         if (rest.IsEmpty) return null;
 
+        // User#3: an instant "open" is only valid for a SINGLE atomic action. If the
+        // remainder carries sequencing/multi-intent language ("X and Y", "X then Y",
+        // "after X do Y", or a second action verb), do NOT swallow the whole remainder
+        // as one target — return no match so the caller defers to the planner.
+        if (HasMultiIntent(rest)) return null;
+
         string target = rest.ToString();
         OpenTargetKind kind;
+        string argument = target;
+
         if (StartsWithCi(rest, "http://") || StartsWithCi(rest, "https://")) kind = OpenTargetKind.Url;
         else if (StartsWithCi(rest, "mailto:")) kind = OpenTargetKind.Mailto;
         else if (_folderExists(target)) kind = OpenTargetKind.Folder;
-        else kind = OpenTargetKind.App;
+        else
+        {
+            // Not a URL/mailto/existing folder: try to resolve as a known app name with
+            // loose/normalized matching ("note pad" -> notepad, "notepad.exe" -> notepad).
+            // If it isn't a known app, return no match rather than emitting a bogus target
+            // that would later fail with "cannot find the file specified."
+            if (!TryResolveApp(target, out string resolvedApp)) return null;
+            kind = OpenTargetKind.App;
+            argument = resolvedApp;
+        }
 
         return new InstantCommand
         {
             Kind = InstantCommandKind.Open,
             OpenTarget = kind,
-            OpenArgument = target,
+            OpenArgument = argument,
         };
     }
 
@@ -339,5 +365,127 @@ public sealed class InstantCommandMatcher
         _lastScrollAt = _clock();
         _lastScrollDirection = cmd.Direction;
         _lastScrollCount = cmd.ScrollCount;
+    }
+
+    // — Multi-intent detection & app-name resolution (User#3, CJ-P1-2) —
+
+    /// <summary>
+    /// Sequencing/multi-intent keywords. Matched WHOLE-WORD and case-insensitively
+    /// (CJ-P1-2: never substring — "and" must not fire inside "brand"/"andy"/"command").
+    /// </summary>
+    private static readonly string[] SequenceKeywords =
+    {
+        "and", "then", "after", "before", "while", "once", "when", "until",
+        "plus", "also", "next", "finally", "so", "followed", "subsequently",
+    };
+
+    /// <summary>
+    /// Action verbs that would indicate a SECOND step in the command. Matched
+    /// WHOLE-WORD and case-insensitively. "write" is deliberately excluded because it
+    /// is also a known app name (see <see cref="KnownApps"/>).
+    /// </summary>
+    private static readonly string[] ActionVerbs =
+    {
+        "type", "click", "press", "scroll", "zoom", "save", "close", "launch",
+        "start", "run", "copy", "paste", "cut", "delete", "select", "search",
+        "navigate", "switch", "create", "make", "send", "download", "upload",
+        "play", "pause", "stop", "maximize", "minimize", "print", "browse",
+        "visit", "check", "find", "edit", "move", "rename", "go",
+    };
+
+    /// <summary>
+    /// Known applications: normalized (whitespace-collapsed, lowercased, ".exe"-stripped)
+    /// alias -> canonical executable name. Used for loose app-name resolution so that
+    /// "note pad", "NotePad" and "notepad.exe" all resolve to "notepad".
+    /// </summary>
+    private static readonly (string Alias, string Canonical)[] KnownApps =
+    {
+        ("notepad", "notepad"),
+        ("calculator", "calc"), ("calc", "calc"),
+        ("mspaint", "mspaint"), ("paint", "mspaint"),
+        ("wordpad", "wordpad"),
+        ("commandprompt", "cmd"), ("command", "cmd"), ("cmd", "cmd"),
+        ("powershell", "powershell"), ("pwsh", "powershell"),
+        ("fileexplorer", "explorer"), ("explorer", "explorer"), ("files", "explorer"),
+        ("googlechrome", "chrome"), ("chrome", "chrome"),
+        ("firefox", "firefox"),
+        ("microsoftedge", "msedge"), ("msedge", "msedge"), ("edge", "msedge"),
+        ("vlc", "vlc"),
+        ("taskmanager", "taskmgr"),
+        ("controlpanel", "control"),
+        ("write", "write"),
+        ("charmap", "charmap"),
+        ("sticky", "sticky"),
+    };
+
+    /// <summary>
+    /// User#3 / CJ-P1-2: detects sequencing/multi-intent language using WHOLE-WORD
+    /// (token) matching — never substring <c>Contains</c>. A token counts as a keyword
+    /// iff, after stripping surrounding non-alphanumeric punctuation, it equals a
+    /// sequence keyword or action verb (case-insensitive). So "and" fires on " and "
+    /// but NOT inside "brand", "andy" or "command", and "display" never matches a
+    /// "pay"-class keyword.
+    /// </summary>
+    private static bool HasMultiIntent(ReadOnlySpan<char> span)
+    {
+        int i = 0;
+        while (i < span.Length)
+        {
+            while (i < span.Length && char.IsWhiteSpace(span[i])) i++;
+            if (i >= span.Length) break;
+            int start = i;
+            while (i < span.Length && !char.IsWhiteSpace(span[i])) i++;
+            if (IsMultiIntentToken(span[start..i])) return true;
+        }
+        return false;
+    }
+
+    private static bool IsMultiIntentToken(ReadOnlySpan<char> token)
+    {
+        ReadOnlySpan<char> t = token;
+        while (!t.IsEmpty && !char.IsLetterOrDigit(t[0])) t = t[1..];
+        while (!t.IsEmpty && !char.IsLetterOrDigit(t[^1])) t = t[..^1];
+        if (t.IsEmpty) return false;
+        foreach (string kw in SequenceKeywords)
+            if (Eq(t, kw)) return true;
+        foreach (string kw in ActionVerbs)
+            if (Eq(t, kw)) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Loose/normalized app-name resolution. Collapses the target (lowercase, drop
+    /// whitespace, drop a trailing ".exe") and matches it against <see cref="KnownApps"/>.
+    /// </summary>
+    private static bool TryResolveApp(string target, out string canonical)
+    {
+        canonical = target;
+        string collapsed = CollapseAppName(target);
+        if (collapsed.Length == 0) return false;
+        foreach ((string alias, string canon) in KnownApps)
+        {
+            if (Eq(collapsed, alias))
+            {
+                canonical = canon;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static string CollapseAppName(string name)
+    {
+        char[] buffer = new char[name.Length];
+        int len = 0;
+        for (int i = 0; i < name.Length; i++)
+        {
+            char c = name[i];
+            if (char.IsWhiteSpace(c)) continue;
+            buffer[len++] = char.ToLowerInvariant(c);
+        }
+        string collapsed = new string(buffer, 0, len);
+        if (collapsed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            collapsed = collapsed[..^4];
+        return collapsed;
     }
 }

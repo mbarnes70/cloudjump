@@ -97,6 +97,12 @@ public sealed record InstantCommand
     /// <summary>Classification of the open target (Open commands).</summary>
     public OpenTargetKind? OpenTarget { get; init; }
 
-    /// <summary>Raw open target exactly as spoken (Open commands).</summary>
+    /// <summary>
+    /// Open target for Open commands. For Url/Mailto/Folder this is the raw target
+    /// exactly as spoken; for App it is the resolved canonical executable name
+    /// (e.g. "note pad" / "notepad.exe" -> "notepad"). User#3: an unknown app that
+    /// cannot be resolved produces NO instant match (defers to the planner) rather
+    /// than a bogus target.
+    /// </summary>
     public string? OpenArgument { get; init; }
 }

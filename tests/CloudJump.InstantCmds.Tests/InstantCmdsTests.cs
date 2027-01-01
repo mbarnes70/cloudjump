@@ -344,16 +344,26 @@ public sealed class InstantCommandMatcherTests
         }
     }
 
-    [Theory]
-    [InlineData("open notepad", OpenTargetKind.App, "notepad")]
-    [InlineData("open C:\\does\\not\\exist", OpenTargetKind.App, "C:\\does\\not\\exist")]
-    public void Open_App_Fallback(string input, OpenTargetKind kind, string arg)
+    [Fact]
+    public void Open_KnownApp_ResolvesToCanonicalName()
     {
         var (m, _) = NewMatcher();
-        var cmd = AssertMatch(m, input, InstantCommandKind.Open);
-        Assert.Equal(kind, cmd.OpenTarget);
-        Assert.Equal(arg, cmd.OpenArgument);
+        var cmd = AssertMatch(m, "open notepad", InstantCommandKind.Open);
+        Assert.Equal(OpenTargetKind.App, cmd.OpenTarget);
+        Assert.Equal("notepad", cmd.OpenArgument);
     }
+
+    /// <summary>
+    /// User#3: a target that is neither a known app nor an existing folder/path must
+    /// return NO match (defer to the planner) instead of emitting a bogus target that
+    /// would fail downstream with "cannot find the file specified."
+    /// </summary>
+    [Theory]
+    [InlineData("open C:\\does\\not\\exist")]
+    [InlineData("open zzz_unknown_app_xyz")]
+    [InlineData("open some random phrase")]
+    public void Open_UnknownAppOrPath_NoMatch(string input)
+        => AssertNoMatch(NewMatcher().Matcher, input);
 
     [Fact]
     public void Open_MixedCase_SchemeCaseInsensitive_TargetCasePreserved()
@@ -368,6 +378,106 @@ public sealed class InstantCommandMatcherTests
     [InlineData("open")]
     [InlineData("open.")]
     public void Open_Invalid_NoMatch(string input) => AssertNoMatch(NewMatcher().Matcher, input);
+
+    // ===== User#3: multi-step commands must defer to the planner =====
+
+    /// <summary>
+    /// The exact user-reported regression: "open notepad and type hello world" used to
+    /// be swallowed by MatchOpen as a single open whose target was the ENTIRE remainder
+    /// ("notepad and type hello world"), producing "cannot find the file specified."
+    /// It must now return NO instant match so the planner handles both steps.
+    /// </summary>
+    [Fact]
+    public void UserIssue3_OpenNotepadAndType_NoInstantMatch()
+    {
+        var (m, _) = NewMatcher();
+        AssertNoMatch(m, "open notepad and type hello world");
+    }
+
+    /// <summary>The sibling single-atomic case must STILL match (anti-regression).</summary>
+    [Fact]
+    public void UserIssue3_OpenNotepad_StillMatches()
+    {
+        var (m, _) = NewMatcher();
+        var cmd = AssertMatch(m, "open notepad", InstantCommandKind.Open);
+        Assert.Equal(OpenTargetKind.App, cmd.OpenTarget);
+        Assert.Equal("notepad", cmd.OpenArgument);
+    }
+
+    [Theory]
+    [InlineData("open notepad then scroll down")]
+    [InlineData("open calc and press f5")]
+    [InlineData("open explorer after login press win+e")]
+    [InlineData("open notepad, then type hello")]
+    [InlineData("open chrome and go to example.com")]
+    public void Open_MultiStep_NoMatch(string input)
+        => AssertNoMatch(NewMatcher().Matcher, input);
+
+    [Theory]
+    [InlineData("type hello and then click ok")]
+    [InlineData("type hello then press enter")]
+    [InlineData("type the text after warning click yes")]
+    public void Type_MultiStep_NoMatch(string input)
+        => AssertNoMatch(NewMatcher().Matcher, input);
+
+    /// <summary>
+    /// Quoted type text is explicit literal content — the multi-intent guard must NOT
+    /// apply to it (quotes are the escape hatch for text containing "and"/verbs).
+    /// </summary>
+    [Fact]
+    public void Type_QuotedTextWithKeywords_StillMatches()
+    {
+        var (m, _) = NewMatcher();
+        var cmd = AssertMatch(m, "type \"hello and goodbye\"", InstantCommandKind.TypeText);
+        Assert.Equal("hello and goodbye", cmd.Text);
+    }
+
+    [Theory]
+    [InlineData("type hello world", "hello world")]
+    [InlineData("type command", "command")]
+    public void Type_SingleAtomic_StillMatches(string input, string expected)
+    {
+        var (m, _) = NewMatcher();
+        var cmd = AssertMatch(m, input, InstantCommandKind.TypeText);
+        Assert.Equal(expected, cmd.Text);
+    }
+
+    // ===== User#3 / CJ-P1-2: whole-word (not substring) keyword matching =====
+
+    /// <summary>
+    /// CJ-P1-2 word-boundary proof: "command" contains the substring "and" but must NOT
+    /// be treated as the sequencing keyword "and". "open command prompt" therefore stays
+    /// a single atomic open and resolves to the canonical app "cmd".
+    /// </summary>
+    [Fact]
+    public void MultiIntent_WholeWordOnly_SubstringInsideWord_DoesNotTrigger()
+    {
+        var (m, _) = NewMatcher();
+        var cmd = AssertMatch(m, "open command prompt", InstantCommandKind.Open);
+        Assert.Equal(OpenTargetKind.App, cmd.OpenTarget);
+        Assert.Equal("cmd", cmd.OpenArgument);
+    }
+
+    // ===== User#3: loose app-name resolution =====
+
+    [Theory]
+    [InlineData("open note pad", "notepad")]
+    [InlineData("open NotePad", "notepad")]
+    [InlineData("open notepad.exe", "notepad")]
+    [InlineData("open NOTEPAD.EXE", "notepad")]
+    [InlineData("open calculator", "calc")]
+    [InlineData("open file explorer", "explorer")]
+    [InlineData("open task manager", "taskmgr")]
+    [InlineData("open google chrome", "chrome")]
+    [InlineData("open microsoft edge", "msedge")]
+    [InlineData("open powershell", "powershell")]
+    public void Open_LooseAppName_ResolvesToCanonical(string input, string expectedCanonical)
+    {
+        var (m, _) = NewMatcher();
+        var cmd = AssertMatch(m, input, InstantCommandKind.Open);
+        Assert.Equal(OpenTargetKind.App, cmd.OpenTarget);
+        Assert.Equal(expectedCanonical, cmd.OpenArgument);
+    }
 
     // ===== Again / A Little More =====
 
