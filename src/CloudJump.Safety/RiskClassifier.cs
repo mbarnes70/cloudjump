@@ -221,7 +221,23 @@ public static class RiskClassifier
     public static readonly string[] DangerousOpenExtensions =
     [
         ".exe", ".bat", ".cmd", ".ps1", ".msi", ".lnk",
+        // CJ-P1-11: ShellExecute launches all of these too, so an open with
+        // no confirmation was possible before this list was widened.
+        ".com", ".scr", ".pif", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
+        ".hta", ".cpl", ".msc", ".reg", ".jar", ".url", ".appref-ms",
+        ".application", ".msix", ".appx", ".psm1", ".inf",
     ];
+
+    /// <summary>
+    /// CJ-P1-11: bare interpreter/launcher names (no extension) that
+    /// ShellExecute resolves through PATH and runs as code. A bare
+    /// <c>powershell</c> or <c>mshta</c> open previously bypassed the
+    /// extension check entirely.
+    /// </summary>
+    public static readonly HashSet<string> DangerousBareNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "powershell", "cmd", "mshta", "wscript", "regsvr32", "rundll32",
+    };
 
     /// <summary>
     /// Detect whether <paramref name="target"/> is a dangerous <c>open</c>
@@ -248,16 +264,42 @@ public static class RiskClassifier
         if (StartsMailto(lowered)) return true;
 
         // 2. UNC path (\\server\share) — SMB auth to an attacker-controlled host.
+        //    The forward-slash form (//host/share) reaches the same Win32 layer
+        //    after normalization, so it is dangerous too (CJ-P1-11).
         if (target.StartsWith("\\\\", StringComparison.Ordinal)) return true;
+        if (lowered.StartsWith("//", StringComparison.Ordinal)) return true;
 
-        // 3. Executable / script / shortcut extensions.
-        if (HasDangerousExtension(target)) return true;
+        // 3./4. URI-aware checks. Uri.TryCreate maps drive-letter paths to
+        //    file:/// URIs, so this covers local paths, file: URLs, web URLs
+        //    and custom schemes uniformly. Non-URIs (bare app names) fall
+        //    through to the plain-path branch at the end.
+        if (Uri.TryCreate(target.Trim(), UriKind.Absolute, out Uri? uri))
+        {
+            string scheme = uri.Scheme.ToLowerInvariant();
+            if (scheme == "file")
+            {
+                // file://host/share — a remote SMB location hidden inside an
+                // allowlisted scheme (CJ-P1-11). file:///C:/... is local.
+                if (!string.IsNullOrEmpty(uri.Host)) return true;
+                string localPath = uri.AbsolutePath;
+                return HasDangerousExtension(localPath) || IsDangerousBareName(localPath);
+            }
 
-        // 4. A URI with a scheme not on the allowlist (custom protocol handler,
-        //    javascript:, data:, ftp:, ...). Non-URIs (app names, folder paths)
-        //    have no parseable scheme and are governed by the checks above.
-        string? scheme = ParseScheme(target);
-        return scheme is not null && !config.AllowedOpenSchemes.Contains(scheme);
+            // For other URLs the extension must come from the URI *path*,
+            // never the raw string: Path.GetExtension("…/x.exe?a=1") returns
+            // ".exe?a=1" and would miss the payload (CJ-P1-11).
+            if (HasDangerousExtension(uri.AbsolutePath)) return true;
+
+            // A URI with a scheme not on the allowlist (custom protocol
+            // handler, javascript:, data:, ftp:, ...).
+            return !config.AllowedOpenSchemes.Contains(scheme);
+        }
+
+        // Plain path / bare app name (normalized: trailing dots and spaces are
+        // stripped by Windows before execution, so "evil.exe." must not look
+        // extension-less — CJ-P1-11).
+        string normalized = NormalizeLocalTarget(target);
+        return HasDangerousExtension(normalized) || IsDangerousBareName(normalized);
     }
 
     /// <summary>
@@ -273,15 +315,43 @@ public static class RiskClassifier
         var reasons = new List<string>();
         string lowered = target.Trim().ToLowerInvariant();
         if (StartsMailto(lowered)) reasons.Add("mailto: (outbound email / exfil)");
-        if (target.StartsWith("\\\\", StringComparison.Ordinal)) reasons.Add("UNC path (SMB credential exposure)");
-        if (HasDangerousExtension(target))
+        if (target.StartsWith("\\\\", StringComparison.Ordinal))
+            reasons.Add("UNC path (SMB credential exposure)");
+        else if (lowered.StartsWith("//", StringComparison.Ordinal))
+            reasons.Add("UNC path via forward slashes (SMB credential exposure)");
+
+        if (Uri.TryCreate(target.Trim(), UriKind.Absolute, out Uri? uri))
         {
-            string ext = Path.GetExtension(target.Trim()).ToLowerInvariant();
+            string scheme = uri.Scheme.ToLowerInvariant();
+            if (scheme == "file")
+            {
+                if (!string.IsNullOrEmpty(uri.Host))
+                    reasons.Add("file:// host (remote share / SMB credential exposure)");
+                else if (HasDangerousExtension(uri.AbsolutePath))
+                    reasons.Add($"executable/script extension {Path.GetExtension(uri.AbsolutePath).ToLowerInvariant()}");
+                else if (IsDangerousBareName(uri.AbsolutePath))
+                    reasons.Add($"LOLBin interpreter name '{BareNameOf(uri.AbsolutePath)}'");
+            }
+            else
+            {
+                if (HasDangerousExtension(uri.AbsolutePath))
+                    reasons.Add($"executable/script extension {Path.GetExtension(uri.AbsolutePath).ToLowerInvariant()}");
+                if (!config.AllowedOpenSchemes.Contains(scheme))
+                    reasons.Add($"scheme '{scheme}' not in allowlist");
+            }
+            return reasons;
+        }
+
+        string normalized = NormalizeLocalTarget(target);
+        if (HasDangerousExtension(normalized))
+        {
+            string ext = Path.GetExtension(normalized).ToLowerInvariant();
             reasons.Add($"executable/script extension {ext}");
         }
-        string? scheme = ParseScheme(target);
-        if (scheme is not null && !config.AllowedOpenSchemes.Contains(scheme))
-            reasons.Add($"scheme '{scheme}' not in allowlist");
+        else if (IsDangerousBareName(normalized))
+        {
+            reasons.Add($"LOLBin interpreter name '{BareNameOf(normalized)}'");
+        }
         return reasons;
     }
 
@@ -312,7 +382,7 @@ public static class RiskClassifier
         // which is exactly what we want for both plain paths
         // (C:\Windows\System32\cmd.exe → .exe) and URLs (https://x/payload.exe).
         // Bare app names ("notepad", "calc") yield an empty extension → safe.
-        string ext = Path.GetExtension(target.Trim()).ToLowerInvariant();
+        string ext = Path.GetExtension(NormalizeLocalTarget(target)).ToLowerInvariant();
         foreach (string dangerous in DangerousOpenExtensions)
         {
             if (ext == dangerous) return true;
@@ -321,19 +391,28 @@ public static class RiskClassifier
     }
 
     /// <summary>
-    /// Parse the URI scheme of <paramref name="target"/> (case-insensitive),
-    /// or <c>null</c> when it is not an absolute URI (app names, folder
-    /// paths, plain file names). Uses <see cref="Uri.TryCreate"/> so e.g.
-    /// <c>teams://lol</c> → "teams" while <c>notepad</c> → null.
+    /// CJ-P1-11: normalize a local target the way Windows will interpret it —
+    /// trailing dots and spaces are stripped by the OS before execution, so
+    /// "evil.exe." or "evil.exe " must not look extension-less.
     /// </summary>
-    private static string? ParseScheme(string target)
+    private static string NormalizeLocalTarget(string target) => target.Trim().TrimEnd('.', ' ');
+
+    /// <summary>
+    /// CJ-P1-11: bare LOLBin detection. True when the (normalized) target has
+    /// no extension and its final path segment is a known interpreter/launcher
+    /// name that ShellExecute would resolve through PATH and run as code.
+    /// </summary>
+    private static bool IsDangerousBareName(string target)
     {
-        string trimmed = target.Trim();
-        // mailto: is handled separately; Uri.TryCreate parses it too but the
-        // scheme casing matters for the allowlist comparison — normalize now.
-        if (Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? uri))
-            return string.IsNullOrEmpty(uri.Scheme) ? null : uri.Scheme.ToLowerInvariant();
-        return null;
+        string normalized = NormalizeLocalTarget(target);
+        if (Path.HasExtension(normalized)) return false;
+        return DangerousBareNames.Contains(BareNameOf(normalized));
+    }
+
+    private static string BareNameOf(string path)
+    {
+        int cut = path.LastIndexOfAny(['\\', '/']);
+        return cut >= 0 ? path[(cut + 1)..] : path;
     }
 
     // Keyword sets. Broad on purpose — see the class remarks.

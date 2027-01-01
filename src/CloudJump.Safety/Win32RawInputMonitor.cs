@@ -20,6 +20,21 @@ namespace CloudJump.Safety;
 /// normally for the user. Handler exceptions are contained so a slow or broken
 /// subscriber can never corrupt the input pipeline.
 /// </para>
+/// <para>
+/// <b>CJ-P1-1 (hook-thread decoupling).</b> The hook callbacks never invoke
+/// <see cref="InputObserved"/> subscribers inline: observations are posted to an
+/// <see cref="InputEventPump"/> (non-blocking bounded channel) and a dedicated
+/// worker thread delivers them. A slow subscriber therefore delays delivery but
+/// can never stall the hook past <c>LowLevelHooksTimeout</c> and get the hook
+/// silently uninstalled by Windows.
+/// </para>
+/// <para>
+/// <b>Watchdog.</b> A lightweight watchdog re-checks hook liveness every few
+/// seconds while running. If the hook thread has died or the handles are gone,
+/// it re-arms the monitor (stop + fresh <see cref="TryStart"/>); if re-arming
+/// fails it raises <see cref="HookLost"/> so the owner can fail closed instead
+/// of believing the emergency brake is still armed.
+/// </para>
 /// </remarks>
 public sealed class Win32RawInputMonitor : IRawInputMonitor
 {
@@ -57,13 +72,37 @@ public sealed class Win32RawInputMonitor : IRawInputMonitor
     private uint _hookThreadId;
     private volatile bool _running;
     private string? _startError;
-    private volatile bool _abort; // Set to abort hook installation (zombie-hook fix, P2-6)
+
+    // CJ-P2-7: per-start state. Previously a single shared _abort flag was set
+    // on a start timeout and never reset, so every later TryStart aborted
+    // immediately and the monitor could not recover without restarting the
+    // process. Each start now owns a fresh state object.
+    private sealed class StartState
+    {
+        public volatile bool Abort;
+    }
+
+    private StartState? _startState;
 
     private readonly ManualResetEventSlim _idReady = new(false);
     private readonly ManualResetEventSlim _started = new(false);
 
+    // CJ-P1-1: observations leave the hook thread through this pump.
+    private InputEventPump? _pump;
+
+    // Watchdog (hook re-arm): started with the hooks, cancelled on Stop.
+    private CancellationTokenSource? _watchdogCts;
+    private Thread? _watchdogThread;
+
     /// <inheritdoc/>
     public event Action<RawInputEvent>? InputObserved;
+
+    /// <summary>
+    /// Raised when the watchdog detected the hooks were lost and could not be
+    /// re-armed. The owner must fail closed (stop the session) — the emergency
+    /// brake is dead. Never raised while the hooks are healthy.
+    /// </summary>
+    public event Action<string>? HookLost;
 
     /// <inheritdoc/>
     public bool IsActive => _running && _kbdHook != IntPtr.Zero && _mouseHook != IntPtr.Zero;
@@ -82,7 +121,16 @@ public sealed class Win32RawInputMonitor : IRawInputMonitor
         _idReady.Reset();
         _startError = null;
 
-        _thread = new Thread(HookThread) { IsBackground = true, Name = "CloudJump.Safety.RawInput" };
+        // CJ-P1-1: a fresh pump per start, so events queued during a previous
+        // run are never replayed and the worker lifecycle matches the hooks.
+        _pump?.Dispose();
+        InputEventPump pump = new();
+        pump.Observed += e => InputObserved?.Invoke(e);
+        _pump = pump;
+
+        var state = new StartState();
+        _startState = state;
+        _thread = new Thread(() => HookThread(state)) { IsBackground = true, Name = "CloudJump.Safety.RawInput" };
         try { _thread.SetApartmentState(ApartmentState.STA); }
         catch (ThreadStateException) { /* STA is best-effort; LL hooks don't require it */ }
         _thread.Start();
@@ -91,7 +139,7 @@ public sealed class Win32RawInputMonitor : IRawInputMonitor
         {
             // Timeout: the thread may have started installing hooks but not finished.
             // Signal abort and run cleanup to ensure no zombie hooks are left installed.
-            _abort = true;
+            state.Abort = true;
             error = "Raw-input hook thread did not signal within 5 seconds.";
             Stop();
             return false;
@@ -101,12 +149,14 @@ public sealed class Win32RawInputMonitor : IRawInputMonitor
             error = _startError;
             return false;
         }
+        StartWatchdog();
         return true;
     }
 
     /// <inheritdoc/>
     public void Stop()
     {
+        CancelWatchdog();
         // Only post a quit if the hook thread actually captured its id.
         if (_idReady.IsSet && _hookThreadId != 0)
         {
@@ -122,6 +172,8 @@ public sealed class Win32RawInputMonitor : IRawInputMonitor
     public void Dispose()
     {
         Stop();
+        _pump?.Dispose();
+        _pump = null;
         _kbdProc = null;
         _mouseProc = null;
         GC.SuppressFinalize(this);
@@ -129,13 +181,13 @@ public sealed class Win32RawInputMonitor : IRawInputMonitor
 
     // ---- Hook thread --------------------------------------------------------
 
-    private void HookThread()
+    private void HookThread(StartState state)
     {
         _hookThreadId = GetCurrentThreadId();
         _idReady.Set();
 
         // Check abort flag before doing any work (zombie-hook fix, P2-6).
-        if (_abort) return;
+        if (state.Abort) return;
 
         _kbdProc = KeyboardProc;
         _mouseProc = MouseProc;
@@ -150,7 +202,7 @@ public sealed class Win32RawInputMonitor : IRawInputMonitor
         }
 
         // Check abort after keyboard hook is installed.
-        if (_abort)
+        if (state.Abort)
         {
             UnhookWindowsHookEx(_kbdHook);
             _kbdHook = IntPtr.Zero;
@@ -174,7 +226,7 @@ public sealed class Win32RawInputMonitor : IRawInputMonitor
         // Message pump: required so the low-level hooks are delivered on this thread.
         // Check abort flag on each iteration to exit cleanly if the monitor was stopped
         // during hook setup (zombie-hook fix, P2-6).
-        while (!_abort)
+        while (!state.Abort)
         {
             int ret = GetMessage(out MSG msg, IntPtr.Zero, 0, 0);
             if (ret <= 0) break; // WM_QUIT (0) or error (-1)
@@ -198,6 +250,56 @@ public sealed class Win32RawInputMonitor : IRawInputMonitor
             _mouseHook = IntPtr.Zero;
         }
         _running = false;
+    }
+
+    // ---- Watchdog (hook re-arm) ---------------------------------------------
+
+    private void StartWatchdog()
+    {
+        CancelWatchdog();
+        _watchdogCts = new CancellationTokenSource();
+        CancellationToken token = _watchdogCts.Token;
+        _watchdogThread = new Thread(() => WatchdogLoop(token))
+        {
+            IsBackground = true,
+            Name = "CloudJump.Safety.RawInput.Watchdog",
+        };
+        _watchdogThread.Start();
+    }
+
+    private void CancelWatchdog()
+    {
+        try { _watchdogCts?.Cancel(); } catch { /* ignore */ }
+        try { _watchdogThread?.Join(TimeSpan.FromSeconds(1)); } catch { /* ignore */ }
+        _watchdogThread = null;
+    }
+
+    private void WatchdogLoop(CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            try { if (token.WaitHandle.WaitOne(5000)) return; }
+            catch { return; }
+
+            if (token.IsCancellationRequested || !_running) return;
+
+            // Liveness: the hook thread must be alive and both hook handles set.
+            Thread? hookThread = _thread;
+            bool dead = hookThread is null || !hookThread.IsAlive
+                || _kbdHook == IntPtr.Zero || _mouseHook == IntPtr.Zero;
+            if (!dead) continue;
+
+            // The emergency brake is gone. Re-arm it: a fresh TryStart (CJ-P2-7
+            // guarantees a per-start state, so no stale abort blocks the retry).
+            Stop();
+            if (TryStart(out string? error)) return; // TryStart started a new watchdog
+
+            // Fail closed: report the loss so the owner stops the session
+            // instead of running without its emergency brake.
+            try { HookLost?.Invoke(error ?? "raw-input hooks lost and could not be re-armed"); }
+            catch { /* best effort */ }
+            return;
+        }
     }
 
     // ---- Hook callbacks -----------------------------------------------------
@@ -252,10 +354,14 @@ public sealed class Win32RawInputMonitor : IRawInputMonitor
         return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
     }
 
+    /// <summary>
+    /// CJ-P1-1: enqueue-only. The subscriber work happens on the pump worker,
+    /// not here — a slow subscriber can no longer stall the hook callback.
+    /// </summary>
     private void Raise(RawInputEvent e)
     {
-        try { InputObserved?.Invoke(e); }
-        catch { /* a slow/broken subscriber must not break the input pipeline */ }
+        try { _pump?.Post(e); }
+        catch { /* posting must never break the input pipeline */ }
     }
 
     // ---- P/Invoke -----------------------------------------------------------

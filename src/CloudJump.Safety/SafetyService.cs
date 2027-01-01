@@ -140,6 +140,16 @@ public sealed class SafetyService : IActionGate, IDisposable
         _takeoverPolicy = new TakeoverPolicy(syntheticInputTag);
         _syntheticTag = syntheticInputTag.HasValue ? unchecked((long)syntheticInputTag.Value) : null;
         if (_monitor is not null) _monitor.InputObserved += OnRawInput;
+        // CJ-P1-1 watchdog: if the production monitor loses its hooks and cannot
+        // re-arm, fail closed — a session without its emergency brake must stop.
+        if (_monitor is Win32RawInputMonitor win32Monitor)
+            win32Monitor.HookLost += OnHookLost;
+    }
+
+    private void OnHookLost(string detail)
+    {
+        _hookFailureDetail = detail;
+        Stop(StopReason.HookFailure);
     }
 
     // ---- IActionGate (synchronous backstop) ---------------------------------
@@ -371,6 +381,7 @@ public sealed class SafetyService : IActionGate, IDisposable
     {
         StopMonitoring();
         if (_monitor is not null) _monitor.InputObserved -= OnRawInput;
+        if (_monitor is Win32RawInputMonitor win32Monitor) win32Monitor.HookLost -= OnHookLost;
         GC.SuppressFinalize(this);
     }
 }

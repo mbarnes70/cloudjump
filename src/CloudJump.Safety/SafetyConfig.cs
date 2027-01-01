@@ -33,6 +33,12 @@ public sealed class SafetyConfig
     /// <c>false</c>, a risky action waits for an explicit Allow and is Denied on
     /// timeout. Default <c>true</c> matches the documented UX.
     /// </summary>
+    /// <remarks>
+    /// CJ-P1-2: this knob can never loosen <see cref="RiskCategory.OpenDangerous"/>,
+    /// <see cref="RiskCategory.Credentials"/> or <see cref="RiskCategory.Pay"/> —
+    /// those categories are hard-coded to Deny on countdown expiry regardless of
+    /// this setting (see <c>ConfirmationGate</c>).
+    /// </remarks>
     public bool CountdownAutoProceeds { get; set; } = true;
 
     /// <summary>Two Esc keydowns within this window trigger the kill switch.</summary>

@@ -160,6 +160,14 @@ public sealed class ConfirmationGate : IDisposable
         }
     }
 
+    /// <summary>
+    /// CJ-P1-2: the categories that may never ride the auto-proceed countdown.
+    /// An unattended confirmation for a dangerous executable open, a credential
+    /// entry or a payment is the exact failure mode the gate exists to prevent.
+    /// </summary>
+    private static bool NeverAutoProceeds(RiskCategory category) =>
+        category is RiskCategory.OpenDangerous or RiskCategory.Credentials or RiskCategory.Pay;
+
     private async Task RunCountdownAsync(ConfirmationRequest request, CancellationToken ct)
     {
         try
@@ -174,8 +182,11 @@ public sealed class ConfirmationGate : IDisposable
             return;
         }
 
-        // The countdown elapsed without a user decision: apply the configured posture.
-        ConfirmationOutcome effective = _config.CountdownAutoProceeds
+        // The countdown elapsed without a user decision: apply the configured
+        // posture. CJ-P1-2: OpenDangerous / Credentials / Pay NEVER auto-proceed,
+        // even when CountdownAutoProceeds is set — an unattended .exe launch,
+        // credential entry or payment must always require an explicit Allow.
+        ConfirmationOutcome effective = _config.CountdownAutoProceeds && !NeverAutoProceeds(request.Category)
             ? ConfirmationOutcome.Allowed
             : ConfirmationOutcome.Denied;
         Complete(request.ConfirmId, effective, timedOut: true);
