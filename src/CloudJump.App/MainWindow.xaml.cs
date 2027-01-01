@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -339,6 +340,22 @@ namespace CloudJump.App
             {
                 // Connections UI (V1.1 FB-4/FB-6, F5 provider dropdown)
                 PopulateLlmProviderCombo();
+                
+                // Apply preset defaults for model and API key (if provided and not already set)
+                var preset = LlmProviderPreset.FindByUrl(_endpoint);
+                if (preset is not null)
+                {
+                    if (!string.IsNullOrWhiteSpace(preset.Model) && string.IsNullOrWhiteSpace(LlmModelCombo.Text))
+                    {
+                        LlmModelCombo.Text = preset.Model;
+                    }
+                    if (!string.IsNullOrWhiteSpace(preset.ApiKey) && string.IsNullOrWhiteSpace(LlmApiKeyBox.Password))
+                    {
+                        LlmApiKeyBox.Password = preset.ApiKey;
+                        DpapiKeyStore.StoreKey("llm", preset.ApiKey);
+                    }
+                }
+
                 LlmModelCombo.Text = _model;
                 TtsEndpointBox.Text = _settings.Connections.TtsEndpoint;
 
@@ -505,6 +522,22 @@ namespace CloudJump.App
                 LlmEndpointBox.Text = "";
                 _endpoint = url;
                 SaveLlmEndpoint();
+
+                // Apply preset defaults for model and API key (if provided)
+                var preset = LlmProviderPreset.FindByUrl(url);
+                if (preset is not null)
+                {
+                    if (!string.IsNullOrWhiteSpace(preset.Model))
+                    {
+                        LlmModelCombo.Text = preset.Model;
+                    }
+                    if (!string.IsNullOrWhiteSpace(preset.ApiKey))
+                    {
+                        LlmApiKeyBox.Password = preset.ApiKey;
+                        // Store to DPAPI so ResolveLlmApiKey() finds it
+                        DpapiKeyStore.StoreKey("llm", preset.ApiKey);
+                    }
+                }
             }
         }
 
@@ -1637,17 +1670,17 @@ namespace CloudJump.App
             });
         }
 
-        // RM-0.2.0 D2: a "Test" button beside the STT endpoint (mirrors the LLM/TTS
-        // Test buttons). Probes the endpoint's /health over loopback only, bounded
-        // to 5 s, and reports the result on the endpoint dot + voice status + the
-        // main status line + BootLog. Never throws unhandled.
+        // RM-0.2.0 D2 + UT-C: a "Test" button beside the STT endpoint that
+        // distinguishes explicit states and reaches GREEN only on a real
+        // transcription-capable probe. When the bundled server is installed but
+        // not running, the test auto-starts it and leaves it running (adopted
+        // by the next Enable Voice).
         private async void OnTestSttEndpointClicked(object sender, RoutedEventArgs e)
         {
             TestSttEndpointButton.IsEnabled = false;
             SetSttEndpointDot(SttEndpointStatus, healthy: null, detail: "Testing…");
 
-            // Resolve the endpoint to probe: the box value, else the canonical
-            // default. A malformed URL is a fast, reported failure.
+            // Resolve the endpoint to probe: the box value, else the canonical default.
             var endpointText = SttEndpointBox.Text.Trim();
             Uri target;
             try
@@ -1670,40 +1703,228 @@ namespace CloudJump.App
                 return;
             }
 
-            (bool Healthy, string? Error) result;
+            // Step 1: probe /health (fast, 5s).
+            (bool Healthy, string? Error) healthResult;
             try
             {
-                // Reuses the fail-closed loopback client + guard (no bare HttpClient),
-                // so STT egress still never leaves the box (DESIGN.md §6.4/§6.5).
-                result = await WhisperServerManager.ProbeEndpointHealthAsync(target, TimeSpan.FromSeconds(5));
+                healthResult = await WhisperServerManager.ProbeEndpointHealthAsync(target, TimeSpan.FromSeconds(5));
             }
             catch (Exception ex)
             {
-                result = (false, Scrub(ex.Message));
+                healthResult = (false, Scrub(ex.Message));
             }
-            finally
+
+            // Helper: transcription probe (posts a 1-second silence WAV to /v1/audio/transcriptions).
+            async Task<(bool Ok, string? Error)> ProbeTranscriptionAsync(Uri baseUrl, string modelFileName, CancellationToken ct)
             {
-                _uiQueue.TryEnqueue(() => TestSttEndpointButton.IsEnabled = true);
+                try
+                {
+                    // 16 kHz mono 16-bit PCM, 1 second = 32000 samples = 64000 bytes.
+                    var wav = BuildSilenceWav16kHz16bitMono(1);
+                    using var content = new MultipartFormDataContent();
+                    content.Add(new ByteArrayContent(wav), "file", "silence.wav");
+                    content.Add(new StringContent(modelFileName), "model");
+                    content.Add(new StringContent("en"), "language");
+
+                    // Reuse the loopback client factory + guard.
+                    using var client = LoopbackHttpClientFactory.Create(baseUrl);
+                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    cts.CancelAfter(TimeSpan.FromSeconds(60)); // transcription can take ~10-30s on slow VMs
+                    using var request = new HttpRequestMessage(HttpMethod.Post, WhisperEndpoints.Transcriptions) { Content = content };
+                    using var response = await client.SendAsync(request, cts.Token).ConfigureAwait(false);
+
+                    if (response.IsSuccessStatusCode)
+                    {
+                        var json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                        return (WhisperSttClient.ExtractTextField(json) != null, null);
+                    }
+
+                    var errBody = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    return (false, $"HTTP {(int)response.StatusCode}: {Scrub(errBody)}");
+                }
+                catch (TaskCanceledException)
+                {
+                    return (false, "transcription probe timed out (model load or inference took >60s).");
+                }
+                catch (Exception ex)
+                {
+                    return (false, $"transcription probe failed: {Scrub(ex.Message)}");
+                }
             }
+
+            // Helper: auto-start bundled server + verify transcription, then detach.
+            async Task<(bool Ok, string? Error)> AutoStartAndVerifyAsync(int port, string modelPath, string modelFileName, CancellationToken ct)
+            {
+                var config = new VoiceConfig
+                {
+                    ServerExecutablePath = WhisperServerPathResolver.Resolve(string.Empty, bundledPath: BundledWhisperServerPath()),
+                    ServerArguments = WhisperServerManager.BuildServerArguments(modelPath, port),
+                    Port = port,
+                    ModelPath = modelPath,
+                    StartupTimeoutSeconds = 180, // generous for auto-start
+                };
+                var mgr = new WhisperServerManager(config);
+                try
+                {
+                    if (!await mgr.StartAsync(ct).ConfigureAwait(false))
+                    {
+                        return (false, mgr.LastStartFailure ?? "auto-start failed");
+                    }
+                    var tx = await ProbeTranscriptionAsync(config.BaseUrl, modelFileName, ct);
+                    if (tx.Ok)
+                    {
+                        mgr.Detach(); // leave server running for the session
+                    }
+                    return tx;
+                }
+                finally
+                {
+                    // If Detach() wasn't called (tx failed), ensure the manager cleans up.
+                    if (!mgr.IsReady)
+                    {
+                        await mgr.DisposeAsync().ConfigureAwait(false);
+                    }
+                }
+            }
+
+            // Resolve model info for transcription probe.
+            var settings = _configStore.Load().Settings;
+            var modelKey = settings.Voice.Model == WhisperModel.Turbo ? "turbo" : "small";
+            var modelInfo = WhisperModelCatalog.Get(modelKey);
+            var modelPath = VoiceComposition.ExpectedModelPath(settings);
+            var modelFileName = modelInfo.FileName; // e.g. "ggml-small.bin"
+
+            // Step 2: if /health healthy, run transcription probe.
+            if (healthResult.Healthy)
+            {
+                _uiQueue.TryEnqueue(() => SetSttEndpointDot(SttEndpointStatus, healthy: null, detail: "transcription probe…"));
+                var tx = await ProbeTranscriptionAsync(target, modelFileName, CancellationToken.None);
+
+                _uiQueue.TryEnqueue(() =>
+                {
+                    if (tx.Ok)
+                    {
+                        SetSttEndpointDot(SttEndpointStatus, healthy: true, detail: "transcription OK");
+                        VoiceStatusLabel.Text = "stt: healthy";
+                        VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
+                        SetStatus($"STT endpoint reachable at {target} — transcription probe OK.");
+                        BootLog.Info($"[stt-test] {target} healthy — transcription OK");
+                    }
+                    else
+                    {
+                        SetSttEndpointDot(SttEndpointStatus, healthy: false, detail: tx.Error);
+                        VoiceStatusLabel.Text = "stt: unhealthy";
+                        VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.OrangeRed);
+                        SetStatus($"STT endpoint reachable but transcription failed: {tx.Error}");
+                        BootLog.Info($"[stt-test] {target} healthy but transcription failed: {tx.Error}");
+                    }
+                    TestSttEndpointButton.IsEnabled = true;
+                });
+                return;
+            }
+
+            // Step 3: /health not healthy. Distinguish states and auto-start if possible.
+            var port = target.Port;
+            var bundledExe = WhisperServerPathResolver.Resolve(string.Empty, bundledPath: BundledWhisperServerPath());
+
+            if (!File.Exists(bundledExe))
+            {
+                _uiQueue.TryEnqueue(() =>
+                {
+                    SetSttEndpointDot(SttEndpointStatus, healthy: false, detail: "no bundled server");
+                    VoiceStatusLabel.Text = "stt: no server";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red);
+                    SetStatus($"STT endpoint not reachable: no whisper server found. Click 'Download Voice Server', then test again.");
+                    BootLog.Info($"[stt-test] {target} not healthy: no bundled server at {bundledExe}");
+                    TestSttEndpointButton.IsEnabled = true;
+                });
+                return;
+            }
+
+            if (string.IsNullOrEmpty(modelPath) || !File.Exists(modelPath))
+            {
+                _uiQueue.TryEnqueue(() =>
+                {
+                    SetSttEndpointDot(SttEndpointStatus, healthy: false, detail: "model missing");
+                    VoiceStatusLabel.Text = "stt: no model";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Orange);
+                    SetStatus($"STT endpoint not reachable: model ({modelInfo.DisplayName}) not downloaded. Click 'Download Voice Model', then test again.");
+                    BootLog.Info($"[stt-test] {target} not healthy: model missing at {VoiceComposition.ExpectedModelPath(settings)}");
+                    TestSttEndpointButton.IsEnabled = true;
+                });
+                return;
+            }
+
+            // Both bundled server and model present → auto-start and verify.
+            _uiQueue.TryEnqueue(() =>
+            {
+                SetSttEndpointDot(SttEndpointStatus, healthy: null, detail: "starting server…");
+                VoiceStatusLabel.Text = "stt: starting…";
+                VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Orange);
+            });
+
+            var autoStart = await AutoStartAndVerifyAsync(port, modelPath, modelFileName, CancellationToken.None);
 
             _uiQueue.TryEnqueue(() =>
             {
-                SetSttEndpointDot(SttEndpointStatus, result.Healthy, result.Error);
-                if (result.Healthy)
+                if (autoStart.Ok)
                 {
-                    VoiceStatusLabel.Text = "stt: reachable";
-                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Green);
-                    SetStatus($"STT endpoint reachable at {target}.");
-                    BootLog.Info($"[stt-test] {target} healthy");
+                    SetSttEndpointDot(SttEndpointStatus, healthy: true, detail: "auto-started + transcription OK");
+                    VoiceStatusLabel.Text = "stt: healthy";
+                    VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.LimeGreen);
+                    SetStatus($"STT endpoint not running — auto-started bundled server and verified transcription at {target}.");
+                    BootLog.Info($"[stt-test] {target} auto-started and transcription OK");
                 }
                 else
                 {
-                    VoiceStatusLabel.Text = "stt: unreachable";
+                    SetSttEndpointDot(SttEndpointStatus, healthy: false, detail: autoStart.Error);
+                    VoiceStatusLabel.Text = "stt: failed";
                     VoiceStatusLabel.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red);
-                    SetStatus($"STT endpoint not reachable at {target}: {Scrub(result.Error ?? "")}. Is whisper-server running there?");
-                    BootLog.Info($"[stt-test] {target} not healthy: {Scrub(result.Error ?? "")}");
+                    SetStatus($"STT endpoint not reachable at {target}: {autoStart.Error}. Check BootLog for details.");
+                    BootLog.Info($"[stt-test] {target} auto-start failed: {autoStart.Error}");
                 }
+                TestSttEndpointButton.IsEnabled = true;
             });
+        }
+
+        /// <summary>
+        /// Builds a minimal 16 kHz mono 16-bit PCM WAV containing <paramref name="seconds"/> of silence.
+        /// </summary>
+        private static byte[] BuildSilenceWav16kHz16bitMono(int seconds)
+        {
+            int sampleRate = 16000;
+            int channels = 1;
+            int bitsPerSample = 16;
+            int bytesPerSample = bitsPerSample / 8;
+            int sampleCount = sampleRate * seconds;
+            int dataSize = sampleCount * channels * bytesPerSample;
+            int fileSize = 36 + dataSize; // RIFF header (12) + fmt chunk (24) + data chunk (8) + data
+
+            var bytes = new byte[fileSize];
+            using (var ms = new MemoryStream(bytes))
+            using (var bw = new BinaryWriter(ms))
+            {
+                // RIFF header
+                bw.Write(Encoding.ASCII.GetBytes("RIFF"));
+                bw.Write(fileSize - 8);
+                bw.Write(Encoding.ASCII.GetBytes("WAVE"));
+
+                // fmt chunk
+                bw.Write(Encoding.ASCII.GetBytes("fmt "));
+                bw.Write(16); // PCM fmt chunk size
+                bw.Write((short)1); // audio format = PCM
+                bw.Write((short)channels);
+                bw.Write(sampleRate);
+                bw.Write(sampleRate * channels * bytesPerSample); // byte rate
+                bw.Write((short)(channels * bytesPerSample)); // block align
+                bw.Write((short)bitsPerSample);
+
+                // data chunk
+                bw.Write(Encoding.ASCII.GetBytes("data"));
+                bw.Write(dataSize);
+                // silence = zero bytes (already zero-initialized)
+            }
+            return bytes;
         }
 
         /// <summary>
