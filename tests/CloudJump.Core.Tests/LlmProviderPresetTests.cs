@@ -156,4 +156,32 @@ public class LlmProviderPresetTests
         Assert.NotNull(preset);
         Assert.Equal("Local qwen4 (dev)", preset!.Name);
     }
+
+    [Fact]
+    public void Qwen4DevPreset_HasModelAndApiKey()
+    {
+        var preset = LlmProviderPreset.FindByUrl("http://192.168.5.70:8096/v1");
+        Assert.NotNull(preset);
+        Assert.Equal("qwen4-35b", preset!.Model);
+        Assert.False(string.IsNullOrWhiteSpace(preset.ApiKey), "qwen4 dev preset should have a default API key");
+    }
+
+    [Fact]
+    public void BuiltInPresets_OnlyQwen4DevHasModelAndApiKey()
+    {
+        // Only the qwen4 dev preset should have Model/ApiKey populated; others are empty
+        foreach (var preset in LlmProviderPreset.BuiltInPresets)
+        {
+            if (preset.Name == "Local qwen4 (dev)")
+            {
+                Assert.False(string.IsNullOrWhiteSpace(preset.Model));
+                Assert.False(string.IsNullOrWhiteSpace(preset.ApiKey));
+            }
+            else if (!preset.IsCustom) // Skip "Custom..." which has empty URL
+            {
+                Assert.True(string.IsNullOrWhiteSpace(preset.Model), $"Preset {preset.Name} should not have a default model");
+                Assert.True(string.IsNullOrWhiteSpace(preset.ApiKey), $"Preset {preset.Name} should not have a default API key");
+            }
+        }
+    }
 }

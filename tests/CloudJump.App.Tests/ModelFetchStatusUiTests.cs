@@ -35,7 +35,7 @@ public sealed class ModelFetchStatusUiTests
     [Theory]
     [InlineData(ModelsFetchStatus.NotConfigured, "no url")]
     [InlineData(ModelsFetchStatus.Timeout, "timed out")]
-    [InlineData(ModelsFetchStatus.HttpError, "401")]
+    [InlineData(ModelsFetchStatus.HttpError, "500")]
     [InlineData(ModelsFetchStatus.NetworkError, "unreachable")]
     [InlineData(ModelsFetchStatus.UnexpectedError, "bad json")]
     public void Every_Failure_State_Surfaces_Its_Message(ModelsFetchStatus status, string message)
@@ -59,5 +59,30 @@ public sealed class ModelFetchStatusUiTests
             Assert.False(string.IsNullOrWhiteSpace(label),
                 $"{status} with empty message must still produce a user-visible label (never-silent).");
         }
+    }
+
+    [Fact]
+    public void HttpError_401_ReturnsActionableMessage()
+    {
+        // 401 Unauthorized should surface actionable guidance instead of bare status code
+        var label = ModelFetchStatusUi.Describe(ModelsFetchStatus.HttpError, "Server returned 401 (Unauthorized)");
+        Assert.Contains("rejected the API key", label);
+        Assert.Contains("Settings > API Key", label);
+    }
+
+    [Fact]
+    public void HttpError_401_CaseInsensitive()
+    {
+        var label = ModelFetchStatusUi.Describe(ModelsFetchStatus.HttpError, "server returned 401 unauthorized");
+        Assert.Contains("rejected the API key", label);
+    }
+
+    [Fact]
+    public void HttpError_Non401_StillShowsOriginalMessage()
+    {
+        // Other HTTP errors (403, 500, etc.) should still show the original message
+        var label = ModelFetchStatusUi.Describe(ModelsFetchStatus.HttpError, "Server returned 403 (Forbidden)");
+        Assert.Contains("403", label);
+        Assert.DoesNotContain("rejected the API key", label);
     }
 }

@@ -12,6 +12,17 @@ public sealed record LlmProviderPreset
     public bool IsCustom { get; init; } = false;
 
     /// <summary>
+    /// Default model name for this preset (e.g., "qwen4-35b"). Empty if not specified.
+    /// </summary>
+    public string Model { get; init; } = "";
+
+    /// <summary>
+    /// Default API key for this preset (user-approved LAN-only key for the qwen4 dev preset).
+    /// Empty if not specified.
+    /// </summary>
+    public string ApiKey { get; init; } = "";
+
+    /// <summary>
     /// The built-in provider presets for the LLM endpoint dropdown.
     ///
     /// FUTURE-REMOVAL NOTE (user, 2026-12-25): The local qwen4 dev endpoint
@@ -40,10 +51,14 @@ public sealed record LlmProviderPreset
         },
         // FUTURE-REMOVAL NOTE: This dev endpoint should be removed when the
         // local qwen4 server is no longer used during active development.
+        // API key is the user-approved LAN-only key (HERMES_PROVIDER_QWEN4_35B_F80F1A33_API_KEY),
+        // rotated at project end. Do not hard-code elsewhere.
         new LlmProviderPreset
         {
             Name = "Local qwen4 (dev)",
             Url = "http://192.168.5.70:8096/v1",
+            Model = "qwen4-35b",
+            ApiKey = "3268d9660a601d2bf612d0120b0284db",
             IsCustom = false
         },
         new LlmProviderPreset

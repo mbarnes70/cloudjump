@@ -20,6 +20,14 @@ public static class ModelFetchStatusUi
     /// </summary>
     public static string Describe(ModelsFetchStatus status, string? errorMessage)
     {
+        // Special-case 401 Unauthorized: provide actionable guidance instead of bare status code
+        if (status == ModelsFetchStatus.HttpError && 
+            !string.IsNullOrWhiteSpace(errorMessage) && 
+            errorMessage.Contains("401", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Endpoint rejected the API key — check the qwen4 preset key / Settings > API Key";
+        }
+
         return status switch
         {
             ModelsFetchStatus.Success => "Models loaded",
