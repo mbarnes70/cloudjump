@@ -88,15 +88,18 @@
   uninstall CA) COMMITTED `a2fbe70` (independent wix build x64+arm64 exit 0,
   0 WIX1163); t_bd78085c (CJ-P2-5R Capture codec cache + pool recreate)
   COMMITTED `32c5eaa` (Capture 112/112, 0W/0E).
-- **RUNNING:** t_d42cb618 (freellmapi-4, CJ-P2-13R Voice Job-Object/Detach-PID/
-  silent-Crashed — files in tree: WhisperServerManager.cs, ProcessJobObject.cs,
-  WhisperServerManagerTests.cs); t_50972f37 (freellmapi-3, CJ-P2-2R scroll >6 —
-  RealUIAPatternDriver.cs, ScrollLargeAmountTests.cs).
-- **QUEUED:** t_ebc7e90f (freellmapi-1, CJ-P1-3F chord symbol keys ctrl+=/ctrl+-
+- **Wave-6 commits (2027-01-02 03:00-03:10, orchestrator-verified):** t_50972f37
+  (CJ-P2-2R scroll >6 relative decomposition, no absolute percent jump) COMMITTED
+  `b7aae42` (Input build 0W, Input.Tests 156/156); t_d42cb618 (CJ-P2-13R Voice
+  Job-Object containment + Detach PID + silent-exit Crashed) COMMITTED `3a793b2`
+  (Voice build 0W, Voice.Tests 185/185). Brain WIP in tree = t_ebc7e90f (running).
+- **RUNNING:** t_ebc7e90f (freellmapi-1, CJ-P1-3F chord symbol keys ctrl+=/ctrl+-
   for zoom InstantCmds — discovered during t_391e4814 verification, pre-existing
-  gap). freellmapi-2 IDLE — no unfiled backlog remains; waits for the endgame
-  (full-solution gate + test MSI + VM test once the three tasks above close).
-- **Endgame readiness:** VM 192.168.5.79:5985 (WinRM) probed reachable 02:10 ET.
+  gap; WIP in tree: InputPlanExecutor.cs + InputPlanExecutorTests.cs).
+  freellmapi-2/3/4 IDLE — full Antigravity P2/P3 audit (00:05) confirms NO unfiled
+  backlog remains; workers wait for the endgame (full-solution gate + test MSI +
+  VM test once t_ebc7e90f closes).
+- **Endgame readiness:** VM 192.168.5.79:5985 (WinRM) re-probed reachable 03:05 ET.
 - **Wave-3 commits (2027-01-01 ~22:00-22:25, orchestrator-verified):**
   t_60b4aa68 capture correctness batch COMMITTED `396cdc8` (Capture 112/112, 0W —
   CJ-P2-4 monitor RECT edge→extent, CJ-P2-6 gating threshold 32→6 configurable,
@@ -129,8 +132,12 @@
   t_bd78085c (CJ-P2-5R: GraphicsCaptureFrameSource codec-cache/pool-recreate,
   LIGHT, Capture — unused in production). Baselines recorded on cards: Voice 178,
   Input 132, Capture 112.
-- [ ] **ENDGAME:** full-solution gate → test MSI (x64) → sign → VM clean-install test.
-  NOT published (D-41 needs explicit user go-ahead).
+- [x] **Wave-6 verifications (2027-01-02 03:00-03:10):** t_50972f37 (`b7aae42`,
+  Input 156/156) and t_d42cb618 (`3a793b2`, Voice 185/185) DONE+committed.
+  t_bd78085c was already committed `32c5eaa` (wave 5).
+- [ ] **ENDGAME:** t_ebc7e90f (chord symbol keys, freellmapi-1) is the LAST open
+  task. When it lands: verify+commit → full-solution gate → test MSI (x64) → sign →
+  VM clean-install test. NOT published (D-41 needs explicit user go-ahead).
 - [ ] Housekeeping (low priority): gate worktree cleanup after endgame; push local commits
   to origin at the next milestone.
 
