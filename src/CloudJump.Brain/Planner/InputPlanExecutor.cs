@@ -389,9 +389,15 @@ public sealed class InputPlanExecutor : IDryRunExecutor
         return value;
     }
 
+    /// <summary>
+    /// Parses a chord string like "ctrl+=", "ctrl+-", "ctrl+shift+tab" into a virtual-key code and modifiers.
+    /// Supported: named keys (enter, tab, esc, space, backspace, delete, insert, home, end, pageup, pagedown, arrows),
+    /// ASCII letters A-Z, digits 0-9, and common OEM symbol keys (=, -, ,, ., /).
+    /// Throws <see cref="PlanExecutionException"/> on unknown modifiers or keys.
+    /// </summary>
     private static (uint vk, CloudJump.Input.KeyModifiers modifiers) ParseKeyWithModifiers(string keys)
     {
-        // Parse chord format: "ctrl+shift+tab", "ctrl+alt+del", "ctrl+=", etc.
+        // Parse chord format: "ctrl+shift+tab", "ctrl+alt+del", "ctrl+=", "ctrl+-", etc.
         // Modifiers are prefixes separated by '+', final part is the key.
         var parts = keys.ToLowerInvariant().Split('+');
         if (parts.Length == 0)
@@ -428,9 +434,14 @@ public sealed class InputPlanExecutor : IDryRunExecutor
             "down" => 0x28,
             "left" => 0x25,
             "right" => 0x27,
+            "=" => 0xBB,     // VK_OEM_PLUS
+            "-" => 0xBD,     // VK_OEM_MINUS
+            "," => 0xBC,     // VK_OEM_COMMA
+            "." => 0xBE,     // VK_OEM_PERIOD
+            "/" => 0xBF,     // VK_OEM_2
             _ when key.Length == 1 && char.IsAsciiLetterOrDigit(key[0]) =>
                 char.ToUpperInvariant(key[0]), // 'A'-'Z' → 0x41+, '0'-'9' → 0x30+
-            _ => throw new PlanExecutionException($"unknown key '{key}' in combination '{keys}' (named keys, letters and digits only)")
+            _ => throw new PlanExecutionException($"unknown key '{key}' in combination '{keys}' (named keys, letters, digits, and = - , . / only)")
         };
         return (vk, modifiers);
     }
