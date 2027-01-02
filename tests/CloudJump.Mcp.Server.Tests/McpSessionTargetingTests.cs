@@ -197,7 +197,9 @@ public sealed class McpSessionTargetingTests : IDisposable
         while (DateTime.UtcNow < deadline)
         {
             var dto = manager.GetStatus(sessionId);
-            if (dto is { State: SessionState.Stopped or SessionState.Completed or SessionState.Failed })
+            // Null means the session was already swept (CleanupCompletedSessions ran)
+            // which only happens for terminal-state sessions. Treat as success.
+            if (dto == null || dto.State is SessionState.Stopped or SessionState.Completed or SessionState.Failed)
             {
                 manager.CleanupCompletedSessions();
                 return;
