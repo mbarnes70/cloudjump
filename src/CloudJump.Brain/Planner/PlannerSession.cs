@@ -509,11 +509,11 @@ public sealed class PlannerSession
             InstantCommandKind.ZoomOut => ("press", new JsonObject { ["keys"] = "ctrl+-" }.ToJsonString(), null),
             InstantCommandKind.PressKey => ("press", new JsonObject { ["keys"] = FormatKey(cmd.Key, cmd.Modifiers) }.ToJsonString(), null),
             InstantCommandKind.Click => ("click", "{\"element\":\"#focus\"}", "#focus"),
-            InstantCommandKind.DoubleClick => ("click", "{\"element\":\"#focus\"}", "#focus"),
-            InstantCommandKind.RightClick => ("click", "{\"element\":\"#focus\"}", "#focus"),
+            InstantCommandKind.DoubleClick => ("click", "{\"element\":\"#focus\",\"click\":\"double\"}", "#focus"),
+            InstantCommandKind.RightClick => ("click", "{\"element\":\"#focus\",\"click\":\"right\"}", "#focus"),
             InstantCommandKind.TypeText => ("type", new JsonObject { ["element"] = "#focus", ["text"] = cmd.Text ?? "" }.ToJsonString(), "#focus"),
             InstantCommandKind.Open => ("open", new JsonObject { ["target"] = cmd.OpenArgument ?? "" }.ToJsonString(), null),
-            InstantCommandKind.Again => ("scroll", "{\"element\":\"#focus\",\"direction\":\"down\",\"amount\":3}", "#focus"),
+            InstantCommandKind.Again => ("scroll", new JsonObject { ["element"] = "#focus", ["direction"] = cmd.Direction == ScrollDirection.Up ? "up" : "down", ["amount"] = cmd.ScrollCount }.ToJsonString(), "#focus"),
             _ => ("press", "{\"keys\":\"unknown\"}", null)
         };
     }

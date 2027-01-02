@@ -127,8 +127,18 @@ public sealed class InputPlanExecutor : IDryRunExecutor
         switch (toolName)
         {
             case "click":
-                await DispatchAsync(BuildRequest(InputActionKind.Invoke, RequireElement(elementRef), text: null), ct).ConfigureAwait(false);
+            {
+                // CJ-P1-3: handle click variants (double, right) from instant commands
+                string clickType = args["click"]?.ToString() ?? "";
+                InputActionKind clickKind = clickType switch
+                {
+                    "double" => InputActionKind.DoubleClick,
+                    "right" => InputActionKind.RightClick,
+                    _ => InputActionKind.Invoke
+                };
+                await DispatchAsync(BuildRequest(clickKind, RequireElement(elementRef), text: null), ct).ConfigureAwait(false);
                 return;
+            }
 
             case "type":
             {
@@ -140,12 +150,12 @@ public sealed class InputPlanExecutor : IDryRunExecutor
             case "press":
             {
                 string keys = RequireString(args, "keys");
-                uint vk = ParseSingleKey(keys);
+                (uint vk, CloudJump.Input.KeyModifiers modifiers) = ParseKeyWithModifiers(keys);
                 // A raw key post must pass InputService's window-ownership
                 // check, which needs element bounds — anchor on the window's
                 // root element when the tool-call carries no element ref.
                 IUIElement? anchor = elementRef is null ? RootElement() : RequireElement(elementRef);
-                await DispatchAsync(BuildRequest(InputActionKind.PressKey, anchor, text: null, virtualKey: vk), ct).ConfigureAwait(false);
+                await DispatchAsync(BuildRequest(InputActionKind.PressKey, anchor, text: null, virtualKey: vk, modifiers: modifiers), ct).ConfigureAwait(false);
                 return;
             }
 
@@ -231,7 +241,7 @@ public sealed class InputPlanExecutor : IDryRunExecutor
     }
 
     private InputRequest BuildRequest(InputActionKind kind, IUIElement? element,
-        string? text, uint? virtualKey = null)
+        string? text, uint? virtualKey = null, CloudJump.Input.KeyModifiers modifiers = CloudJump.Input.KeyModifiers.None)
     {
         return new InputRequest
         {
@@ -240,6 +250,7 @@ public sealed class InputPlanExecutor : IDryRunExecutor
             Element = element,
             Text = text,
             VirtualKey = virtualKey,
+            Modifiers = modifiers,
             TargetWindow = RootWindow(),
         };
     }
@@ -378,13 +389,29 @@ public sealed class InputPlanExecutor : IDryRunExecutor
         return value;
     }
 
-    private static uint ParseSingleKey(string keys)
+    private static (uint vk, CloudJump.Input.KeyModifiers modifiers) ParseKeyWithModifiers(string keys)
     {
-        if (keys.Contains('+'))
-            throw new PlanExecutionException(
-                $"key combination '{keys}' is not supported by the gated input path (single keys only)");
+        // Parse chord format: "ctrl+shift+tab", "ctrl+alt+del", "ctrl+=", etc.
+        // Modifiers are prefixes separated by '+', final part is the key.
+        var parts = keys.ToLowerInvariant().Split('+');
+        if (parts.Length == 0)
+            throw new PlanExecutionException($"empty key string");
 
-        uint vk = keys.ToLowerInvariant() switch
+        CloudJump.Input.KeyModifiers modifiers = CloudJump.Input.KeyModifiers.None;
+        for (int i = 0; i < parts.Length - 1; i++)
+        {
+            modifiers |= parts[i] switch
+            {
+                "ctrl" => CloudJump.Input.KeyModifiers.Ctrl,
+                "shift" => CloudJump.Input.KeyModifiers.Shift,
+                "alt" => CloudJump.Input.KeyModifiers.Alt,
+                "win" => CloudJump.Input.KeyModifiers.Win,
+                _ => throw new PlanExecutionException($"unknown modifier '{parts[i]}' in key combination '{keys}'")
+            };
+        }
+
+        string key = parts[^1];
+        uint vk = key switch
         {
             "enter" or "return" => 0x0D,
             "tab" => 0x09,
@@ -401,10 +428,10 @@ public sealed class InputPlanExecutor : IDryRunExecutor
             "down" => 0x28,
             "left" => 0x25,
             "right" => 0x27,
-            _ when keys.Length == 1 && char.IsAsciiLetterOrDigit(keys[0]) =>
-                char.ToUpperInvariant(keys[0]), // 'A'-'Z' → 0x41+, '0'-'9' → 0x30+
-            _ => throw new PlanExecutionException($"unknown key '{keys}' (named keys, letters and digits only)"),
+            _ when key.Length == 1 && char.IsAsciiLetterOrDigit(key[0]) =>
+                char.ToUpperInvariant(key[0]), // 'A'-'Z' → 0x41+, '0'-'9' → 0x30+
+            _ => throw new PlanExecutionException($"unknown key '{key}' in combination '{keys}' (named keys, letters and digits only)")
         };
-        return vk;
+        return (vk, modifiers);
     }
 }
