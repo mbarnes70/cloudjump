@@ -48,8 +48,34 @@ public enum InputActionKind
     /// <summary>Press one key (down/up pair).</summary>
     PressKey,
 
+    /// <summary>
+    /// CJ-P1-3 remainder: double-click the element — two full clicks within
+    /// the system double-click threshold (paced). Requires an Element.
+    /// </summary>
+    DoubleClick,
+
+    /// <summary>
+    /// CJ-P1-3 remainder: right-button click on the element. Requires an
+    /// Element.
+    /// </summary>
+    RightClick,
+
     /// <summary>Scroll the element (ScrollPattern).</summary>
     Scroll
+}
+
+/// <summary>
+/// CJ-P1-3 remainder: modifiers held for a PressKey chord (ctrl+alt+del-style).
+/// Delivered key-down before the key and key-up after, in reverse order.
+/// </summary>
+[Flags]
+public enum KeyModifiers : byte
+{
+    None = 0,
+    Ctrl = 1,
+    Shift = 2,
+    Alt = 4,
+    Win = 8,
 }
 
 /// <summary>
@@ -68,6 +94,13 @@ public sealed class InputRequest
 
     /// <summary>Virtual-key code for PressKey (Win32 VK_ values).</summary>
     public uint? VirtualKey { get; init; }
+
+    /// <summary>
+    /// CJ-P1-3 remainder: modifiers held with <see cref="VirtualKey"/> for a
+    /// PressKey chord. Key-down order Ctrl→Shift→Alt→Win before the key,
+    /// key-up in reverse order after it. Ignored by non-key kinds.
+    /// </summary>
+    public KeyModifiers Modifiers { get; init; } = KeyModifiers.None;
 
     /// <summary>Whether Expand/Collapse should leave the element expanded.</summary>
     public bool Expanded { get; init; }

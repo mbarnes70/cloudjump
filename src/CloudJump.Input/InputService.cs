@@ -27,6 +27,9 @@ public sealed class InputService
     public const int DefaultCharPaceMs = 15;
 
     private const uint VK_SHIFT = 0x10;
+    private const uint VK_CONTROL = 0x11;
+    private const uint VK_MENU = 0x12; // Alt
+    private const uint VK_LWIN = 0x5B;
     private const uint VK_SPACE = 0x20;
     private const uint VK_UP = 0x26;
     private const uint VK_DOWN = 0x28;
@@ -176,6 +179,10 @@ public sealed class InputService
             InputActionKind.TypeText => await BackgroundTypeTextAsync(request, ct).ConfigureAwait(false),
             InputActionKind.PressKey => await BackgroundRawKeyAsync(request, request.VirtualKey!.Value, ct).ConfigureAwait(false),
             InputActionKind.Scroll => await BackgroundScrollAsync(request, ct).ConfigureAwait(false),
+            // CJ-P1-3 remainder: DoubleClick = two paced left clicks through the
+            // existing raw-click path; RightClick = one right-button click.
+            InputActionKind.DoubleClick => await BackgroundRawClickAsync(request, MouseButton.Left, clickCount: 2, ct).ConfigureAwait(false),
+            InputActionKind.RightClick => await BackgroundRawClickAsync(request, MouseButton.Right, clickCount: 1, ct).ConfigureAwait(false),
             _ => InputResult.Fail(InputFailReason.Unsupported, $"background mode has no path for {request.Kind}"),
         };
     }
@@ -189,7 +196,7 @@ public sealed class InputService
             if (r.Ok)
                 return InputResult.Ok(InputPathUsed.Pattern);
         }
-        return await BackgroundRawClickAsync(request, ct).ConfigureAwait(false);
+        return await BackgroundRawClickAsync(request, MouseButton.Left, clickCount: 1, ct).ConfigureAwait(false);
     }
 
     private async Task<InputResult> BackgroundPatternOrKeyAsync(InputRequest request, PatternKind kind, uint fallbackVk, CancellationToken ct)
@@ -340,15 +347,39 @@ public sealed class InputService
             return InputResult.Fail(InputFailReason.OwnershipCheckFailed,
                 "WindowFromPoint does not resolve to the target window; raw post refused");
 
-        return _sink.PostKeyPair(request.TargetWindow, vk)
-            ? InputResult.Ok(InputPathUsed.RawPost)
-            : InputResult.Fail(InputFailReason.PostFailed, $"PostMessage key pair for 0x{vk:X04} failed");
+        // CJ-P1-3 remainder: chord support. Modifiers go key-down BEFORE the
+        // key and key-up AFTER it, in reverse order, so the target sees
+        // ctrl-down, alt-down, key, alt-up, ctrl-up. A failed post is
+        // reported honestly (the modifier may still be "held" as far as the
+        // target thread's key state is concerned).
+        List<uint> modifierVks = ModifierVirtualKeys(request.Modifiers);
+        foreach (uint modVk in modifierVks)
+        {
+            if (!_sink.PostKeyToWindow(request.TargetWindow, modVk, keyUp: false))
+                return InputResult.Fail(InputFailReason.PostFailed,
+                    $"PostMessage modifier key-down for 0x{modVk:X04} failed");
+        }
+
+        if (!_sink.PostKeyPair(request.TargetWindow, vk))
+            return InputResult.Fail(InputFailReason.PostFailed, $"PostMessage key pair for 0x{vk:X04} failed");
+
+        for (int i = modifierVks.Count - 1; i >= 0; i--)
+        {
+            if (!_sink.PostKeyToWindow(request.TargetWindow, modifierVks[i], keyUp: true))
+                return InputResult.Fail(InputFailReason.PostFailed,
+                    $"PostMessage modifier key-up for 0x{modifierVks[i]:X04} failed");
+        }
+        return InputResult.Ok(InputPathUsed.RawPost);
     }
 
     /// <summary>Raw click post at the element's center — the pointer NEVER moves.</summary>
-    private async Task<InputResult> BackgroundRawClickAsync(InputRequest request, CancellationToken ct)
+    /// <param name="clickCount">
+    /// CJ-P1-3 remainder: 2 for DoubleClick (two clicks paced within the
+    /// double-click threshold), 1 otherwise.
+    /// </param>
+    private async Task<InputResult> BackgroundRawClickAsync(InputRequest request, MouseButton button,
+        int clickCount, CancellationToken ct)
     {
-        await Task.CompletedTask.ConfigureAwait(false);
         if (request.TargetWindow == IntPtr.Zero)
             return InputResult.Fail(InputFailReason.PostFailed,
                 "raw click fallback requires a target window");
@@ -366,9 +397,15 @@ public sealed class InputService
         // point, verify it belongs to the target root, convert to client
         // coordinates and post there — posting screen coords to the top-level
         // window landed offset by the window position.
-        return _sink.PostMouseClickAtScreenPoint(request.TargetWindow, center.X, center.Y, MouseButton.Left)
-            ? InputResult.Ok(InputPathUsed.RawPost)
-            : InputResult.Fail(InputFailReason.PostFailed, "PostMessage click failed");
+        for (int click = 0; click < clickCount; click++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!_sink.PostMouseClickAtScreenPoint(request.TargetWindow, center.X, center.Y, button))
+                return InputResult.Fail(InputFailReason.PostFailed, "PostMessage click failed");
+            if (click < clickCount - 1)
+                await PaceAsync(ct).ConfigureAwait(false); // two clicks within the double-click threshold
+        }
+        return InputResult.Ok(InputPathUsed.RawPost);
     }
 
     // ===== Drive mode =====
@@ -381,6 +418,10 @@ public sealed class InputService
             InputActionKind.SetValue => await DriveTypeTextAsync(request, ct).ConfigureAwait(false),
             InputActionKind.PressKey => await DrivePressKeyAsync(request, ct).ConfigureAwait(false),
             InputActionKind.Invoke => await DriveMouseButtonAsync(request, MouseButton.Left, ct).ConfigureAwait(false),
+            // CJ-P1-3 remainder: DoubleClick = two full paced click batches;
+            // RightClick = one right-button click batch.
+            InputActionKind.DoubleClick => await DriveDoubleClickAsync(request, ct).ConfigureAwait(false),
+            InputActionKind.RightClick => await DriveMouseButtonAsync(request, MouseButton.Right, ct).ConfigureAwait(false),
             InputActionKind.Toggle or InputActionKind.Select => await DriveTapKeyOnTargetAsync(request, VK_SPACE, ct).ConfigureAwait(false),
             InputActionKind.Expand => await DriveTapKeyOnTargetAsync(request, VK_DOWN, ct).ConfigureAwait(false),
             InputActionKind.Collapse => await DriveTapKeyOnTargetAsync(request, VK_UP, ct).ConfigureAwait(false),
@@ -392,14 +433,36 @@ public sealed class InputService
         };
     }
 
+    /// <summary>
+    /// CJ-P1-3 remainder: two full click batches paced within the double-click
+    /// threshold. Each batch re-runs the ownership/focus guard so a stale
+    /// target between the clicks fails instead of clicking the wrong thing.
+    /// </summary>
+    private async Task<InputResult> DriveDoubleClickAsync(InputRequest request, CancellationToken ct)
+    {
+        InputResult first = await DriveMouseButtonAsync(request, MouseButton.Left, ct).ConfigureAwait(false);
+        if (!first.Succeeded)
+            return first;
+        await PaceAsync(ct).ConfigureAwait(false);
+        return await DriveMouseButtonAsync(request, MouseButton.Left, ct).ConfigureAwait(false);
+    }
+
     private async Task<InputResult> DrivePressKeyAsync(InputRequest request, CancellationToken ct)
     {
         await Task.CompletedTask.ConfigureAwait(false);
         uint vk = request.VirtualKey!.Value;
-        var batch = new List<SyntheticInputRecord>(request.Hold ? 1 : 2)
-        {
-            new() { IsDown = true, IsMouse = 0, Vk = vk },
-        };
+
+        // CJ-P1-3 remainder: modifier chords. Key-down order Ctrl→Shift→Alt→Win
+        // before the key; key-up in REVERSE order after it. The modifier guard
+        // (DrivePrechecks) already refused when the USER holds a guarded
+        // modifier — our own synthetic modifiers are sent after that check, so
+        // they never trip the guard.
+        List<uint> modifierVks = ModifierVirtualKeys(request.Modifiers);
+
+        var batch = new List<SyntheticInputRecord>(request.Hold ? 1 + modifierVks.Count : 2 + modifierVks.Count);
+        foreach (uint modVk in modifierVks)
+            batch.Add(new SyntheticInputRecord { IsDown = true, IsMouse = 0, Vk = modVk });
+        batch.Add(new() { IsDown = true, IsMouse = 0, Vk = vk });
         SendInputsResult sent = _sink.SendInputs(batch, _tag);
         if (!sent.AllSent)
             return InputResult.Fail(InputFailReason.SendInputTruncated,
@@ -407,13 +470,38 @@ public sealed class InputService
 
         if (request.Hold)
         {
+            // Ledger order is the REVERSE of the down order so ForceReleaseAll
+            // releases the key first, then the modifiers (up order mirrors).
             Ledger.HoldKey(vk, isDrive: true);
-            return InputResult.Ok(InputPathUsed.SendInput, "key held; release via ForceReleaseAll");
+            for (int i = modifierVks.Count - 1; i >= 0; i--)
+                Ledger.HoldKey(modifierVks[i], isDrive: true);
+            return InputResult.Ok(InputPathUsed.SendInput, "key chord held; release via ForceReleaseAll");
         }
-        SendInputsResult up = _sink.SendInputs(new[] { new SyntheticInputRecord { IsDown = false, IsMouse = 0, Vk = vk } }, _tag);
+
+        var upBatch = new List<SyntheticInputRecord>(1 + modifierVks.Count)
+        {
+            new() { IsDown = false, IsMouse = 0, Vk = vk },
+        };
+        for (int i = modifierVks.Count - 1; i >= 0; i--)
+            upBatch.Add(new SyntheticInputRecord { IsDown = false, IsMouse = 0, Vk = modifierVks[i] });
+        SendInputsResult up = _sink.SendInputs(upBatch, _tag);
         return up.AllSent
             ? InputResult.Ok(InputPathUsed.SendInput)
             : InputResult.Fail(InputFailReason.SendInputTruncated, "key up was truncated; key may still be held");
+    }
+
+    /// <summary>
+    /// CJ-P1-3 remainder: chord modifier VKs in key-DOWN order
+    /// (Ctrl→Shift→Alt→Win). Empty for <see cref="KeyModifiers.None"/>.
+    /// </summary>
+    private static List<uint> ModifierVirtualKeys(KeyModifiers modifiers)
+    {
+        var vks = new List<uint>(4);
+        if (modifiers.HasFlag(KeyModifiers.Ctrl)) vks.Add(VK_CONTROL);
+        if (modifiers.HasFlag(KeyModifiers.Shift)) vks.Add(VK_SHIFT);
+        if (modifiers.HasFlag(KeyModifiers.Alt)) vks.Add(VK_MENU);
+        if (modifiers.HasFlag(KeyModifiers.Win)) vks.Add(VK_LWIN);
+        return vks;
     }
 
     /// <summary>
