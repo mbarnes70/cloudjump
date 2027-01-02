@@ -21,13 +21,13 @@
 
 ## 1. Header
 
-**Last updated: 2027-01-01 22:30 ET**
+**Last updated: 2027-01-01 23:25 ET**
 
 | Field | Value |
 |---|---|
 | Project | CloudJump — voice-driven desktop automation (WinUI 3 app + planner + safety gate) |
 | Repo | `C:/Users/mbarn/cloudjump`, branch `main`, remote `github.com/mbarnes70/cloudjump` (PUBLIC) |
-| HEAD | `8351b36` (+docs pending) — local ahead of origin (push at next milestone) |
+| HEAD | `72c65b6` — local ahead of origin (push at next milestone) |
 | Current version | **0.2.2** (csproj = single source of truth; ProductCode is version-derived). 0.2.1 superseded. |
 | Orchestrator | Hermes profile `local-model---boss` (this session's rules live in its MEMORY/skills) |
 | Worker roster | freellmapi-1/2/3 (full tasks), freellmapi-4 (light only, shares Qwen4 inference box), freellmapi-5 RETIRED. Kanban board: `hermes kanban --board cloudjump` |
@@ -65,10 +65,20 @@
   (orchestrator-verified: Capture build 0W, Capture.Tests 79/79, Voice build 0W,
   Voice.Tests 175/175). t_e12267aa (CJ-P2-14 whisper hash-manifest + zip-slip)
   COMMITTED `abda3e0` (Voice.Tests 175/175 incl. new manifest/zip-slip tests).
-- **RUNNING:** t_d351cde0 (freellmapi-2, CJ-P1-13 + CJ-P2-16 MCP hardening — real
-  PlannerConfig from CLI args, stdout→stderr guard, single active real-input session,
-  target-window-once, drop unused CaptureService) — Mcp.Server/Mcp.Session files in tree,
-  uncommitted. Everything else from wave 2 is committed.
+- **MCP hardening COMMITTED `72c65b6`** (t_d351cde0, freellmapi-2; orchestrator-verified
+  after the sibling Input/Capture compile gate cleared: Mcp.Server build 0W/0E,
+  Mcp.Server.Tests 62/62 — one load-flake on first run, re-run + isolated pass confirm
+  green): CJ-P1-13 real planner CLI config (McpHostArgs: --endpoint/--model/--api-key-env/
+  --timeout, explicit FAKE-vs-REAL stderr banner, stdout reserved for JSON-RPC) +
+  CJ-P2-16 (single real-input session enforced in McpSessionManager under a lock,
+  target window resolved ONCE at session start via new McpTargetResolver — decimal HWND
+  or process name — and pinned, dead CaptureService removed). Run 502 closed by
+  orchestrator post-integration.
+- **RUNNING:** t_872e7cac (freellmapi-3, CJ-P1-3 remainder: DoubleClick/RightClick/Again
+  + modifier chords, Input); t_54fff5ae (freellmapi-1, CJ-P2-8 EgressGuard wiring,
+  Safety+Brain+App); t_f015129f (freellmapi-4, CJ-P3-5/6 Voice+Actions); t_6872ea95
+  (freellmapi-2, CJ-P3-10 remainder UiaExporter shared adapter). All four workers busy;
+  every uncommitted file in the tree belongs to one of them.
 - **Wave-3 commits (2027-01-01 ~22:00-22:25, orchestrator-verified):**
   t_60b4aa68 capture correctness batch COMMITTED `396cdc8` (Capture 112/112, 0W —
   CJ-P2-4 monitor RECT edge→extent, CJ-P2-6 gating threshold 32→6 configurable,
@@ -90,8 +100,9 @@
   `GetIUnknownForObject` leak GONE from src (re-verified; only stale build artifacts
   match), but UiaExporter.cs:22/:60 still `new RealUIAutomationAdapter()` per export
   (fresh CUIAutomation COM object each call) → remainder filed as t_6872ea95
-  (freellmapi-2, queues after MCP). Still unfiled: WIX1163 VBScript uninstall-prompt
-  replacement (anchors: packaging/Product.wxs:173, Product.arm64.wxs:168).
+  (freellmapi-2, queues after MCP). WIX1163 VBScript uninstall-prompt replacement
+  FILED 2027-01-01 23:20 as t_9270fc7f (freellmapi-2, queues after t_6872ea95;
+  anchors: packaging/Product.wxs:189-201, Product.arm64.wxs:184-196).
   CJ-P1-3 remainder now filed (t_872e7cac).
 - **ENDGAME:** all backlog done+verified+committed → full-solution gate (per-project
   counts, 0 warnings) → ONE test MSI (x64) signed per windows-msi-release skill →
@@ -101,13 +112,13 @@
 
 ## 3. Pending / open items (check off as they close)
 
-- [ ] **Wave-3 verifications:** t_60b4aa68 (`396cdc8`), t_b32d8ca5 (`b93a8fe`),
-  t_9a3dc4cd (`8351b36`) DONE+committed. t_d351cde0 (MCP) RUNNING — verify + commit
-  when done (rule 1).
-- [ ] **File remaining backlog:** WIX1163 VBScript replacement still unfiled (file
-  for the first worker that frees up). Filed: t_872e7cac (P1-3 remainder),
-  t_54fff5ae (P2-8), t_f015129f (P3-5/6), t_6872ea95 (P3-10 remainder, queues
-  after freellmapi-2's MCP task).
+- [x] **Wave-3 verifications:** t_60b4aa68 (`396cdc8`), t_b32d8ca5 (`b93a8fe`),
+  t_9a3dc4cd (`8351b36`), t_d351cde0 (`72c65b6`) DONE+committed.
+- [x] **File remaining backlog:** WIX1163 VBScript replacement FILED as t_9270fc7f
+  (freellmapi-2). Filed: t_872e7cac (P1-3 remainder), t_54fff5ae (P2-8),
+  t_f015129f (P3-5/6), t_6872ea95 (P3-10 remainder), t_9270fc7f (WIX1163).
+  NOTE: after these five, audit the Antigravity review for any remaining unfiled
+  P2/P3 items before the endgame gate.
 - [ ] **ENDGAME:** full-solution gate → test MSI (x64) → sign → VM clean-install test.
   NOT published (D-41 needs explicit user go-ahead).
 - [ ] Housekeeping (low priority): gate worktree cleanup after endgame; push local commits
@@ -158,6 +169,9 @@
 
 ## 6. Recently closed (newest first — trim per section 8)
 
+- **2027-01-01 (23:20):** t_d351cde0 MCP hardening committed `72c65b6` (62/62,
+  orchestrator-verified after compile gate cleared); WIX1163 filed as t_9270fc7f;
+  all known backlog now filed — 4 workers running, 2 queued for freellmapi-2.
 - **2027-01-01 (night):** t_60b4aa68 capture batch committed `396cdc8` (112/112);
   t_b32d8ca5 updater TOCTOU committed `b93a8fe` (267/267); t_9a3dc4cd input batch
   committed `8351b36` (115/115); wave-3 filed (t_872e7cac, t_54fff5ae, t_f015129f,
