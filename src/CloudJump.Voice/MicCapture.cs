@@ -50,31 +50,43 @@ public static class AudioFrameConverter
     /// </summary>
     public static byte[] ToWav(byte[] pcmData)
     {
-        int dataSize = pcmData.Length;
-        int fileSize = WavHeaderSize + dataSize;
-        byte[] wav = new byte[fileSize];
+        byte[] wav = new byte[WavHeaderSize + pcmData.Length];
+        WriteWavHeader(wav, pcmData.Length);
+        pcmData.CopyTo(wav, WavHeaderSize);
+        return wav;
+    }
+
+    /// <summary>
+    /// CJ-P3-5: writes the 44-byte RIFF/fmt/data WAV header for a PCM payload
+    /// of <paramref name="dataLength"/> bytes at the start of
+    /// <paramref name="destination"/> (which must have at least
+    /// <see cref="WavHeaderSize"/> writable bytes). Single source of truth for
+    /// the header layout: <see cref="ToWav(byte[])"/> and the single-buffer
+    /// assembly in <c>VoiceSession</c> both write their header through here,
+    /// so the two paths can never drift apart.
+    /// </summary>
+    public static void WriteWavHeader(byte[] destination, int dataLength)
+    {
+        int fileSize = WavHeaderSize + dataLength;
 
         // RIFF header
-        wav[0] = (byte)'R'; wav[1] = (byte)'I'; wav[2] = (byte)'F'; wav[3] = (byte)'F';
-        WriteUInt32LE(wav, 4, fileSize - 8);
-        wav[8] = (byte)'W'; wav[9] = (byte)'A'; wav[10] = (byte)'V'; wav[11] = (byte)'E';
+        destination[0] = (byte)'R'; destination[1] = (byte)'I'; destination[2] = (byte)'F'; destination[3] = (byte)'F';
+        WriteUInt32LE(destination, 4, fileSize - 8);
+        destination[8] = (byte)'W'; destination[9] = (byte)'A'; destination[10] = (byte)'V'; destination[11] = (byte)'E';
 
         // fmt chunk
-        wav[12] = (byte)'f'; wav[13] = (byte)'m'; wav[14] = (byte)'t'; wav[15] = (byte)' ';
-        WriteUInt32LE(wav, 16, 16); // chunk size (16 for PCM)
-        wav[20] = 1; // PCM format
-        WriteUInt16LE(wav, 22, 1); // mono
-        WriteUInt32LE(wav, 24, 16000); // sample rate
-        WriteUInt32LE(wav, 28, 32000); // byte rate (16000 * 1 * 2)
-        WriteUInt16LE(wav, 32, 2); // block align
-        WriteUInt16LE(wav, 34, 16); // bits per sample
+        destination[12] = (byte)'f'; destination[13] = (byte)'m'; destination[14] = (byte)'t'; destination[15] = (byte)' ';
+        WriteUInt32LE(destination, 16, 16); // chunk size (16 for PCM)
+        destination[20] = 1; // PCM format
+        WriteUInt16LE(destination, 22, 1); // mono
+        WriteUInt32LE(destination, 24, 16000); // sample rate
+        WriteUInt32LE(destination, 28, 32000); // byte rate (16000 * 1 * 2)
+        WriteUInt16LE(destination, 32, 2); // block align
+        WriteUInt16LE(destination, 34, 16); // bits per sample
 
         // data chunk
-        wav[36] = (byte)'d'; wav[37] = (byte)'a'; wav[38] = (byte)'t'; wav[39] = (byte)'a';
-        WriteUInt32LE(wav, 40, dataSize);
-
-        Array.Copy(pcmData, 0, wav, WavHeaderSize, dataSize);
-        return wav;
+        destination[36] = (byte)'d'; destination[37] = (byte)'a'; destination[38] = (byte)'t'; destination[39] = (byte)'a';
+        WriteUInt32LE(destination, 40, dataLength);
     }
 
     /// <summary>

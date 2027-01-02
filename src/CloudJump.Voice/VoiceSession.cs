@@ -1,3 +1,4 @@
+using System.Buffers;
 using CloudJump.Brain.Decider;
 using CloudJump.Voice;
 
@@ -10,10 +11,11 @@ namespace CloudJump.Voice;
 /// </summary>
 /// <remarks>
 /// CJ-P1-9: every PTT press owns a <see cref="VoiceTurn"/> (its own
-/// CancellationTokenSource + chunk list). The previous shared-field design let
-/// a slow/previous turn's <c>finally</c> cancel and dispose the CTS belonging
-/// to a NEWER turn (re-press during transcription), silently discarding the
-/// newer utterance and misreporting the failure as "decider-timeout".
+/// CancellationTokenSource + single growing audio buffer, CJ-P3-5). The
+/// previous shared-field design let a slow/previous turn's <c>finally</c>
+/// cancel and dispose the CTS belonging to a NEWER turn (re-press during
+/// transcription), silently discarding the newer utterance and misreporting
+/// the failure as "decider-timeout".
 /// </remarks>
 public class VoiceSession : IDisposable
 {
@@ -25,9 +27,15 @@ public class VoiceSession : IDisposable
     private readonly object _gate = new();
     private bool _disposed;
 
+    // CJ-P3-5: initial capacity of a turn's single growing audio buffer — one
+    // 100 ms frame at 16 kHz/16-bit/mono (the WinrtMicCapture chunk size).
+    // ArrayBufferWriter grows amortized from there.
+    private const int InitialAudioCapacityBytes = 3200;
+
     // CJ-P1-9: ONE turn object per PTT press — owns its cancellation source and
-    // its raw PCM chunks. Replaces the old shared _captureCts/_capturedChunks
-    // fields that raced across overlapping turns.
+    // its raw PCM (accumulated in one growing buffer, CJ-P3-5). Replaces the
+    // old shared _captureCts/_capturedChunks fields that raced across
+    // overlapping turns.
     private VoiceTurn? _currentTurn;
 
     /// <summary>
@@ -71,18 +79,24 @@ public class VoiceSession : IDisposable
 
     /// <summary>
     /// CJ-P1-9: one PTT press = one VoiceTurn. Per-turn ownership of the CTS
-    /// and chunk list removes the shared-field race where a slow release's
-    /// finally could cancel/dispose the CTS of a newer turn.
+    /// and the audio buffer removes the shared-field race where a slow
+    /// release's finally could cancel/dispose the CTS of a newer turn.
     /// </summary>
     private sealed class VoiceTurn
     {
         public readonly CancellationTokenSource Cts = new();
 
-        // Raw PCM chunks (CJ-CORE-1: IMicCapture emits raw 16 kHz/16-bit/mono
-        // PCM; the turn wraps the whole recording once). Swapped (not cleared)
-        // when the processing task steals them, so late drain audio can never
-        // be read twice.
-        public List<byte[]> Chunks = [];
+        // CJ-P3-5: the turn's audio accumulates into ONE growing buffer
+        // (CJ-CORE-1: IMicCapture emits raw 16 kHz/16-bit/mono PCM). Each
+        // captured chunk is appended directly here — legacy per-frame WAV
+        // headers are stripped at append time (OnAudioCaptured) — replacing
+        // the old per-chunk List<byte[]> seam that copied every frame twice
+        // (ToArray copy, then again on combine) before ToWav copied the whole
+        // recording a third time. The whole recording now gets exactly one
+        // final copy when the WAV is materialized. Swapped (not cleared) when
+        // the processing task steals the buffer, so late drain audio can
+        // never be read twice.
+        public ArrayBufferWriter<byte> AudioBuffer = new(InitialAudioCapacityBytes);
 
         /// <summary>True once a release handed this turn to its processing task.</summary>
         public bool HandedOff;
@@ -140,8 +154,11 @@ public class VoiceSession : IDisposable
             _currentTurn = new VoiceTurn();
             if (superseded != null && !superseded.HandedOff)
             {
-                _currentTurn.Chunks.AddRange(superseded.Chunks);
-                superseded.Chunks = [];
+                // CJ-P3-5: carry the stale turn's growing buffer over by
+                // reference (zero copy) — its audio is part of the same
+                // continuous utterance. The fresh writer allocated with the
+                // new turn becomes garbage.
+                _currentTurn.AudioBuffer = superseded.AudioBuffer;
                 CancelTurn(superseded, dispose: true);
             }
 
@@ -190,9 +207,21 @@ public class VoiceSession : IDisposable
         {
             if (_disposed) return;
 
-            // Accumulate the chunk as a copy of its array into the CURRENT
-            // turn (CJ-P1-9: per-turn list, never a shared field).
-            _currentTurn?.Chunks.Add(chunk.ToArray());
+            // CJ-P3-5: append the chunk into the CURRENT turn's single growing
+            // buffer (CJ-P1-9: per-turn buffer, never a shared field) — one
+            // copy per chunk, straight to its final position; no per-chunk
+            // array and no separate strip pass later. Legacy WAV-wrapped
+            // chunks (pre-CJ-CORE-1 emitters put a 44-byte header on every
+            // frame) have that header skipped right here, at append time.
+            var turn = _currentTurn;
+            if (turn == null) return;
+
+            ReadOnlySpan<byte> pcm = chunk.Span;
+            if (AudioFrameConverter.IsWavWrapped(pcm))
+            {
+                pcm = pcm[AudioFrameConverter.WavHeaderSize..];
+            }
+            turn.AudioBuffer.Write(pcm);
         }
     }
 
@@ -219,47 +248,34 @@ public class VoiceSession : IDisposable
             {
                 if (_disposed) return;
 
-                // Steal this turn's chunks (swap in a fresh list so late audio
-                // can never be read twice or leak into another turn's WAV).
-                var chunks = turn.Chunks;
-                turn.Chunks = [];
+                // CJ-P3-5: steal this turn's growing buffer (swap in a fresh
+                // one so late audio can never be read twice or leak into
+                // another turn's WAV).
+                ArrayBufferWriter<byte> audio = turn.AudioBuffer;
+                turn.AudioBuffer = new ArrayBufferWriter<byte>(InitialAudioCapacityBytes);
 
-                if (chunks.Count == 0)
+                // CJ-CORE-1: the buffer holds raw 16 kHz/16-bit/mono PCM —
+                // legacy WAV-wrapped chunks were already normalized at append
+                // time (OnAudioCaptured), so there is no per-chunk strip pass
+                // and no combine pass here anymore.
+                ReadOnlySpan<byte> combinedPcm = audio.WrittenSpan;
+                if (combinedPcm.Length == 0)
                 {
-                    // No audio captured, discard silently (PTT-while-silent no-op per v0.50 constraint).
+                    // No audio captured (or the chunks carried no usable PCM:
+                    // PTT-while-silent no-op per v0.50 constraint) — discard
+                    // silently without transcribing.
                     return;
                 }
 
-                // CJ-CORE-1: chunks are raw 16 kHz/16-bit/mono PCM. Normalize any
-                // legacy WAV-wrapped chunk (pre-CJ-CORE-1 emitters put a 44-byte
-                // header on every frame, which corrupted byte-for-byte
-                // concatenation), then wrap the whole recording in exactly one
-                // WAV header.
-                var pcmChunks = new List<byte[]>(chunks.Count);
-                int totalLength = 0;
-                foreach (var chunk in chunks)
-                {
-                    byte[] pcm = AudioFrameConverter.StripWavHeaderIfPresent(chunk);
-                    pcmChunks.Add(pcm);
-                    totalLength += pcm.Length;
-                }
-
-                if (totalLength == 0)
-                {
-                    // Chunks carried no usable PCM: PTT-while-silent no-op
-                    // (v0.50 constraint) — discard without transcribing.
-                    return;
-                }
-
-                var combinedPcm = new byte[totalLength];
-                int offset = 0;
-                foreach (var pcm in pcmChunks)
-                {
-                    Array.Copy(pcm, 0, combinedPcm, offset, pcm.Length);
-                    offset += pcm.Length;
-                }
-
-                wavData = AudioFrameConverter.ToWav(combinedPcm);
+                // CJ-P3-5: materialize the WAV exactly once — a single
+                // allocation with the 44-byte header written once over the
+                // accumulated buffer, via the same WriteWavHeader layout
+                // ToWav uses. Byte-identical output to the old
+                // strip-then-combine-then-ToWav path, without the per-chunk
+                // arrays, the combine copy, or the second full copy.
+                wavData = new byte[AudioFrameConverter.WavHeaderSize + combinedPcm.Length];
+                AudioFrameConverter.WriteWavHeader(wavData, combinedPcm.Length);
+                combinedPcm.CopyTo(wavData.AsSpan(AudioFrameConverter.WavHeaderSize));
 
                 // CJ-P2-38: leave the turn token live for transcription + decider;
                 // it is cancelled in the finally block when the turn completes.

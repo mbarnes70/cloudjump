@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Reflection;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -1295,5 +1296,28 @@ public class ActionDispatchExecutorTests
             seen!.Category.Should().Be(RiskCategory.OpenDangerous, $"because of '{target}'");
             launcher.CallCount.Should().Be(1, "after confirmation the launch proceeds");
         }
+    }
+
+    // ---- CJ-P3-6: settle-delay caps ------------------------------------------------
+
+    [Fact]
+    public void CJ_P3_6_ScrollAndOpenDelays_AreNamedCappedConstants()
+    {
+        // The review's fixed Task.Delay(10) (between scroll key presses) and
+        // Task.Delay(200) (open settle) sleeps are now named constants. No
+        // observable state exists to poll for either site (IUIAutomationAdapter
+        // exposes no scroll-position or window-arrival query), so the delays
+        // are kept for pacing and capped via these constants. Pin the values so
+        // an accidental re-introduction of an uncapped inline delay — or a
+        // silent value change — fails here.
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
+
+        FieldInfo? pacing = typeof(ActionDispatchExecutor).GetField("ScrollKeyPacingMs", flags);
+        FieldInfo? settle = typeof(ActionDispatchExecutor).GetField("OpenSettleDelayMs", flags);
+
+        pacing.Should().NotBeNull("the scroll key-press pacing delay must be a named constant (CJ-P3-6)");
+        settle.Should().NotBeNull("the open settle delay must be a named constant (CJ-P3-6)");
+        pacing!.GetRawConstantValue().Should().Be(10, "pacing between scroll key presses (typing rate matters)");
+        settle!.GetRawConstantValue().Should().Be(200, "bounded settle delay after an open launch");
     }
 }

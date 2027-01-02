@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Reflection;
 using CloudJump.Brain;
 using CloudJump.Brain.Decider;
@@ -264,6 +265,114 @@ public class VoiceSessionPcmChunkTests
         Assert.True(mic.StartAttempted);
     }
 
+    // ---- CJ-P3-5: single-buffer audio path ----
+
+    [Fact]
+    public async Task MixedRawAndLegacyChunks_SingleBufferPath_ByteIdenticalToOldPath()
+    {
+        // Arrange: a mixed chunk stream — raw PCM, one legacy WAV-wrapped
+        // frame, an odd-length raw chunk, and another raw chunk. Exercises the
+        // CJ-P3-5 accumulation seam (append-time header stripping, single
+        // growing buffer) against every legacy chunk shape.
+        byte[] rawA = MakePatternPcm(0x01);
+        byte[] legacyB = AudioFrameConverter.ToWav(MakePatternPcm(0x02));
+        byte[] rawOdd = MakePatternPcm(0x03)[..1234]; // odd slice length
+        byte[] rawC = MakePatternPcm(0x04);
+        byte[][] chunks = [rawA, legacyB, rawOdd, rawC];
+
+        var mic = new FakeMicCapture(chunks.Select(c => new ReadOnlyMemory<byte>(c)));
+        var stt = new RecordingSttProvider("mixed");
+        using var ptt = new PushToTalkController();
+        using var session = new VoiceSession(mic, stt, new FakeYesDecider(), ptt, CreateVoiceConfig());
+
+        // Act
+        ptt.Observe(new KeyEvent(PushToTalkController.VkControl, true, Environment.TickCount64));
+        ptt.Observe(new KeyEvent(PushToTalkController.VkSpace, true, Environment.TickCount64));
+        mic.SimulateCapture();
+        ptt.Observe(new KeyEvent(PushToTalkController.VkSpace, false, Environment.TickCount64));
+        ptt.Observe(new KeyEvent(PushToTalkController.VkControl, false, Environment.TickCount64));
+
+        await WaitFor(() => stt.ReceivedWav is not null);
+
+        // Assert: byte-identical to the pre-CJ-P3-5 algorithm — strip legacy
+        // headers per chunk, combine, wrap once with ToWav. Same bytes out.
+        var stripped = chunks.Select(AudioFrameConverter.StripWavHeaderIfPresent).ToList();
+        int totalLength = stripped.Sum(p => p.Length);
+        byte[] combined = new byte[totalLength];
+        int offset = 0;
+        foreach (byte[] pcm in stripped)
+        {
+            Array.Copy(pcm, 0, combined, offset, pcm.Length);
+            offset += pcm.Length;
+        }
+        Assert.Equal(AudioFrameConverter.ToWav(combined), stt.ReceivedWav);
+    }
+
+    [Fact]
+    public async Task SupersededHoldWithoutRelease_CarriesAudioBufferIntoNewTurn()
+    {
+        // Arrange: a manual mic so chunks can be split across two holds.
+        // Simulates a duplicated held event (re-press without release): the
+        // first turn is superseded and its growing buffer must carry over
+        // into the new turn (CJ-P1-9 carry-over semantics, CJ-P3-5 buffer).
+        var mic = new ManualMicCapture();
+        var stt = new RecordingSttProvider("carried");
+        using var ptt = new PushToTalkController();
+        using var session = new VoiceSession(mic, stt, new FakeYesDecider(), ptt, CreateVoiceConfig());
+        string? transcript = null;
+        session.TranscriptReady += t => transcript = t;
+
+        byte[] first = MakePatternPcm(0x31);
+        byte[] legacySecond = AudioFrameConverter.ToWav(MakePatternPcm(0x32));
+
+        // Act: hold, capture one chunk, duplicate held (no release in
+        // between), capture the second chunk, then release.
+        ptt.Observe(new KeyEvent(PushToTalkController.VkControl, true, Environment.TickCount64));
+        ptt.Observe(new KeyEvent(PushToTalkController.VkSpace, true, Environment.TickCount64));
+        mic.Emit(first);
+        InvokeOnPttHeld(session); // duplicate held: supersedes the un-handed-off turn
+        mic.Emit(legacySecond);
+        ptt.Observe(new KeyEvent(PushToTalkController.VkSpace, false, Environment.TickCount64));
+        ptt.Observe(new KeyEvent(PushToTalkController.VkControl, false, Environment.TickCount64));
+
+        await WaitFor(() => stt.ReceivedWav is not null);
+
+        // Assert: the carried buffer + the second chunk assembled into ONE
+        // WAV, byte-identical to the old strip-then-combine-then-ToWav path.
+        byte[] expectedPcm =
+        [
+            .. AudioFrameConverter.StripWavHeaderIfPresent(first),
+            .. AudioFrameConverter.StripWavHeaderIfPresent(legacySecond),
+        ];
+        Assert.Equal(AudioFrameConverter.ToWav(expectedPcm), stt.ReceivedWav);
+        Assert.Equal("carried", transcript);
+    }
+
+    [Fact]
+    public void VoiceTurn_AccumulatesIntoSingleGrowingBuffer_NoPerChunkArraySeam()
+    {
+        // CJ-P3-5: the turn's audio accumulates into ONE growing buffer; the
+        // old per-chunk List<byte[]> seam (a duplicate copy of every captured
+        // frame) must be gone, so no duplicate copies of chunk data exist in
+        // the accumulation path.
+        Type? turnType = typeof(VoiceSession).GetNestedType("VoiceTurn", BindingFlags.NonPublic);
+        Assert.NotNull(turnType);
+
+        FieldInfo[] fields = turnType!.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
+        // Exactly one audio accumulation seam: a single growing buffer.
+        FieldInfo[] audioBuffers = fields.Where(f => f.FieldType == typeof(ArrayBufferWriter<byte>)).ToArray();
+        Assert.Single(audioBuffers);
+
+        // The old per-chunk array seam is gone.
+        Assert.DoesNotContain(fields, f => f.FieldType == typeof(List<byte[]>));
+    }
+
+    private static void InvokeOnPttHeld(VoiceSession session) =>
+        typeof(VoiceSession)
+            .GetMethod("OnPttHeld", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(session, null);
+
     private static ushort ReadU16(byte[] buf, int off) =>
         (ushort)(buf[off] | (buf[off + 1] << 8));
 
@@ -296,6 +405,29 @@ public class VoiceSessionPcmChunkTests
         public void Dispose()
         {
         }
+    }
+
+    /// <summary>
+    /// Mic fake that lets the test emit chunks on demand (splitting audio
+    /// across multiple holds) instead of draining a queue in one
+    /// SimulateCapture. Start is idempotent: the supersede path may call it
+    /// again for a turn that is already capturing.
+    /// </summary>
+    private sealed class ManualMicCapture : IMicCapture
+    {
+        public event Action<ReadOnlyMemory<byte>>? OnAudioCaptured;
+        public bool IsCapturing { get; private set; }
+
+        public void Start() => IsCapturing = true;
+
+        public void Stop() => IsCapturing = false;
+
+        public void Emit(byte[] chunk)
+        {
+            if (IsCapturing) OnAudioCaptured?.Invoke(chunk);
+        }
+
+        public void Dispose() => IsCapturing = false;
     }
 
     private sealed class RecordingSttProvider(string transcript) : ISttProvider

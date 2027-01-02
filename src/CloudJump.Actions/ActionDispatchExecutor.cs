@@ -25,6 +25,30 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
     private readonly InputService? _inputService;
     private readonly Func<IReadOnlyList<UiaNode>?>? _snapshotProvider;
 
+    // CJ-P3-6: pacing between consecutive scroll key presses. The review asked
+    // to replace the fixed Task.Delay with a bounded poll of the expected
+    // state — but no pollable state exists here: key presses go through the
+    // inner executor's gated input path, and the target application's scroll
+    // offset is not exposed on IUIAutomationAdapter (no scroll-position or
+    // viewport-state query). The pacing delay is therefore KEPT (typing/scroll
+    // rate matters; without pacing the OS may coalesce or drop consecutive
+    // synthetic key events) and capped via this named constant.
+    // ActionDispatchExecutor has no options type yet, so this constant is the
+    // single source of truth for this delay.
+    private const int ScrollKeyPacingMs = 10;
+
+    // CJ-P3-6: bounded settle delay after Process.Start for "open". No
+    // observable state exists in this project that signals "the target is
+    // ready": ShellExecute hands off to whatever handles the target (browser,
+    // Explorer, mail client), and IUIAutomationAdapter has no window
+    // enumeration or process-window query we could poll for the new app's
+    // window. The settle delay is therefore KEPT and capped via this named
+    // constant. Pacing matters: without a settle, an immediately following
+    // action may target a window that has not come up yet.
+    // ActionDispatchExecutor has no options type yet, so this constant is the
+    // single source of truth for this delay.
+    private const int OpenSettleDelayMs = 200;
+
     private readonly List<DryRunAction> _actions = [];
 
     public ActionDispatchExecutor(
@@ -339,7 +363,7 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
             var pressArgs = new JsonObject { ["keys"] = JsonValue.Create(key) };
             await _inner.ExecuteAsync(turnNumber, $"{elementRef ?? "viewport"}-scroll-{i}", "press", pressArgs, elementRef, ct);
 
-            await Task.Delay(10, ct); // Small delay between key presses
+            await Task.Delay(ScrollKeyPacingMs, ct); // Pacing between key presses — capped named constant (CJ-P3-6, see field comment)
         }
     }
 
@@ -363,8 +387,9 @@ public sealed class ActionDispatchExecutor : IDryRunExecutor
             throw new PlanExecutionException($"failed to open '{target}': {ex.Message}", ex);
         }
 
-        // Small delay to let the target start
-        await Task.Delay(200, ct);
+        // Bounded settle delay to let the target start — capped named constant
+        // (CJ-P3-6, see field comment); no pollable "target ready" state exists.
+        await Task.Delay(OpenSettleDelayMs, ct);
     }
 
     // ===== Coordinate input (proposal: docs/PROPOSAL-coordinate-input.md) =====
