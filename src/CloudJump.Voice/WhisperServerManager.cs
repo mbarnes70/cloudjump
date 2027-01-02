@@ -11,8 +11,22 @@ public interface IProcessHandle : IDisposable
 
     int ExitCode { get; }
 
+    /// <summary>
+    /// OS process id. Recorded by <see cref="WhisperServerManager.Detach"/> so
+    /// a server left running after detach can be found by a later cleanup path
+    /// (CJ-P2-13R).
+    /// </summary>
+    int ProcessId { get; }
+
     /// <summary>Lines written by the process to stdout/stderr (best effort).</summary>
     event Action<string>? OutputLine;
+
+    /// <summary>
+    /// Raised when the process exits — even if no further output line follows.
+    /// CJ-P2-13R: silent-exit detection. The output-driven crash path alone can
+    /// never observe a process that exits quietly; this event can.
+    /// </summary>
+    event Action? Exited;
 }
 
 /// <summary>Starts OS processes; abstracted so tests never spawn a real server.</summary>
@@ -30,21 +44,65 @@ public sealed class DefaultProcessLauncher : IProcessLauncher
         ArgumentNullException.ThrowIfNull(startInfo);
         var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException($"Failed to start '{startInfo.FileName}'.");
-        return new DefaultProcessHandle(process);
+
+        // CJ-P2-13R(e): containment. The process WE SPAWN is put into a job
+        // object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE immediately, so it
+        // cannot outlive CloudJump: if the app crashes or is killed, the OS
+        // reaps the job handle and the kernel terminates the server (1-3 GB)
+        // with it. Assignment happens before this call returns, i.e. before
+        // the manager (or anything else) can let the process walk away.
+        //
+        // Deliberate scope: ONLY processes spawned through this launcher are
+        // job-assigned. Servers adopted via the probe-before-spawn /
+        // adopt-or-start path (WhisperServerManager.StartAsync) were already
+        // running and may have been started independently by the user — they
+        // never pass through here, so they are never contained, and killing
+        // them on CloudJump exit would destroy a server the user started on
+        // their own. (The "duplicate" process the adopt-or-start launch spawns
+        // IS contained like any other; it typically exits by itself on "port
+        // in use".)
+        //
+        // Best effort: if job creation/assignment fails — or the process
+        // already exited before assignment (a fast-exiting duplicate) — the
+        // launch still succeeds, falling back to the pre-CJ-P2-13R behaviour
+        // rather than refusing to start voice at all.
+        IntPtr job = IntPtr.Zero;
+        try
+        {
+            job = ProcessJobObject.CreateKillOnCloseJob();
+            if (job != IntPtr.Zero && !process.HasExited)
+            {
+                ProcessJobObject.Assign(job, process.Handle);
+            }
+        }
+        catch
+        {
+            // Containment must never be the reason a launch fails.
+        }
+
+        return new DefaultProcessHandle(process, job);
     }
 
     private sealed class DefaultProcessHandle : IProcessHandle
     {
         private readonly Process _process;
+        private readonly int _processId;
+        private readonly IntPtr _jobHandle;
         private volatile bool _exitedSeen;
         private volatile bool _disposed;
 
-        public DefaultProcessHandle(Process process)
+        public DefaultProcessHandle(Process process, IntPtr jobHandle)
         {
             _process = process;
+            _processId = process.Id;
+            _jobHandle = jobHandle;
 
             _process.EnableRaisingEvents = true;
-            _process.Exited += (_, _) => _exitedSeen = true;
+            _process.Exited += (_, _) =>
+            {
+                _exitedSeen = true;
+                RaiseExited();
+            };
 
             _process.OutputDataReceived += (_, e) =>
             {
@@ -66,6 +124,9 @@ public sealed class DefaultProcessLauncher : IProcessLauncher
 
         public bool HasExited => _exitedSeen || _disposed || SafeHasExited();
 
+        /// <inheritdoc/>
+        public int ProcessId => _processId;
+
         private bool SafeHasExited()
         {
             try { return _process.HasExited; }
@@ -83,6 +144,9 @@ public sealed class DefaultProcessLauncher : IProcessLauncher
         }
 
         public event Action<string>? OutputLine;
+
+        /// <inheritdoc/>
+        public event Action? Exited;
 
         public void Dispose()
         {
@@ -102,6 +166,12 @@ public sealed class DefaultProcessLauncher : IProcessLauncher
             {
                 _disposed = true;
                 _process.Dispose();
+                // CJ-P2-13R(e): closing the job handle terminates anything
+                // still alive inside it (KILL_ON_JOB_CLOSE) — a backstop for
+                // tree members the explicit kill missed. If CloudJump itself
+                // dies without running Dispose, the OS reaps the handle and
+                // the same kill-on-close fires, so the server never orphans.
+                ProcessJobObject.Close(_jobHandle);
             }
         }
 
@@ -109,6 +179,12 @@ public sealed class DefaultProcessLauncher : IProcessLauncher
         {
             try { OutputLine?.Invoke(line); }
             catch { /* subscriber must not break the pipe */ }
+        }
+
+        private void RaiseExited()
+        {
+            try { Exited?.Invoke(); }
+            catch { /* subscriber must not break the exit notification */ }
         }
     }
 }
@@ -155,6 +231,17 @@ public sealed class WhisperServerManager : IAsyncDisposable
     private volatile bool _disposed;
     private volatile bool _startInProgress;
     private volatile bool _detached;
+
+    /// <summary>
+    /// CJ-P2-13R(b): one-shot guard so a single crash is reported at most once
+    /// per spawned process generation (0 = unreported, 1 = reported; accessed
+    /// through <see cref="Interlocked"/>). Reset on every fresh launch in
+    /// <see cref="StartAsync"/> so a retry can report its own crash. Both the
+    /// output-line path and the exit-event path funnel through
+    /// <see cref="TryReportCrash"/>, so a crash observed by both never
+    /// double-fires.
+    /// </summary>
+    private int _crashReported;
 
     /// <summary>Creates a manager over the production launcher (one client per manager).</summary>
     public WhisperServerManager(VoiceConfig config, IProcessLauncher? launcher = null, int pollIntervalMs = 200)
@@ -209,6 +296,16 @@ public sealed class WhisperServerManager : IAsyncDisposable
     /// Last ~10 lines of the server's stdout/stderr, for diagnostic display.
     /// </summary>
     public string? LastOutputTail { get; private set; }
+
+    /// <summary>
+    /// CJ-P2-13R(d): pid of the server process <see cref="Detach"/> left
+    /// running; <c>null</c> until a live process has been detached. Detach
+    /// intentionally keeps the server alive (the STT Test button leaves it for
+    /// the session), so without this record a later cleanup path — next
+    /// startup, uninstall, or an explicit API — would have nothing to point at
+    /// when hunting the orphaned 1-3 GB whisper server.
+    /// </summary>
+    public int? DetachedServerPid { get; private set; }
 
     /// <summary>The loopback URL the server is served from.</summary>
     public Uri BaseUrl => _config.BaseUrl;
@@ -307,12 +404,13 @@ public sealed class WhisperServerManager : IAsyncDisposable
                 return IsReady;
             }
 
-            // Detach any previous (failed/dead) handle's output hook before
-            // re-launching; it stays referenced only until it is replaced so late
-            // output can still raise the crash diagnostic.
+            // Detach any previous (failed/dead) handle's output/exit hooks
+            // before re-launching; it stays referenced only until it is
+            // replaced so late output can still raise the crash diagnostic.
             if (_process is { } previous)
             {
                 previous.OutputLine -= OnOutputLine;
+                previous.Exited -= OnProcessExited;
             }
 
             var startInfo = new ProcessStartInfo
@@ -338,6 +436,11 @@ public sealed class WhisperServerManager : IAsyncDisposable
             }
             _process = process;
             process.OutputLine += OnOutputLine;
+            // CJ-P2-13R(b): observe the process's actual exit — a silent exit
+            // (no further output line) must still be reported as a crash.
+            process.Exited += OnProcessExited;
+            // Fresh process generation → fresh crash-report one-shot.
+            _crashReported = 0;
             _startInProgress = true;
         }
 
@@ -463,6 +566,10 @@ public sealed class WhisperServerManager : IAsyncDisposable
         if (process is not null)
         {
             process.OutputLine -= OnOutputLine;
+            // CJ-P2-13R(b): an intentional stop is not a crash — the exit our
+            // own Kill() causes must never raise Crashed, so the handler comes
+            // off before the tree is terminated.
+            process.Exited -= OnProcessExited;
             process.Dispose(); // kills the entire process tree
         }
 
@@ -481,11 +588,21 @@ public sealed class WhisperServerManager : IAsyncDisposable
     {
         lock (_gate)
         {
-            if (_process is not null)
+            if (_process is { } process)
             {
-                _process.OutputLine -= OnOutputLine;
+                process.OutputLine -= OnOutputLine;
+                // Whatever happens to the server from here on is no longer
+                // ours to report or to kill on shutdown — take the exit
+                // handler off so a later death cannot raise Crashed.
+                process.Exited -= OnProcessExited;
+                // CJ-P2-13R(d): record the pid of the server we are leaving
+                // running so a later cleanup path (next startup, uninstall,
+                // explicit API) can find and kill an orphan. The pid is kept
+                // even across repeated detaches/stops.
+                DetachedServerPid = process.ProcessId;
                 _process = null;
             }
+
             _startInProgress = false;
             // The manager no longer owns the process, so IsReady's computed
             // process check must not run against a null handle: mark detached
@@ -543,7 +660,7 @@ public sealed class WhisperServerManager : IAsyncDisposable
             {
                 if (_process is { HasExited: true } p)
                 {
-                    Crashed?.Invoke(this, new WhisperServerCrashedEventArgs(p.ExitCode, LastOutputCore()));
+                    TryReportCrash(p);
                 }
             }
         }
@@ -551,6 +668,67 @@ public sealed class WhisperServerManager : IAsyncDisposable
         {
             // event failures must not break the pipe reader
         }
+    }
+
+    /// <summary>
+    /// CJ-P2-13R(b): the process exited — even if no further output line
+    /// followed. The legacy crash path (<see cref="OnOutputLine"/>) can only
+    /// observe a crash when the process emits another line after exiting; a
+    /// silent exit (quiet crash, OOM kill, clean early return) used to go
+    /// unreported. Wired in <see cref="StartAsync"/>, unwired in
+    /// <see cref="Stop"/>/<see cref="Detach"/>.
+    /// </summary>
+    private void OnProcessExited()
+    {
+        try
+        {
+            lock (_gate)
+            {
+                // Report only while we still own a READY server that is now
+                // gone:
+                //  - an intentional Stop/Detach already unwired this handler,
+                //    and _process is cleared under the lock, so an Exited
+                //    racing our own Kill() cannot produce a phantom crash;
+                //  - a process that dies BEFORE readiness is an expected
+                //    outcome, not a crash: adopt-or-start spawns a duplicate
+                //    that typically exits on "port in use" while the real
+                //    server is adopted, and a pre-ready failure is reported
+                //    synchronously via StartAsync → false + LastStartFailure.
+                //    Firing Crashed there would be a false positive on the
+                //    adopt path.
+                if (_disposed || _detached || !_ready)
+                {
+                    return;
+                }
+
+                if (_process is { HasExited: true } p)
+                {
+                    TryReportCrash(p);
+                }
+            }
+        }
+        catch
+        {
+            // event failures must not break the process-exit notification
+        }
+    }
+
+    /// <summary>
+    /// Reports <see cref="Crashed"/> at most once per spawned process
+    /// generation (CJ-P2-13R one-shot). Both the output-line path (output
+    /// arriving after exit) and the exit-event path (silent exit) funnel
+    /// through here, so a crash observed by both never double-fires. The flag
+    /// is reset on every fresh launch in <see cref="StartAsync"/> so a retry
+    /// can report its own crash. Caller must hold <see cref="_gate"/>.
+    /// </summary>
+    private void TryReportCrash(IProcessHandle process)
+    {
+        if (Interlocked.Exchange(ref _crashReported, 1) != 0)
+        {
+            return;
+        }
+
+        Crashed?.Invoke(this, new WhisperServerCrashedEventArgs(process.ExitCode, LastOutputCore()));
     }
 
     private string LastOutputCore()

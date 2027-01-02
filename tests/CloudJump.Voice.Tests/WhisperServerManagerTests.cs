@@ -7,9 +7,15 @@ internal sealed class FakeProcessHandle : IProcessHandle
 {
     public event Action<string>? OutputLine;
 
+    /// <summary>CJ-P2-13R: raised via <see cref="RaiseExited"/> to simulate the runtime exit notification.</summary>
+    public event Action? Exited;
+
     public bool HasExited { get; private set; }
 
     public int ExitCode { get; set; }
+
+    /// <summary>OS pid the fake claims; used to verify <see cref="WhisperServerManager.DetachedServerPid"/>.</summary>
+    public int ProcessId { get; set; } = 4242;
 
     public bool KillAllCalled { get; private set; }
 
@@ -20,6 +26,15 @@ internal sealed class FakeProcessHandle : IProcessHandle
         HasExited = true;
         ExitCode = code;
     }
+
+    /// <summary>
+    /// Simulates the production <see cref="Process"/> exit notification: the
+    /// process is gone and the runtime raises <see cref="Exited"/>. Kept
+    /// separate from <see cref="Exit"/> so existing tests that only flip
+    /// <see cref="HasExited"/> keep their exact pre-CJ-P2-13R behaviour (no
+    /// crash event until output arrives).
+    /// </summary>
+    public void RaiseExited() => Exited?.Invoke();
 
     public void Dispose()
     {
@@ -296,5 +311,161 @@ public class WhisperServerManagerTests
         Assert.Null(WhisperServerManager.DecodeExitCode(-1));
         Assert.Null(WhisperServerManager.DecodeExitCode(42));
         Assert.Null(WhisperServerManager.DecodeExitCode(-1073741514)); // adjacent code
+    }
+
+    // ── CJ-P2-13R: Detach PID record + Crashed on silent exit ─────────────
+
+    /// <summary>
+    /// CJ-P2-13R(d): Detach() must record the pid of the server it leaves
+    /// running, so a later cleanup path can find the orphan — while the server
+    /// itself keeps running (that behaviour is intentional).
+    /// </summary>
+    [Fact]
+    public async Task Detach_RecordsServerPid_ForLaterOrphanCleanup()
+    {
+        using var server = new FakeHttpServer((ctx, ct) => FakeHttpServer.ServeBytesAsync(ctx, "ok"u8.ToArray(), ct));
+        var launcher = new FakeProcessLauncher();
+        using var client = LoopbackHttpClientFactory.Create(server.BaseAddress);
+        await using var manager = new WhisperServerManager(Config(server.BaseAddress), launcher, client, pollIntervalMs: 20);
+
+        Assert.Null(manager.DetachedServerPid); // nothing detached yet
+        Assert.True(await manager.StartAsync());
+
+        manager.Detach();
+
+        Assert.Equal(launcher.LastHandle!.ProcessId, manager.DetachedServerPid);
+        Assert.False(launcher.LastHandle.KillAllCalled, "detach must not kill the server");
+        Assert.True(manager.IsReady, "the detached server keeps serving");
+    }
+
+    /// <summary>
+    /// CJ-P2-13R(b): a process that exits WITHOUT emitting another output line
+    /// used to go unreported (Crashed only fired from the output path). The
+    /// exit notification must now raise Crashed exactly once — and late output
+    /// arriving afterwards must not double-report the same crash.
+    /// </summary>
+    [Fact]
+    public async Task SilentExitAfterReady_CrashedFiresExactlyOnce_WithoutAnyOutputLine()
+    {
+        using var server = new FakeHttpServer((ctx, ct) => FakeHttpServer.ServeBytesAsync(ctx, "ok"u8.ToArray(), ct));
+        var launcher = new FakeProcessLauncher();
+        using var client = LoopbackHttpClientFactory.Create(server.BaseAddress);
+        await using var manager = new WhisperServerManager(Config(server.BaseAddress), launcher, client, pollIntervalMs: 20);
+
+        Assert.True(await manager.StartAsync());
+
+        var crashEvents = new List<WhisperServerCrashedEventArgs>();
+        manager.Crashed += (_, e) => crashEvents.Add(e);
+
+        // Silent crash: the process exits and never emits another output line.
+        launcher.LastHandle!.Exit(13);
+        launcher.LastHandle.RaiseExited();
+
+        Assert.Single(crashEvents);
+        Assert.Equal(13, crashEvents[0].ExitCode);
+
+        // Output arriving after the exit must not double-report the crash.
+        launcher.LastHandle.Emit("trailing line after death");
+        Assert.Single(crashEvents);
+    }
+
+    /// <summary>
+    /// CJ-P2-13R(b): an intentional Stop() kills the tree itself — the exit
+    /// that causes, even if its notification arrives late, is not a crash.
+    /// </summary>
+    [Fact]
+    public async Task IntentionalStop_DoesNotRaiseCrashed()
+    {
+        using var server = new FakeHttpServer((ctx, ct) => FakeHttpServer.ServeBytesAsync(ctx, "ok"u8.ToArray(), ct));
+        var launcher = new FakeProcessLauncher();
+        using var client = LoopbackHttpClientFactory.Create(server.BaseAddress);
+        await using var manager = new WhisperServerManager(Config(server.BaseAddress), launcher, client, pollIntervalMs: 20);
+
+        Assert.True(await manager.StartAsync());
+        var crashEvents = new List<WhisperServerCrashedEventArgs>();
+        manager.Crashed += (_, e) => crashEvents.Add(e);
+
+        manager.Stop();
+
+        // A late exit notification racing our own Kill() must not be reported.
+        launcher.LastHandle!.RaiseExited();
+        Assert.Empty(crashEvents);
+    }
+
+    /// <summary>
+    /// CJ-P2-13R(b)+(d): after Detach() the server belongs to the session, not
+    /// to us — its later death is neither our crash to report nor our kill.
+    /// </summary>
+    [Fact]
+    public async Task DetachedServerLaterDeath_DoesNotRaiseCrashed()
+    {
+        using var server = new FakeHttpServer((ctx, ct) => FakeHttpServer.ServeBytesAsync(ctx, "ok"u8.ToArray(), ct));
+        var launcher = new FakeProcessLauncher();
+        using var client = LoopbackHttpClientFactory.Create(server.BaseAddress);
+        await using var manager = new WhisperServerManager(Config(server.BaseAddress), launcher, client, pollIntervalMs: 20);
+
+        Assert.True(await manager.StartAsync());
+        var crashEvents = new List<WhisperServerCrashedEventArgs>();
+        manager.Crashed += (_, e) => crashEvents.Add(e);
+
+        manager.Detach();
+        launcher.LastHandle!.Exit(1);
+        launcher.LastHandle.RaiseExited();
+
+        Assert.Empty(crashEvents);
+    }
+
+    /// <summary>
+    /// CJ-P2-13R(b): the adopt-or-start duplicate dying silently is the
+    /// EXPECTED path (port already in use) — a late exit notification for it
+    /// must never be mistaken for a crash of the adopted server.
+    /// </summary>
+    [Fact]
+    public async Task AdoptCase_DuplicateDiesSilently_NoCrashedIsRaised()
+    {
+        using var server = new FakeHttpServer((ctx, ct) => FakeHttpServer.ServeBytesAsync(ctx, "ok"u8.ToArray(), ct));
+        var launcher = new FakeProcessLauncher(startsExited: true); // duplicate dies on port-in-use
+        using var client = LoopbackHttpClientFactory.Create(server.BaseAddress);
+        await using var manager = new WhisperServerManager(Config(server.BaseAddress), launcher, client, pollIntervalMs: 20);
+
+        var crashEvents = new List<WhisperServerCrashedEventArgs>();
+        manager.Crashed += (_, e) => crashEvents.Add(e);
+
+        Assert.True(await manager.StartAsync()); // adopts the healthy endpoint
+        Assert.True(manager.IsReady);
+
+        // The duplicate's exit notification arrives late — adoption is the
+        // expected outcome, not a crash.
+        launcher.LastHandle!.RaiseExited();
+
+        Assert.Empty(crashEvents);
+    }
+
+    /// <summary>
+    /// CJ-P2-13R(b): a process that dies BEFORE readiness is reported
+    /// synchronously through StartAsync → false + LastStartFailure; Crashed is
+    /// reserved for the running-server case (and the adopt duplicate must
+    /// never trip it).
+    /// </summary>
+    [Fact]
+    public async Task SilentExitBeforeReady_ReportedAsStartFailure_NotCrashed()
+    {
+        int deadPort = FakeHttpServer.GetFreePort();
+        var config = new VoiceConfig
+        {
+            ServerExecutablePath = @"C:\tools\whisper-server.exe",
+            Port = deadPort,
+            StartupTimeoutSeconds = 1,
+        };
+        var launcher = new FakeProcessLauncher(startsExited: true);
+        using var client = LoopbackHttpClientFactory.Create(config.BaseUrl);
+        await using var manager = new WhisperServerManager(config, launcher, client, pollIntervalMs: 20);
+
+        var crashEvents = new List<WhisperServerCrashedEventArgs>();
+        manager.Crashed += (_, e) => crashEvents.Add(e);
+
+        Assert.False(await manager.StartAsync());
+        Assert.Contains("exited before it became ready", manager.LastStartFailure);
+        Assert.Empty(crashEvents);
     }
 }
