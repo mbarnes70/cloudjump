@@ -219,6 +219,22 @@ internal class ChatCompletionUsage
 /// </summary>
 public class OpenAiCompatibleClient
 {
+    /// <summary>
+    /// CJ-P3-1: shared serializer options. JsonSerializerOptions caches its
+    /// metadata per instance, so allocating one per request rebuilt the whole
+    /// cache every call. These are immutable once created and safe to share.
+    /// </summary>
+    private static readonly JsonSerializerOptions CamelCaseOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
+
+    /// <summary>CJ-P3-1: shared case-insensitive deserializer options (see above).</summary>
+    private static readonly JsonSerializerOptions CaseInsensitiveOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
+
     private readonly HttpClient _httpClient;
     private readonly string _baseUrl;
     private readonly string? _apiKey;
@@ -258,11 +274,19 @@ public class OpenAiCompatibleClient
         {
             Timeout = TimeSpan.FromSeconds(_defaultTimeoutSeconds)
         };
+    }
 
-        // If an API key environment variable is configured, add it as an Authorization header
+    /// <summary>
+    /// CJ-P3-2: sets the Authorization header on the per-request HttpRequestMessage
+    /// instead of <c>_httpClient.DefaultRequestHeaders</c>, which mutates an injected
+    /// shared client (cross-request header bleed, and throws if called twice on the
+    /// same instance).
+    /// </summary>
+    private void AddAuth(HttpRequestMessage request)
+    {
         if (!string.IsNullOrEmpty(_apiKey))
         {
-            _httpClient.DefaultRequestHeaders.Add("Authorization", $"Bearer {_apiKey}");
+            request.Headers.Add("Authorization", $"Bearer {_apiKey}");
         }
     }
 
@@ -324,12 +348,14 @@ public class OpenAiCompatibleClient
         // First attempt: send with reasoning_effort if specified
         try
         {
-            var bodyJson = JsonSerializer.Serialize(chatRequest,
-                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            var bodyJson = JsonSerializer.Serialize(chatRequest, CamelCaseOptions);
 
-            var content = new StringContent(bodyJson, Encoding.UTF8, "application/json");
+            using var content = new StringContent(bodyJson, Encoding.UTF8, "application/json");
 
-            var response = await _httpClient.PostAsync(requestUrl, content, ct);
+            // CJ-P3-2: per-request Authorization + response disposal.
+            using var request = new HttpRequestMessage(HttpMethod.Post, requestUrl) { Content = content };
+            AddAuth(request);
+            using var response = await _httpClient.SendAsync(request, ct);
 
             if (!response.IsSuccessStatusCode)
             {
@@ -364,11 +390,12 @@ public class OpenAiCompatibleClient
                         // No ReasoningEffort field
                     };
 
-                    var retryBodyJson = JsonSerializer.Serialize(retryRequest,
-                        new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-                    var retryContent = new StringContent(retryBodyJson, Encoding.UTF8, "application/json");
+                    var retryBodyJson = JsonSerializer.Serialize(retryRequest, CamelCaseOptions);
+                    using var retryContent = new StringContent(retryBodyJson, Encoding.UTF8, "application/json");
 
-                    var retryResponse = await _httpClient.PostAsync(requestUrl, retryContent, ct);
+                    using var retryRequestMsg = new HttpRequestMessage(HttpMethod.Post, requestUrl) { Content = retryContent };
+                    AddAuth(retryRequestMsg);
+                    using var retryResponse = await _httpClient.SendAsync(retryRequestMsg, ct);
 
                     if (!retryResponse.IsSuccessStatusCode)
                     {
@@ -467,7 +494,9 @@ public class OpenAiCompatibleClient
 
         try
         {
-            var response = await _httpClient.GetAsync(requestUrl, ct);
+            using var request = new HttpRequestMessage(HttpMethod.Get, requestUrl);
+            AddAuth(request);
+            using var response = await _httpClient.SendAsync(request, ct);
 
             if (!response.IsSuccessStatusCode)
             {
@@ -477,8 +506,7 @@ public class OpenAiCompatibleClient
             }
 
             var modelsJson = await response.Content.ReadAsStringAsync(ct);
-            var models = JsonSerializer.Deserialize<ModelsResponse>(modelsJson,
-                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true });
+            var models = JsonSerializer.Deserialize<ModelsResponse>(modelsJson, CaseInsensitiveOptions);
 
             // Static capability table based on known provider behaviors
             return ProbeCapabilitiesFromModels(models);
@@ -668,8 +696,7 @@ public class OpenAiCompatibleClient
         ChatCompletionResponse? chatResponse;
         try
         {
-            chatResponse = await JsonSerializer.DeserializeAsync<ChatCompletionResponse>(stream,
-                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            chatResponse = await JsonSerializer.DeserializeAsync<ChatCompletionResponse>(stream, CaseInsensitiveOptions);
         }
         catch (System.Text.Json.JsonException ex)
         {

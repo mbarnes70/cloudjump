@@ -44,12 +44,19 @@ public sealed class BrainWebSocketServer : IAsyncDisposable
     /// <param name="host">Must be exactly "127.0.0.1" — anything else throws.</param>
     /// <param name="log">Optional transport log.</param>
     /// <param name="auth">Optional auth seam (null = allow all; loopback-only is the Phase 1 boundary).</param>
+    /// <param name="sharedToken">
+    /// CJ-P2-17: per-launch shared token. When non-null, every connection must present
+    /// it (as an <c>X-CloudJump-Token</c> header or a <c>token</c> query parameter) or the
+    /// handshake is rejected with 401. Null keeps the legacy open behaviour so existing
+    /// tests keep working — production callers SHOULD always pass a token.
+    /// </param>
     /// <exception cref="ArgumentException">Thrown when host is not 127.0.0.1.</exception>
     public BrainWebSocketServer(
         int port = 8767,
         string host = "127.0.0.1",
         ITransportLog? log = null,
-        ITransportAuth? auth = null)
+        ITransportAuth? auth = null,
+        string? sharedToken = null)
     {
         if (!string.Equals(host, "127.0.0.1", StringComparison.Ordinal))
         {
@@ -60,7 +67,33 @@ public sealed class BrainWebSocketServer : IAsyncDisposable
         _host = host;
         _log = log ?? NullTransportLog.Instance;
         _auth = auth ?? NullTransportAuth.Instance;
+        _sharedToken = sharedToken;
         _port = port == 0 ? FindFreeLoopbackPort() : port;
+    }
+
+    /// <summary>CJ-P2-17: per-launch token, or null for the legacy open behaviour.</summary>
+    private readonly string? _sharedToken;
+
+    /// <summary>
+    /// CJ-P2-17: a web page in the user's browser can open ws://127.0.0.1:PORT from
+    /// any origin (the browser connects from loopback). Reject handshake requests
+    /// carrying a non-empty Origin that is not a loopback host. An empty/absent
+    /// Origin is allowed: native clients (ClientWebSocket) send no Origin.
+    /// </summary>
+    internal static bool IsDisallowedOrigin(string? origin)
+    {
+        if (string.IsNullOrEmpty(origin)) return false;
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return true;
+        if (uri.Scheme is not ("http" or "https")) return true;
+        if (string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase)) return false;
+        try
+        {
+            return !IPAddress.IsLoopback(IPAddress.Parse(uri.Host));
+        }
+        catch (FormatException)
+        {
+            return true; // unparseable host — fail closed
+        }
     }
 
     private static int FindFreeLoopbackPort()
@@ -173,6 +206,31 @@ public sealed class BrainWebSocketServer : IAsyncDisposable
                 ctx.Response.StatusCode = 403;
                 ctx.Response.Close();
                 return;
+            }
+
+            // CJ-P2-17: reject cross-origin browser handshakes before anything else.
+            if (IsDisallowedOrigin(ctx.Request.Headers["Origin"]))
+            {
+                _log.Warn($"Rejecting connection from {remoteIp}: non-loopback Origin '{ctx.Request.Headers["Origin"]}'");
+                ctx.Response.StatusCode = 403;
+                ctx.Response.Close();
+                return;
+            }
+
+            // CJ-P2-17: per-launch token gate. When a token is configured, a
+            // connection without the correct token is rejected — a random web
+            // page or local process cannot talk to the brain.
+            if (_sharedToken is { Length: > 0 })
+            {
+                var presented = ctx.Request.Headers["X-CloudJump-Token"]
+                    ?? ctx.Request.QueryString["token"];
+                if (!string.Equals(presented, _sharedToken, StringComparison.Ordinal))
+                {
+                    _log.Warn($"Rejecting connection from {remoteIp}: missing or invalid token");
+                    ctx.Response.StatusCode = 401;
+                    ctx.Response.Close();
+                    return;
+                }
             }
 
             // Exactly one session at a time (Phase 1).

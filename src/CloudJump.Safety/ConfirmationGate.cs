@@ -67,6 +67,13 @@ public sealed class ConfirmationGate : IDisposable
     /// <summary>Raised when a confirmation resolves, however it resolved.</summary>
     public event Action<ConfirmationResult>? Resolved;
 
+    /// <summary>
+    /// CJ-P3-12 diagnostic: raised when a <see cref="Requested"/> subscriber throws.
+    /// The exception is contained (the request still resolves via the countdown);
+    /// this is the only place the fault is reported.
+    /// </summary>
+    public event Action<Exception>? SubscriberFaulted;
+
     /// <param name="config">Safety config (reads <see cref="SafetyConfig.CountdownAutoProceeds"/>).</param>
     /// <param name="delay">
     /// Awaitable delay of <c>ms</c> milliseconds that observes <paramref name="ct"/>.
@@ -111,7 +118,18 @@ public sealed class ConfirmationGate : IDisposable
         // Notify subscribers first so the pill is always visible before any
         // resolution can occur — a fast countdown or an already-cancelled caller
         // must not fire Resolved before Requested (stale-pill race).
-        Requested?.Invoke(request);
+        try
+        {
+            Requested?.Invoke(request);
+        }
+        catch (Exception ex)
+        {
+            // CJ-P3-12: a throwing subscriber must not leak the pending entry + CTS
+            // or hang the caller. Contain it and still run the countdown so the
+            // request resolves (Denied on timeout) instead of never completing.
+            try { SubscriberFaulted?.Invoke(ex); }
+            catch { /* diagnostic must never escalate the fault */ }
+        }
 
         // Fire the countdown in the background; it completes the TCS on expiry or cancel.
         // The captured token stays usable after CTS disposal (Complete cancels first, so

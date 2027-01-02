@@ -330,7 +330,9 @@ public sealed class PlannerSession
                 if (tc.Name == "done" && args != null)
                 {
                     var summary = args["summary"]?.ToString() ?? "";
-                    var success = args["success"]?.GetValue<bool>() ?? false;
+                    // CJ-P2-15: lenient parse — models send success as bool, "true"/"false"
+                    // strings or 1/0 numbers; GetValue<bool>() threw on the string forms.
+                    var success = ParseLenientBool(args["success"]);
 
                     // CJ-P0-2: pair the result with the tool_call_id even on the final call.
                     _messages.Add(ChatMessage.ToolResult(tc.Id, resultText));
@@ -421,7 +423,9 @@ public sealed class PlannerSession
                 if (toolName == "done")
                 {
                     var summary = args["summary"]?.ToString() ?? "";
-                    var success = args["success"]?.GetValue<bool>() ?? false;
+                    // CJ-P2-15: lenient parse (see ParseLenientBool) — same wire-form
+                    // tolerance as the tool-call path.
+                    var success = ParseLenientBool(args["success"]);
                     await _replayWriter.WriteAsync(new DoneEvent { TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), TurnNumber = turnNum, Summary = summary, Success = success }, ct);
                     recentSummaries.Add($"done: {summary}");
                     if (recentSummaries.Count > 10) recentSummaries.RemoveAt(0);
@@ -523,5 +527,26 @@ public sealed class PlannerSession
         if (modifiers.HasFlag(ModifierMask.Win)) parts.Add("win");
         parts.Add(key.ToString().ToLowerInvariant());
         return string.Join("+", parts);
+    }
+
+    /// <summary>
+    /// CJ-P2-15: lenient parse of a model-supplied "success" argument. Real models
+    /// send it as a bool, a "true"/"false" string (case-insensitive) or a 1/0 number;
+    /// <c>GetValue&lt;bool&gt;()</c> threw InvalidOperationException on the string forms.
+    /// Anything unrecognized parses as false (fail-closed: an ambiguous "success" must
+    /// not look like a completed session).
+    /// </summary>
+    internal static bool ParseLenientBool(JsonNode? node)
+    {
+        if (node is null) return false;
+        return node switch
+        {
+            JsonValue v when v.TryGetValue<bool>(out var b) => b,
+            JsonValue v when v.TryGetValue<int>(out var i) => i != 0,
+            JsonValue v when v.TryGetValue<double>(out var d) => d != 0,
+            JsonValue v when v.TryGetValue<string>(out var s) =>
+                bool.TryParse(s, out var parsed) && parsed, // case-insensitive "true"/"false"
+            _ => false,
+        };
     }
 }

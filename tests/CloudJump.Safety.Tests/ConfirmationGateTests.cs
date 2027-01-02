@@ -247,6 +247,45 @@ public class ConfirmationGateTests
         gate.Dispose(); // and is idempotent
     }
 
+    // ===== CJ-P3-12: throwing Requested subscriber is contained =====
+
+    [Fact]
+    public async Task ThrowingRequestedSubscriber_DoesNotLeak_AndRequestStillResolves()
+    {
+        // "Via Resolve": subscriber throws, but the user can still resolve the request.
+        var gate = new ConfirmationGate(new SafetyConfig(), InfiniteDelay);
+        Exception? faulted = null;
+        gate.SubscriberFaulted += ex => faulted = ex;
+        gate.Requested += _ => throw new InvalidOperationException("UI pill render failed");
+
+        var task = gate.RequestAsync(Req("throw1"));
+
+        Assert.Equal(1, gate.PendingCount); // pending entry intact, not leaked/lost
+        Assert.True(gate.Resolve("throw1", ConfirmationOutcome.Denied));
+        var result = await task;
+        Assert.Equal(ConfirmationOutcome.Denied, result.Outcome);
+        Assert.Equal(0, gate.PendingCount);
+        Assert.IsType<InvalidOperationException>(faulted);
+    }
+
+    [Fact]
+    public async Task ThrowingRequestedSubscriber_CountdownStillRuns()
+    {
+        // "Via countdown": subscriber throws, and the countdown still resolves
+        // the request (Denied on timeout here) instead of hanging forever.
+        var gate = new ConfirmationGate(
+            new SafetyConfig { CountdownAutoProceeds = false }, FastDelay);
+        gate.Requested += _ => throw new InvalidOperationException("UI pill render failed");
+
+        var result = await gate.RequestAsync(Req("throw2"));
+
+        Assert.Equal(ConfirmationOutcome.Denied, result.Outcome);
+        Assert.True(result.TimedOut);
+        Assert.Equal(0, gate.PendingCount);
+    }
+
+    // ===== (existing) lifecycle =====
+
     [Fact]
     public async Task GateDispose_DoesNotThrowWhileCountdownInFlight()
     {
