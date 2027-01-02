@@ -166,29 +166,33 @@
     <ui:WixUI Id="WixUI_FeatureTree" />
 
     <!-- ================================================================
-         D1 (t_d7ddaa4b): uninstall-time "Delete CloudJump settings & data?"
-         prompt + conditional cleanup of the two user-data directories.
+             D1 (t_d7ddaa4b) / WIX1163 fix (t_9270fc7f): uninstall-time
+             "Delete CloudJump settings & data?" prompt + conditional cleanup
+             of the two user-data directories. VBScript CAs replaced with
+             managed DTF custom action (UninstallCA.CA.dll) to eliminate
+             WIX1163 deprecation warnings.
 
-         How it works:
-           1. UninstallDataPrompt — immediate VBScript custom action in the
-              INSTALL UI SEQUENCE (runs only for interactive uninstalls,
-              REMOVE="ALL"): asks "Delete CloudJump settings & data?" via
-              MsgBox. YES sets the public property REMOVEUSERDATA=1.
-              Silent uninstalls (/qn, /qb) skip the UI sequence entirely and
-              therefore never prompt — data is preserved (safe default).
-           2. SetRemoveUserDataCA — immediate, in the EXECUTE sequence,
-              REMOVEUSERDATA-conditioned: snapshots the two directory paths
-              into RemoveUserData.CustomActionData (deferred CAs can only
-              read CustomActionData).
-           3. RemoveUserData — deferred, per-user (Impersonate=yes),
-              REMOVEUSERDATA-conditioned, runs after RemoveFiles: deletes
-              %APPDATA%\CloudJump and %LOCALAPPDATA%\CloudJump (incl.
-              settings.json, models, replay, runs). Failures are ignored
-              (Return="ignore") so uninstall always completes.
-         -->
-    <CustomAction Id="UninstallDataPrompt" Script="vbscript" ScriptSourceFile="UninstallDataPrompt.vbs" Execute="immediate" Return="check" />
-    <SetProperty Id="RemoveUserData" Value="[AppDataFolder]CloudJump|[LocalAppDataFolder]CloudJump" Before="RemoveUserData" Sequence="execute" Condition="REMOVEUSERDATA" />
-    <CustomAction Id="RemoveUserData" Script="vbscript" ScriptSourceFile="UninstallDataCleanup.vbs" Execute="deferred" Impersonate="yes" Return="ignore" />
+             How it works:
+               1. UninstallDataPrompt — immediate managed CA (DllEntry) in the
+                  INSTALL UI SEQUENCE (runs only for interactive uninstalls,
+                  REMOVE="ALL"): asks "Delete CloudJump settings & data?" via
+                  native MessageBoxW. YES sets the public property REMOVEUSERDATA=1.
+                  Silent uninstalls (/qn, /qb) skip the UI sequence entirely and
+                  therefore never prompt — data is preserved (safe default).
+               2. SetRemoveUserDataCA — immediate, in the EXECUTE sequence,
+                  REMOVEUSERDATA-conditioned: snapshots the two directory paths
+                  into RemoveUserData.CustomActionData (deferred CAs can only
+                  read CustomActionData).
+               3. RemoveUserData — deferred, per-user (Impersonate=yes),
+                  REMOVEUSERDATA-conditioned, runs after RemoveFiles: deletes
+                  %APPDATA%\CloudJump and %LOCALAPPDATA%\CloudJump (incl.
+                  settings.json, models, replay, runs). Failures are ignored
+                  (Return="ignore") so uninstall always completes.
+             -->
+        <Binary Id="UninstallCA" SourceFile="UninstallCA.CA.dll" />
+            <CustomAction Id="UninstallDataPrompt" BinaryRef="UninstallCA" DllEntry="UninstallDataPrompt" Execute="immediate" Return="check" />
+            <SetProperty Id="RemoveUserData" Value="[AppDataFolder]CloudJump|[LocalAppDataFolder]CloudJump" Before="RemoveUserData" Sequence="execute" Condition="REMOVEUSERDATA" />
+            <CustomAction Id="RemoveUserData" BinaryRef="UninstallCA" DllEntry="RemoveUserData" Execute="deferred" Impersonate="yes" Return="ignore" />
 
     <InstallUISequence>
       <!-- Only during uninstall; UI sequence = interactive uninstalls only. -->

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>UninstallCA</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.Dtf.CustomAction" Version="5.0.2" PrivateAssets="All" />
+    <PackageReference Include="WixToolset.Dtf.WindowsInstaller" Version="5.0.2" GeneratePathProperty="true" PrivateAssets="All" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="$(PkgWixToolset_Dtf_WindowsInstaller)\lib\netstandard2.0\WixToolset.Dtf.WindowsInstaller.dll">
+      <Link>WixToolset.Dtf.WindowsInstaller.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Visible>false</Visible>
+    </Content>
+  </ItemGroup>
+</Project>
