@@ -21,140 +21,80 @@
 
 ## 1. Header
 
-**Last updated: 2027-01-02 02:15 ET**
+**Last updated: 2027-01-02 03:45 ET**
 
 | Field | Value |
 |---|---|
 | Project | CloudJump — voice-driven desktop automation (WinUI 3 app + planner + safety gate) |
 | Repo | `C:/Users/mbarn/cloudjump`, branch `main`, remote `github.com/mbarnes70/cloudjump` (PUBLIC) |
-| HEAD | `32c5eaa` + this doc commit — local ahead of origin (push at next milestone) |
-| Current version | **0.2.2** (csproj = single source of truth; ProductCode is version-derived). 0.2.1 superseded. |
+| HEAD | `3c19c8c` (version bump) + this doc commit — local ahead of origin (push at next milestone) |
+| Current version | **0.2.3** (csproj = single source of truth; ProductCode is version-derived). 0.2.2 superseded. |
 | Orchestrator | Hermes profile `local-model---boss` (this session's rules live in its MEMORY/skills) |
 | Worker roster | freellmapi-1/2/3 (full tasks), freellmapi-4 (light only, shares Qwen4 inference box), freellmapi-5 RETIRED. Kanban board: `hermes kanban --board cloudjump` |
-| Live published release | **v0.1.0** (v0.1.1 also published 2026-12-24; see doc map). 0.2.2 is built+signed, VM-staged — **NOT published** (D-41) |
+| Live published release | **v0.1.0** (v0.1.1 also published 2026-12-24; see doc map). 0.2.3 is built+signed+VM-installed — **NOT published** (D-41) |
 
 ## 2. Current state (snapshot)
 
-- **ACTIVE: remediation batch (orchestrated from docs/REMEDIATION-PLAN-2027-01-01.md +
-  the Antigravity review at C:/Users/mbarn/Downloads/cloudjump_code_review.md).**
-  Core wave DONE + committed: CJ-P0-1/P0-2 (Brain tool-call parsing + chat history,
-  `3cca159`), CJ-P0-3 (Input move+focus, `3cca159`), CJ-P0-4+CJ-P1-5/P1-12 (Uia runtime ID
-  + unified snapshot, `b4d3bec`), User#3 (instant-cmd multi-step deferral, `79483d7`),
-  CJ-P1-2 (whole-word keywords, `c9e8ac5`).
-- **Safety hardening COMMITTED `b71caf2`** (t_c2ae6761, freellmapi-2; orchestrator-verified:
-  build 0 warnings, Safety.Tests 165/165): CJ-P1-1 hook-thread decoupling via new
-  InputEventPump (bounded drop-oldest channel) + 5 s watchdog with HookLost fail-closed;
-  CJ-P2-7 per-start state (stale-abort latch fixed); CJ-P1-11 dangerous-open widened
-  (extensions, bare LOLBin names, URI-path extraction, trailing dot/space normalization);
-  CJ-P1-2 gate guard: OpenDangerous/Credentials/Pay NEVER auto-proceed.
-  Worker-flagged follow-ups: CJ-P2-11 now filed (t_b32d8ca5); MCP CreateFake
-  default-deny still needs a card.
-- **Wave-2 progress (2027-01-01 evening):** t_c2ae6761 (Safety) committed `b71caf2`
-  (165/165); t_3aa15ceb (Voice: CJ-P2-13 computed IsReady + SttHealthCheck + TTS
-  NotConfigured) committed `b48c279` (Voice.Tests 164/164; VoiceSession.cs CJ-P1-9 held
-  back — belongs to t_0c7876c5); t_d7ddaa4b (App/WiX: uninstall data prompt, Show tour /
-  Reset data, confirmation-preview relabel) committed `39f03fe` (App.Tests 255/255, WiX
-  compile OK; NOTE: 2x WIX1163 VBScript-deprecation warnings — follow-up candidate to
-  replace the uninstall-prompt CAs with a WiX-native mechanism); **t_1619d569 (Brain
-  hardening: CJ-P2-15/17 lenient success parse + per-request auth, CJ-P3-1/2 shared
-  JsonSerializerOptions + disposal, CJ-P3-12 gate subscriber-fault containment) committed
-  `07b0f92`** (orchestrator-verified: Brain build 0 warnings, Brain.Tests 291/291, Safety
-  build 0 warnings, Safety.Tests 167/167).
-- **Wave-2 continued (2027-01-01 ~20:50):** t_0c7876c5 (CJ-P1-8/9/10 restartable
-  capture + per-turn CTS + mic drain/use-after-free) COMMITTED `09d34a2`
-  (orchestrator-verified: Capture build 0W, Capture.Tests 79/79, Voice build 0W,
-  Voice.Tests 175/175). t_e12267aa (CJ-P2-14 whisper hash-manifest + zip-slip)
-  COMMITTED `abda3e0` (Voice.Tests 175/175 incl. new manifest/zip-slip tests).
-- **MCP hardening COMMITTED `72c65b6`** (t_d351cde0, freellmapi-2; orchestrator-verified
-  after the sibling Input/Capture compile gate cleared: Mcp.Server build 0W/0E,
-  Mcp.Server.Tests 62/62 — one load-flake on first run, re-run + isolated pass confirm
-  green): CJ-P1-13 real planner CLI config (McpHostArgs: --endpoint/--model/--api-key-env/
-  --timeout, explicit FAKE-vs-REAL stderr banner, stdout reserved for JSON-RPC) +
-  CJ-P2-16 (single real-input session enforced in McpSessionManager under a lock,
-  target window resolved ONCE at session start via new McpTargetResolver — decimal HWND
-  or process name — and pinned, dead CaptureService removed). Run 502 closed by
-  orchestrator post-integration.
-- **Wave-4 commits (2027-01-02 00:00-00:10, orchestrator-verified in an isolated
-  worktree at HEAD+diff because sibling Uia WIP was mid-edit and breaking in-tree
-  builds):** t_f015129f (CJ-P3-5 Voice single-buffer audio + CJ-P3-6 Actions capped
-  settle/pacing delays) COMMITTED `7c74616` (Voice.Tests 178/178, Actions.Tests
-  71/71, both builds 0W/0E); t_872e7cac (CJ-P1-3 remainder: DoubleClick/RightClick +
-  modifier chords, guard preserved) COMMITTED `4f3c764` (Input.Tests 132/132, 0W/0E).
-- **Wave-5 commits (2027-01-02 01:40-02:10, orchestrator-verified):** t_54fff5ae
-  (CJ-P2-8 EgressGuard, Brain+App) COMMITTED `7ca891b` (Brain 298/298, App 271/271,
-  Safety 167/167, worktree gate); t_391e4814 (CJ-P1-3 follow-up Brain wiring)
-  COMMITTED `14aa2b2` (Brain 298/298); t_6872ea95 (CJ-P3-10 UiaExporter shared
-  adapter) COMMITTED `fb01d52` (Uia 52/52, 0W/0E); t_9270fc7f (WIX1163 managed
-  uninstall CA) COMMITTED `a2fbe70` (independent wix build x64+arm64 exit 0,
-  0 WIX1163); t_bd78085c (CJ-P2-5R Capture codec cache + pool recreate)
-  COMMITTED `32c5eaa` (Capture 112/112, 0W/0E).
-- **Wave-6 commits (2027-01-02 03:00-03:10, orchestrator-verified):** t_50972f37
-  (CJ-P2-2R scroll >6 relative decomposition, no absolute percent jump) COMMITTED
-  `b7aae42` (Input build 0W, Input.Tests 156/156); t_d42cb618 (CJ-P2-13R Voice
-  Job-Object containment + Detach PID + silent-exit Crashed) COMMITTED `3a793b2`
-  (Voice build 0W, Voice.Tests 185/185). Brain WIP in tree = t_ebc7e90f (running).
-- **RUNNING:** t_ebc7e90f (freellmapi-1, CJ-P1-3F chord symbol keys ctrl+=/ctrl+-
-  for zoom InstantCmds — discovered during t_391e4814 verification, pre-existing
-  gap; WIP in tree: InputPlanExecutor.cs + InputPlanExecutorTests.cs).
-  freellmapi-2/3/4 IDLE — full Antigravity P2/P3 audit (00:05) confirms NO unfiled
-  backlog remains; workers wait for the endgame (full-solution gate + test MSI +
-  VM test once t_ebc7e90f closes).
-- **Endgame readiness:** VM 192.168.5.79:5985 (WinRM) re-probed reachable 03:05 ET.
-- **Wave-3 commits (2027-01-01 ~22:00-22:25, orchestrator-verified):**
-  t_60b4aa68 capture correctness batch COMMITTED `396cdc8` (Capture 112/112, 0W —
-  CJ-P2-4 monitor RECT edge→extent, CJ-P2-6 gating threshold 32→6 configurable,
-  CJ-P2-9 refused-window masking in the production GDI path, CJ-P2-10 EnumWindows
-  Z-order occlusion subtraction);
-  t_b32d8ca5 updater TOCTOU COMMITTED `b93a8fe` (App.Tests 267/267, 0W — CJ-P2-11
-  FileShare.Read pin + rehash-before-msiexec + Authenticode signer check, CJ-P2-12
-  streaming download, CJ-P3-7 non-blocking AppFrameProvider.Dispose);
-  t_9a3dc4cd input correctness batch COMMITTED `8351b36` (Input.Tests 115/115, 0W —
-  CJ-P2-3 WM_CHAR background typing, CJ-P3-8 coord off-by-one via extent-1,
-  CJ-P3-9 keyboard-layout honesty, CJ-P3-11 ConcurrentDictionary caches).
-- **Backlog audit @ HEAD (2027-01-02 00:05):** FULL Antigravity P2/P3 audit complete —
-  see section 3. CJ-P3-10 UiaExporter remainder is t_6872ea95 (running); the
-  `GetIUnknownForObject` leak is gone from src. WIX1163 = t_9270fc7f (queued).
-- **ENDGAME:** all backlog done+verified+committed → full-solution gate (per-project
-  counts, 0 warnings) → ONE test MSI (x64) signed per windows-msi-release skill →
-  VM 192.168.5.79 clean-install test. **Do NOT publish (D-41).**
-- Prior 0.2.2 state (still true): MSI built/signed at `7cba596`, VM-staged, app running on
-  VM for user test; gate was GREEN 1,400/1,400 at `c9616c0`.
+- **REMEDIATION BATCH COMPLETE (2027-01-02 03:30 ET).** Every Antigravity review item
+  (CJ-P0/P1/P2/P3) is fixed, verified, and committed. Full history of the batch: git log
+  from `3cca159` through `3c19c8c`; the wave-by-wave detail was in this section until now
+  (recover via `git log --oneline` — every commit message cites its task id).
+- **Final wave (wave 6/7):** t_50972f37 CJ-P2-2R scroll decomposition `b7aae42`
+  (Input 156/156); t_d42cb618 CJ-P2-13R Voice Job-Object/Detach-PID/silent-Crashed
+  `3a793b2` (Voice 185/185); t_ebc7e90f CJ-P1-3F chord symbol keys `3ff0a9f`
+  (Brain 311/311). Board: ALL tasks terminal. Tree clean.
+- **FULL-SOLUTION GATE GREEN at `3ff0a9f`+`3c19c8c`** (version-only delta between them;
+  no test references the version string): solution build 0W/0E; 13 test projects,
+  **1,754 tests, 0 failed** — Actions 71, App 271, Brain 311, Capture 112, Core 106,
+  Input 156, InstantCmds 164, Mcp.Server 62, Mcp 23, Protocol 74, Safety 167, Uia 52,
+  Voice 185.
+- **TEST MSI 0.2.3 BUILT + SIGNED + VM-TESTED (see section 4 for hashes).** Version bumped
+  0.2.2→0.2.3 (`3c19c8c`) because 0.2.2 was installed on the VM (skill: fix round over an
+  installed version needs a bump). FIRST signing round was QUARANTINED (unsigned hash moved
+  between checks — `packaging/out/quarantine-0.2.3-moving/`, do not use); clean rebuild
+  hash-stable across re-checks, then signed. Identity verified by readback on the SIGNED
+  artifact: ProductCode `{D2C57D02-5ED7-190A-70BB-DA663D382A0C}` (independently re-derived
+  from the version string, byte-exact), UpgradeCode stable `{70C47237-...}`, Version 0.2.3.
+- **VM 192.168.5.79 clean-install test: PASS (2027-01-02 03:30 ET).** Sequence: killed
+  stale 0.2.2 test instance + orphaned whisper-server → uninstalled 0.2.2 (exit 0, no
+  registry entries, install dir empty) → wiped per-user app data dirs (clean first-run
+  state) → staged signed MSI with fail-closed SHA-256 check → silent install exit 0 →
+  exe + bundled whisper-server.exe + VC++ runtime DLLs (app-local under `whisper\`, NOT
+  app root — a harness check initially looked in the wrong place; product was correct) +
+  registry 0.2.3 under the new ProductCode → launched via interactive scheduled task →
+  boot.log `OnLaunched: complete`, no UNHANDLED. **App left RUNNING on the VM (PID 2824,
+  session 1) for the user's manual test.** Staging dir cleaned.
+- **Publish is NOT done and stays user-gated (D-41).** The update manifest still pins the
+  0.2.2 MSI — regenerating it for 0.2.3 is a publish-time step.
 
 ## 3. Pending / open items (check off as they close)
 
-- [x] **Wave-3 verifications:** t_60b4aa68 (`396cdc8`), t_b32d8ca5 (`b93a8fe`),
-  t_9a3dc4cd (`8351b36`), t_d351cde0 (`72c65b6`) DONE+committed.
-- [x] **File remaining backlog:** DONE — full Antigravity P2/P3 audit completed
-  2027-01-02 00:05 against HEAD: nearly all items already fixed (explicit CJ-xx
-  comments verified at anchors). Three genuine residuals FILED: t_d42cb618
-  (CJ-P2-13R: Job-Object + Detach PID + silent-exit Crashed, Voice),
-  t_50972f37 (CJ-P2-2R: scroll amount >6 absolute-percent fallback, Input),
-  t_bd78085c (CJ-P2-5R: GraphicsCaptureFrameSource codec-cache/pool-recreate,
-  LIGHT, Capture — unused in production). Baselines recorded on cards: Voice 178,
-  Input 132, Capture 112.
-- [x] **Wave-6 verifications (2027-01-02 03:00-03:10):** t_50972f37 (`b7aae42`,
-  Input 156/156) and t_d42cb618 (`3a793b2`, Voice 185/185) DONE+committed.
-  t_bd78085c was already committed `32c5eaa` (wave 5).
-- [ ] **ENDGAME:** t_ebc7e90f (chord symbol keys, freellmapi-1) is the LAST open
-  task. When it lands: verify+commit → full-solution gate → test MSI (x64) → sign →
-  VM clean-install test. NOT published (D-41 needs explicit user go-ahead).
-- [ ] Housekeeping (low priority): gate worktree cleanup after endgame; push local commits
-  to origin at the next milestone.
+- [x] **ENDGAME (2027-01-02 03:30 ET): DONE.** t_ebc7e90f committed `3ff0a9f`
+  (Brain 311/311) → full-solution gate GREEN (1,754/1,754, 0W/0E) → version bump
+  `3c19c8c` → test MSI 0.2.3 built, hash-stable, signed → VM 192.168.5.79 clean-install
+  test PASS (details in section 2). NOT published (D-41 needs explicit user go-ahead).
+- [ ] **Awaiting user:** manual test of 0.2.3 on the VM (app left running there) and a
+  publish go/no-go decision (D-41). On go: regenerate the update manifest for the signed
+  0.2.3 MSI, then follow docs/RELEASE-RUNBOOK-v1.1.md.
+- [ ] Housekeeping (low priority): delete `packaging/out/quarantine-0.2.3-moving/` once
+  nobody needs the moving-target round for forensics; push local commits to origin at the
+  next milestone.
 
 ## 4. Artifacts & key facts (verify against disk/board before trusting; re-hash if stale)
 
 | Artifact | SHA-256 |
 |---|---|
-| `packaging/out/CloudJump-0.2.2-x64.msi` (unsigned, built @ `7cba596`) | `323446534f28c288ae91d0f5ad60848b4c2e6d1eb87fb12a346af19dd3bd1ee6` |
-| `packaging/out/CloudJump-0.2.2-x64.signed.msi` (final, @ `7cba596`) | `c06ed4f1133bd5f183a81dd37a73417ee313186f8b12c835771b86b4ff9e4d16` |
+| `packaging/out/CloudJump-0.2.3-x64.msi` (unsigned, built @ `3c19c8c`) | `670cd38fd82398035874c10d9009b4d3b4326e15068527a835902d6c28a73528` |
+| `packaging/out/CloudJump-0.2.3-x64.signed.msi` (final, @ `3c19c8c`; INSTALLED ON VM) | `7dad3357bfc4ed210ff002a4facae19f793c7933b65e01f9e9ef4cdaf6735776` |
 | `packaging/out/vm-staging/CloudJump-0.1.0-x64.signed.msi` (PUBLISHED baseline for upgrade tests) | `7c907c367a1c995d88968a7435f23758b56addef976da9930b1b48b7d65b133c` |
 
-- 0.2.2 x64 ProductCode freshly generated (version-derived); UpgradeCode stable;
-  0.1.0 PC `{C830BB12-...}`. Manifest `packaging/out/updates/update-manifest.json` pins the
-  SIGNED 0.2.2 MSI (`c06ed4f1…`), url = GitHub v0.2.2 asset path, minVersion 0.1.0; Ed25519
-  key in `packaging/updater-key/` (private key git-ignored). NOTE: an earlier 0.2.2 build
-  @ `afb9921` (signed `80bc045a…`) was superseded by the `7cba596` rebuild (includes the
-  UT-E follow-up Voice changes); its hashes are void.
+- 0.2.3 x64 ProductCode `{D2C57D02-5ED7-190A-70BB-DA663D382A0C}` (version-derived,
+  independently re-derived byte-exact); UpgradeCode stable `{70C47237-...}`; 0.2.2 PC was
+  `{5E3F4640-...}` (now uninstalled from VM); 0.1.0 PC `{C830BB12-...}`.
+  Manifest `packaging/out/updates/update-manifest.json` STILL PINS 0.2.2 (`c06ed4f1…`) —
+  regenerate at publish time. Ed25519 key in `packaging/updater-key/` (private key
+  git-ignored). The quarantined FIRST 0.2.3 round (unsigned hash moved between checks:
+  `4ca420c0…`→`e0038ea1…`; its signed artifact was `DAA71679…`) is VOID — do not use.
 - Signing cert: self-signed `CN=CloudJump Test Signing`, thumbprint `3C272BB1EA2212035322959190E7B98948990675`,
   valid to 2027-12-21 (CurrentUser\My). "UnknownError" trust status is EXPECTED.
 - VM: 192.168.5.79 (ICMP blocked; WinRM 5985 up). Creds: Windows Credential Manager target
@@ -186,6 +126,12 @@
 
 ## 6. Recently closed (newest first — trim per section 8)
 
+- **2027-01-02 (03:30):** ENDGAME — remediation batch COMPLETE. t_ebc7e90f committed
+  `3ff0a9f` (Brain 311/311); full-solution gate GREEN 1,754/1,754 (0W/0E); version bump
+  `3c19c8c`; test MSI 0.2.3 built (first round quarantined for a moving unsigned hash),
+  signed, identity readback-verified; VM 192.168.5.79 clean-install test PASS (0.2.2
+  uninstalled cleanly, data wiped, 0.2.3 installed + booted, app left running for the
+  user). NOT published (D-41).
 - **2027-01-02 (02:10):** Wave 5 — five deliveries verified + committed: `7ca891b`
   (EgressGuard), `14aa2b2` (Brain chord/click/Again wiring), `fb01d52` (UiaExporter
   shared adapter), `a2fbe70` (WIX1163 managed CA), `32c5eaa` (Capture codec cache).
@@ -220,8 +166,6 @@
   in the historical doc has the full detail.)
 - **2026-12-31:** v0.2.0 built/signed/staged; user manual test found 6 issues (see item 85);
   UT fix batch filed.
-- **2026-12-25:** coordinate-input Phase 3 E2E harness (`t_fc047ae5`) landed; FB-16a/16b/17/18
-  feedback items closed.
 
 ## 7. Document map (authoritative references)
 
