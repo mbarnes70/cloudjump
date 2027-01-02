@@ -27,7 +27,7 @@
 |---|---|
 | Project | CloudJump — voice-driven desktop automation (WinUI 3 app + planner + safety gate) |
 | Repo | `C:/Users/mbarn/cloudjump`, branch `main`, remote `github.com/mbarnes70/cloudjump` (PUBLIC) |
-| HEAD | `b71caf2` (Safety hardening) — local ahead of origin (push at next milestone) |
+| HEAD | `39f03fe` (+docs) — local ahead of origin (push at next milestone) |
 | Current version | **0.2.2** (csproj = single source of truth; ProductCode is version-derived). 0.2.1 superseded. |
 | Orchestrator | Hermes profile `local-model---boss` (this session's rules live in its MEMORY/skills) |
 | Worker roster | freellmapi-1/2/3 (full tasks), freellmapi-4 (light only, shares Qwen4 inference box), freellmapi-5 RETIRED. Kanban board: `hermes kanban --board cloudjump` |
@@ -47,26 +47,26 @@
   CJ-P2-7 per-start state (stale-abort latch fixed); CJ-P1-11 dangerous-open widened
   (extensions, bare LOLBin names, URI-path extraction, trailing dot/space normalization);
   CJ-P1-2 gate guard: OpenDangerous/Credentials/Pay NEVER auto-proceed.
-  Worker-flagged follow-ups needing cards: CJ-P2-11 (UpdateService TOCTOU, App) and
-  MCP CreateFake default-deny (Mcp.Server).
-- **3 wave-2 tasks RUNNING** (deliver in-tree, orchestrator verifies+commits):
-  - t_3aa15ceb (freellmapi-3): User#2 voice — Enable-Voice health-check + TTS false-red
-    (empty TtsEndpoint = not-configured) + CJ-P2-13 stale IsReady. Owns Voice +
-    ConnectionSettings/ConsoleStatusViewModel. Files in tree: WhisperServerManager.cs,
-    SttHealthCheck.cs (+tests), ConnectionSettings.cs, ConsoleStatusViewModel.cs.
-  - t_d7ddaa4b (freellmapi-1): User#1+#5 onboarding/UX — WiX uninstall data prompt
-    (Product.wxs + UninstallData*.vbs), Show tour/Reset data (UserDataReset.cs),
-    Test-confirmation clarity. Owns App + packaging.
-  - t_0c7876c5 (freellmapi-4): CJ-P1-8/9/10 — restartable capture + CTS race +
-    MicCapture clipping. Owns Capture + Voice mic files. CaptureService.cs in tree.
-- **NEWLY FILED:** t_1619d569 (freellmapi-2, ready): CJ-P2-15/P2-17 + CJ-P3-1/2/12 —
-  Brain hardening (lenient success parse, WS server token+Origin, static serializer
-  options, per-request auth + disposal) + ConfirmationGate subscriber-throw guard.
+  Worker-flagged follow-ups: CJ-P2-11 now filed (t_b32d8ca5); MCP CreateFake
+  default-deny still needs a card.
+- **Wave-2 progress (2027-01-01 evening):** t_c2ae6761 (Safety) committed `b71caf2`
+  (165/165); t_3aa15ceb (Voice: CJ-P2-13 computed IsReady + SttHealthCheck + TTS
+  NotConfigured) committed `b48c279` (Voice.Tests 164/164; VoiceSession.cs CJ-P1-9 held
+  back — belongs to t_0c7876c5); t_d7ddaa4b (App/WiX: uninstall data prompt, Show tour /
+  Reset data, confirmation-preview relabel) committed `39f03fe` (App.Tests 255/255, WiX
+  compile OK; NOTE: 2x WIX1163 VBScript-deprecation warnings — follow-up candidate to
+  replace the uninstall-prompt CAs with a WiX-native mechanism).
+- **RUNNING:** t_0c7876c5 (freellmapi-4, CJ-P1-8/9/10 capture+mic — VoiceSession.cs +
+  MicCapture.cs + CaptureService.cs in tree), t_1619d569 (freellmapi-2, Brain hardening
+  batch — Brain files + ConfirmationGate.cs in tree).
+- **NEWLY FILED:** t_e12267aa (freellmapi-3): CJ-P2-14 whisper hash-manifest verification
+  + zip-slip. t_b32d8ca5 (freellmapi-1): CJ-P2-11/12 + CJ-P3-7 updater TOCTOU +
+  streaming download + AppFrameProvider dispose.
 - Unfiled backlog (file as workers free up): CJ-P1-3 (instant #0 refs/chords), CJ-P1-4
   (per-action recovery), CJ-P1-13 (MCP planner config), CJ-P2-8 (EgressGuard wiring),
-  CJ-P2-9/10 (capture exclusion/occlusion — after t_0c7876c5), CJ-P2-11/12 (UpdateService —
-  after t_d7ddaa4b), CJ-P2-14 (whisper hash verify — after t_3aa15ceb), CJ-P2-16 (MCP
-  single-session), CJ-P3-4…11 remainder, MCP CreateFake default-deny.
+  CJ-P2-9/10 (capture exclusion/occlusion — after t_0c7876c5), CJ-P2-16 (MCP
+  single-session), CJ-P3-4…11 remainder (P3-6 Actions delay cap, P3-8/9 Input, P3-10 Uia,
+  P3-11 Input), MCP CreateFake default-deny, WIX1163 VBScript replacement.
 - **ENDGAME:** all backlog done+verified+committed → full-solution gate (per-project
   counts, 0 warnings) → ONE test MSI (x64) signed per windows-msi-release skill →
   VM 192.168.5.79 clean-install test. **Do NOT publish (D-41).**
@@ -75,9 +75,11 @@
 
 ## 3. Pending / open items (check off as they close)
 
-- [ ] **Wave-2 verifications:** t_3aa15ceb (Voice), t_d7ddaa4b (App/WiX), t_0c7876c5
-  (Capture/mic) — verify + commit each as it goes done (rule 1).
-- [ ] **t_1619d569** (freellmapi-2) — Brain hardening batch, just filed.
+- [ ] **Wave-2 verifications:** t_0c7876c5 (Capture/mic) + t_1619d569 (Brain) running —
+  verify + commit each as it goes done (rule 1). t_3aa15ceb + t_d7ddaa4b DONE (b48c279,
+  39f03fe).
+- [ ] **Running/filed:** t_e12267aa (freellmapi-3, CJ-P2-14), t_b32d8ca5 (freellmapi-1,
+  updater TOCTOU batch).
 - [ ] **File remaining backlog** as workers free up (list in section 2).
 - [ ] **ENDGAME:** full-solution gate → test MSI (x64) → sign → VM clean-install test.
   NOT published (D-41 needs explicit user go-ahead).
