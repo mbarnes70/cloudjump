@@ -21,13 +21,13 @@
 
 ## 1. Header
 
-**Last updated: 2027-01-01 20:55 ET**
+**Last updated: 2027-01-01 22:30 ET**
 
 | Field | Value |
 |---|---|
 | Project | CloudJump — voice-driven desktop automation (WinUI 3 app + planner + safety gate) |
 | Repo | `C:/Users/mbarn/cloudjump`, branch `main`, remote `github.com/mbarnes70/cloudjump` (PUBLIC) |
-| HEAD | `abda3e0` (+docs pending) — local ahead of origin (push at next milestone) |
+| HEAD | `8351b36` (+docs pending) — local ahead of origin (push at next milestone) |
 | Current version | **0.2.2** (csproj = single source of truth; ProductCode is version-derived). 0.2.1 superseded. |
 | Orchestrator | Hermes profile `local-model---boss` (this session's rules live in its MEMORY/skills) |
 | Worker roster | freellmapi-1/2/3 (full tasks), freellmapi-4 (light only, shares Qwen4 inference box), freellmapi-5 RETIRED. Kanban board: `hermes kanban --board cloudjump` |
@@ -65,23 +65,34 @@
   (orchestrator-verified: Capture build 0W, Capture.Tests 79/79, Voice build 0W,
   Voice.Tests 175/175). t_e12267aa (CJ-P2-14 whisper hash-manifest + zip-slip)
   COMMITTED `abda3e0` (Voice.Tests 175/175 incl. new manifest/zip-slip tests).
-- **RUNNING:** t_b32d8ca5 (freellmapi-1, CJ-P2-11/12 + CJ-P3-7 updater TOCTOU +
-  streaming + AppFrameProvider dispose — UpdateService.cs/AppFrameProvider.cs +
-  UpdateSecurityAndDisposeTests.cs in tree, uncommitted), t_d351cde0 (freellmapi-2,
-  CJ-P1-13 + CJ-P2-16 MCP hardening — real PlannerConfig from CLI args,
-  stdout→stderr guard, single active real-input session, target-window-once, drop
-  unused CaptureService).
-- **NEWLY FILED (2027-01-01 20:50):** t_60b4aa68 (freellmapi-4): CJ-P2-4 MonitorRect
-  w/h bug + CJ-P2-6 gating threshold + CJ-P2-9 frame attribution + CJ-P2-10
-  compositor occlusion (Capture-owned). t_9a3dc4cd (freellmapi-3): CJ-P2-3 WM_CHAR
-  background typing + CJ-P3-8 coord off-by-one + CJ-P3-9 keyboard-layout honesty +
-  CJ-P3-11 ConcurrentDictionary caches (Input-owned).
-- **Backlog audit @ HEAD (2027-01-01 20:50):** CJ-P1-3 PARTIALLY done (`#focus`
-  targeting landed; modifier chords + DoubleClick/RightClick/Again still open).
-  CJ-P1-4 DONE, CJ-P3-3 DONE (both in `3cca159`). Still unfiled: CJ-P1-3 remainder,
-  CJ-P2-8 (EgressGuard wiring), CJ-P3-5 (Voice audio 4x copy), CJ-P3-6 (Actions
-  delay cap), CJ-P3-10 (Uia GetIUnknown leak — anchor not found at HEAD, re-verify),
-  WIX1163 VBScript replacement.
+- **RUNNING:** t_d351cde0 (freellmapi-2, CJ-P1-13 + CJ-P2-16 MCP hardening — real
+  PlannerConfig from CLI args, stdout→stderr guard, single active real-input session,
+  target-window-once, drop unused CaptureService) — Mcp.Server/Mcp.Session files in tree,
+  uncommitted. Everything else from wave 2 is committed.
+- **Wave-3 commits (2027-01-01 ~22:00-22:25, orchestrator-verified):**
+  t_60b4aa68 capture correctness batch COMMITTED `396cdc8` (Capture 112/112, 0W —
+  CJ-P2-4 monitor RECT edge→extent, CJ-P2-6 gating threshold 32→6 configurable,
+  CJ-P2-9 refused-window masking in the production GDI path, CJ-P2-10 EnumWindows
+  Z-order occlusion subtraction);
+  t_b32d8ca5 updater TOCTOU COMMITTED `b93a8fe` (App.Tests 267/267, 0W — CJ-P2-11
+  FileShare.Read pin + rehash-before-msiexec + Authenticode signer check, CJ-P2-12
+  streaming download, CJ-P3-7 non-blocking AppFrameProvider.Dispose);
+  t_9a3dc4cd input correctness batch COMMITTED `8351b36` (Input.Tests 115/115, 0W —
+  CJ-P2-3 WM_CHAR background typing, CJ-P3-8 coord off-by-one via extent-1,
+  CJ-P3-9 keyboard-layout honesty, CJ-P3-11 ConcurrentDictionary caches).
+- **NEWLY FILED (2027-01-01 22:25):** t_872e7cac (freellmapi-3): CJ-P1-3 remainder —
+  DoubleClick/RightClick/Again execution + modifier-chord carry-through (Input).
+  t_54fff5ae (freellmapi-1): CJ-P2-8 EgressGuard wiring into OpenAiCompatibleClient +
+  ModelsApiClient via egress DelegatingHandler (Safety+Brain+App).
+  t_f015129f (freellmapi-4): CJ-P3-5 Voice single-buffer audio + CJ-P3-6 Actions
+  settle-delay caps (Voice+Actions).
+- **Backlog audit @ HEAD (2027-01-01 22:30):** CJ-P3-10 (Uia) PARTIALLY open —
+  `GetIUnknownForObject` leak GONE from src (re-verified; only stale build artifacts
+  match), but UiaExporter.cs:22/:60 still `new RealUIAutomationAdapter()` per export
+  (fresh CUIAutomation COM object each call) → remainder filed as t_6872ea95
+  (freellmapi-2, queues after MCP). Still unfiled: WIX1163 VBScript uninstall-prompt
+  replacement (anchors: packaging/Product.wxs:173, Product.arm64.wxs:168).
+  CJ-P1-3 remainder now filed (t_872e7cac).
 - **ENDGAME:** all backlog done+verified+committed → full-solution gate (per-project
   counts, 0 warnings) → ONE test MSI (x64) signed per windows-msi-release skill →
   VM 192.168.5.79 clean-install test. **Do NOT publish (D-41).**
@@ -90,12 +101,13 @@
 
 ## 3. Pending / open items (check off as they close)
 
-- [ ] **Wave-2 verifications:** t_b32d8ca5 (updater TOCTOU) + t_d351cde0 (MCP) RUNNING
-  — verify + commit each as it goes done (rule 1). t_0c7876c5 (`09d34a2`) +
-  t_e12267aa (`abda3e0`) DONE+committed; t_3aa15ceb + t_d7ddaa4b + t_c2ae6761 +
-  t_1619d569 DONE (`b48c279`, `39f03fe`, `b71caf2`, `07b0f92`).
-- [ ] **File remaining backlog** as workers free up (list in section 2): CJ-P1-3
-  remainder, CJ-P2-8, CJ-P3-5, CJ-P3-6, CJ-P3-10 (re-verify anchor), WIX1163.
+- [ ] **Wave-3 verifications:** t_60b4aa68 (`396cdc8`), t_b32d8ca5 (`b93a8fe`),
+  t_9a3dc4cd (`8351b36`) DONE+committed. t_d351cde0 (MCP) RUNNING — verify + commit
+  when done (rule 1).
+- [ ] **File remaining backlog:** WIX1163 VBScript replacement still unfiled (file
+  for the first worker that frees up). Filed: t_872e7cac (P1-3 remainder),
+  t_54fff5ae (P2-8), t_f015129f (P3-5/6), t_6872ea95 (P3-10 remainder, queues
+  after freellmapi-2's MCP task).
 - [ ] **ENDGAME:** full-solution gate → test MSI (x64) → sign → VM clean-install test.
   NOT published (D-41 needs explicit user go-ahead).
 - [ ] Housekeeping (low priority): gate worktree cleanup after endgame; push local commits
@@ -146,6 +158,11 @@
 
 ## 6. Recently closed (newest first — trim per section 8)
 
+- **2027-01-01 (night):** t_60b4aa68 capture batch committed `396cdc8` (112/112);
+  t_b32d8ca5 updater TOCTOU committed `b93a8fe` (267/267); t_9a3dc4cd input batch
+  committed `8351b36` (115/115); wave-3 filed (t_872e7cac, t_54fff5ae, t_f015129f,
+  t_6872ea95); CJ-P3-10 audited — GetIUnknown leak gone, per-call CUIAutomation
+  remainder filed.
 - **2027-01-01 (evening):** t_0c7876c5 committed `09d34a2` (Capture 79/79, Voice
   175/175); t_e12267aa committed `abda3e0` (Voice 175/175); capture P2 batch
   t_60b4aa68 + input P2 batch t_9a3dc4cd filed.
