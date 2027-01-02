@@ -26,6 +26,15 @@ public class OpenAiCompatibleClientOptions
 
     /// <summary>Default timeout in seconds for HTTP requests.</summary>
     public int DefaultTimeoutSeconds { get; set; } = 120;
+
+    /// <summary>
+    /// CJ-P2-8: additional provider endpoints (absolute http(s) URLs) this
+    /// client is allowed to talk to, on top of its own <see cref="BaseUrl"/>.
+    /// The production HTTP pipeline enforces the EgressGuard provider
+    /// allowlist (scheme+host+port) before every send, including redirects.
+    /// Null/empty means "only the configured BaseUrl".
+    /// </summary>
+    public IList<string>? AdditionalAllowedEndpoints { get; set; }
 }
 
 /// <summary>
@@ -237,6 +246,13 @@ public class OpenAiCompatibleClient
 
     private readonly HttpClient _httpClient;
     private readonly string _baseUrl;
+
+    /// <summary>
+    /// CJ-P2-8: the production handler pipeline (EgressGuard delegating handler
+    /// over a no-auto-redirect HttpClientHandler). Null when a test HttpClient
+    /// was injected via the internal ctor. Internal for tests.
+    /// </summary>
+    internal HttpMessageHandler? ProductionPipeline { get; }
     private readonly string? _apiKey;
     private readonly int _defaultTimeoutSeconds;
 
@@ -270,7 +286,19 @@ public class OpenAiCompatibleClient
 
         _defaultTimeoutSeconds = options.DefaultTimeoutSeconds;
 
-        _httpClient = httpClient ?? new HttpClient
+        // CJ-P2-8: the production pipeline enforces the EgressGuard provider
+        // allowlist before every send (including redirects; automatic
+        // redirects are disabled and verified manually instead). The internal
+        // test seam (httpClient != null) stays exactly as it was.
+        ProductionPipeline = httpClient is null
+            ? EgressGuardDelegatingHandler.TryCreateGuard(
+                    _baseUrl, options.AdditionalAllowedEndpoints) is { } guard
+                ? new EgressGuardDelegatingHandler(guard)
+                    { InnerHandler = new HttpClientHandler { AllowAutoRedirect = false } }
+                : (HttpMessageHandler)new HttpClientHandler { AllowAutoRedirect = false }
+            : null;
+
+        _httpClient = httpClient ?? new HttpClient(ProductionPipeline!, disposeHandler: true)
         {
             Timeout = TimeSpan.FromSeconds(_defaultTimeoutSeconds)
         };

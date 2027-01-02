@@ -186,7 +186,15 @@ public sealed class ModelsApiClient : IDisposable
         _apiKey = apiKey;
         _hardTimeout = TimeSpan.FromSeconds(hardTimeoutSeconds);
 
-        _httpClient = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: true);
+        // CJ-P2-8: when no explicit test handler is injected (the production
+        // path always goes through the public ctor with handler == null), the
+        // pipeline enforces the EgressGuard provider allowlist — the client
+        // may only talk to its own configured base endpoint (from Settings),
+        // and redirects are verified against the same allowlist instead of
+        // being followed blindly. Explicit test handlers are untouched.
+        _httpClient = handler is null
+            ? CreateGuardedHandler(_baseUrl)
+            : new HttpClient(handler, disposeHandler: true);
         _httpClient.Timeout = _hardTimeout;
 
         if (!string.IsNullOrWhiteSpace(_apiKey))
@@ -194,6 +202,26 @@ public sealed class ModelsApiClient : IDisposable
             _httpClient.DefaultRequestHeaders.Authorization =
                 new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _apiKey);
         }
+    }
+
+    /// <summary>
+    /// CJ-P2-8: builds the production HTTP pipeline with EgressGuard
+    /// enforcement. The allowlist is exactly the configured base endpoint
+    /// (provider endpoints come from user Settings; that IS the configured
+    /// allowlist), so requests only ever leave for the endpoint the user
+    /// configured. Unparseable base URLs stay unguarded — the request then
+    /// fails at send time exactly as before (an empty/unconfigured baseUrl
+    /// never reaches the network anyway; see NotConfigured paths).
+    /// </summary>
+    private static HttpClient CreateGuardedHandler(string baseUrl)
+    {
+        HttpMessageHandler pipeline =
+            CloudJump.Brain.EgressGuardDelegatingHandler.TryCreateGuard(baseUrl, additionalAllowedEndpoints: null)
+                is { } guard
+            ? new CloudJump.Brain.EgressGuardDelegatingHandler(guard)
+                { InnerHandler = new HttpClientHandler { AllowAutoRedirect = false } }
+            : new HttpClientHandler { AllowAutoRedirect = false };
+        return new HttpClient(pipeline, disposeHandler: true);
     }
 
     /// <summary>
