@@ -21,13 +21,13 @@
 
 ## 1. Header
 
-**Last updated: 2027-01-02 00:10 ET**
+**Last updated: 2027-01-02 02:15 ET**
 
 | Field | Value |
 |---|---|
 | Project | CloudJump — voice-driven desktop automation (WinUI 3 app + planner + safety gate) |
 | Repo | `C:/Users/mbarn/cloudjump`, branch `main`, remote `github.com/mbarnes70/cloudjump` (PUBLIC) |
-| HEAD | `4f3c764` — local ahead of origin (push at next milestone) |
+| HEAD | `32c5eaa` + this doc commit — local ahead of origin (push at next milestone) |
 | Current version | **0.2.2** (csproj = single source of truth; ProductCode is version-derived). 0.2.1 superseded. |
 | Orchestrator | Hermes profile `local-model---boss` (this session's rules live in its MEMORY/skills) |
 | Worker roster | freellmapi-1/2/3 (full tasks), freellmapi-4 (light only, shares Qwen4 inference box), freellmapi-5 RETIRED. Kanban board: `hermes kanban --board cloudjump` |
@@ -80,16 +80,23 @@
   settle/pacing delays) COMMITTED `7c74616` (Voice.Tests 178/178, Actions.Tests
   71/71, both builds 0W/0E); t_872e7cac (CJ-P1-3 remainder: DoubleClick/RightClick +
   modifier chords, guard preserved) COMMITTED `4f3c764` (Input.Tests 132/132, 0W/0E).
-- **RUNNING:** t_391e4814 (freellmapi-3, Brain-side wiring of the new Input kinds:
-  double click / right click / again / next tab / press ctrl+s in PlannerSession +
-  InputPlanExecutor); t_54fff5ae (freellmapi-1, CJ-P2-8 EgressGuard wiring,
-  Safety+Brain+App); t_6872ea95 (freellmapi-2, CJ-P3-10 remainder UiaExporter shared
-  adapter — currently mid-edit, its file breaks in-tree builds until it lands).
-- **QUEUED:** t_9270fc7f (WIX1163, freellmapi-2 after t_6872ea95); t_d42cb618
-  (CJ-P2-13R Voice Job-Object/Detach-PID/silent-Crashed, freellmapi-4 — starting);
-  t_50972f37 (CJ-P2-2R scroll >6 absolute-fallback fix, freellmapi-3 after t_391e4814);
-  t_bd78085c (CJ-P2-5R GraphicsCaptureFrameSource codec-cache/pool-recreate, LIGHT,
-  freellmapi-1 after t_54fff5ae).
+- **Wave-5 commits (2027-01-02 01:40-02:10, orchestrator-verified):** t_54fff5ae
+  (CJ-P2-8 EgressGuard, Brain+App) COMMITTED `7ca891b` (Brain 298/298, App 271/271,
+  Safety 167/167, worktree gate); t_391e4814 (CJ-P1-3 follow-up Brain wiring)
+  COMMITTED `14aa2b2` (Brain 298/298); t_6872ea95 (CJ-P3-10 UiaExporter shared
+  adapter) COMMITTED `fb01d52` (Uia 52/52, 0W/0E); t_9270fc7f (WIX1163 managed
+  uninstall CA) COMMITTED `a2fbe70` (independent wix build x64+arm64 exit 0,
+  0 WIX1163); t_bd78085c (CJ-P2-5R Capture codec cache + pool recreate)
+  COMMITTED `32c5eaa` (Capture 112/112, 0W/0E).
+- **RUNNING:** t_d42cb618 (freellmapi-4, CJ-P2-13R Voice Job-Object/Detach-PID/
+  silent-Crashed — files in tree: WhisperServerManager.cs, ProcessJobObject.cs,
+  WhisperServerManagerTests.cs); t_50972f37 (freellmapi-3, CJ-P2-2R scroll >6 —
+  RealUIAPatternDriver.cs, ScrollLargeAmountTests.cs).
+- **QUEUED:** t_ebc7e90f (freellmapi-1, CJ-P1-3F chord symbol keys ctrl+=/ctrl+-
+  for zoom InstantCmds — discovered during t_391e4814 verification, pre-existing
+  gap). freellmapi-2 IDLE — no unfiled backlog remains; waits for the endgame
+  (full-solution gate + test MSI + VM test once the three tasks above close).
+- **Endgame readiness:** VM 192.168.5.79:5985 (WinRM) probed reachable 02:10 ET.
 - **Wave-3 commits (2027-01-01 ~22:00-22:25, orchestrator-verified):**
   t_60b4aa68 capture correctness batch COMMITTED `396cdc8` (Capture 112/112, 0W —
   CJ-P2-4 monitor RECT edge→extent, CJ-P2-6 gating threshold 32→6 configurable,
@@ -172,6 +179,10 @@
 
 ## 6. Recently closed (newest first — trim per section 8)
 
+- **2027-01-02 (02:10):** Wave 5 — five deliveries verified + committed: `7ca891b`
+  (EgressGuard), `14aa2b2` (Brain chord/click/Again wiring), `fb01d52` (UiaExporter
+  shared adapter), `a2fbe70` (WIX1163 managed CA), `32c5eaa` (Capture codec cache).
+  New follow-up filed: t_ebc7e90f (chord symbol keys). VM WinRM probed reachable.
 - **2027-01-02 (00:10):** t_f015129f committed `7c74616` (Voice 178/178, Actions
   71/71) and t_872e7cac committed `4f3c764` (Input 132/132) — verified in isolated
   worktree at HEAD+diff (sibling Uia WIP blocked in-tree builds); full Antigravity
