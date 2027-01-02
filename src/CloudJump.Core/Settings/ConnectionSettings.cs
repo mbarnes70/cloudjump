@@ -33,9 +33,13 @@ public sealed class ConnectionSettings
     public int TimeoutSeconds { get; set; } = 60;
 
     /// <summary>
-    /// TTS endpoint URL.
+    /// TTS endpoint URL. Empty/unset by default: TTS output is out of v1 scope
+    /// (DESIGN.md: "text only, no audio out"), and the old default pointed at
+    /// the whisper STT server, which cannot do text-to-speech — every
+    /// connection "Test" showed a false red. Unset = "not configured"
+    /// (neutral), never "Failed".
     /// </summary>
-    public string TtsEndpoint { get; set; } = "http://127.0.0.1:8080/v1";
+    public string TtsEndpoint { get; set; } = "";
 
     /// <summary>
     /// Last known connection test results.
@@ -103,4 +107,11 @@ public enum ConnectionStatus
 
     /// <summary>Connection failed.</summary>
     Failed,
+
+    /// <summary>
+    /// The service is optional and no endpoint is configured — a neutral
+    /// state, deliberately NOT <see cref="Failed"/> (red). TTS in v1 is the
+    /// motivating case: text-only product, so an unset TTS endpoint is normal.
+    /// </summary>
+    NotConfigured,
 }

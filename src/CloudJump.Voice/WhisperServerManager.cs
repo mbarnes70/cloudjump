@@ -154,6 +154,7 @@ public sealed class WhisperServerManager : IAsyncDisposable
     private IProcessHandle? _process;
     private volatile bool _disposed;
     private volatile bool _startInProgress;
+    private volatile bool _detached;
 
     /// <summary>Creates a manager over the production launcher (one client per manager).</summary>
     public WhisperServerManager(VoiceConfig config, IProcessLauncher? launcher = null, int pollIntervalMs = 200)
@@ -178,8 +179,23 @@ public sealed class WhisperServerManager : IAsyncDisposable
         }
     }
 
-    /// <summary>True once the health endpoint answered and the process is still running.</summary>
-    public bool IsReady { get; private set; }
+    /// <summary>
+    /// Backing flag for <see cref="IsReady"/>: set once the health endpoint
+    /// has answered. Readiness itself is computed (CJ-P2-13) so it can never
+    /// go stale — see <see cref="IsReady"/>.
+    /// </summary>
+    private volatile bool _ready;
+
+    /// <summary>
+    /// True when the health endpoint answered AND the server is actually still
+    /// alive. CJ-P2-13 (stale IsReady): readiness is computed on every read by
+    /// re-checking the live process handle, so a server that crashed or was
+    /// stopped after a successful start flips to false — a one-shot flag can
+    /// never keep reporting ready for a dead process. A detached manager (the
+    /// Test button leaves the server running for the session) keeps reporting
+    /// the last health result: it no longer owns the process to re-check.
+    /// </summary>
+    public bool IsReady => _ready && (_detached || !IsProcessGone);
 
     /// <summary>
     /// Detailed diagnostic from the last <see cref="StartAsync"/> attempt.
@@ -335,7 +351,11 @@ public sealed class WhisperServerManager : IAsyncDisposable
             if (await ProbeHealthAsync(cancellationToken).ConfigureAwait(false))
             {
                 _startInProgress = false;
-                IsReady = true;
+                // Adopt-or-start: if the process we spawned is already gone but
+                // something else healthy answers the port (the "adopt" case),
+                // readiness is port-based — do not tie it to the dead handle.
+                _detached |= IsProcessGone;
+                _ready = true;
                 LastStartFailure = null;
                 LastOutputTail = null;
                 return true;
@@ -348,7 +368,7 @@ public sealed class WhisperServerManager : IAsyncDisposable
             if (IsProcessGone)
             {
                 _startInProgress = false;
-                IsReady = false;
+                _ready = false;
                 var code = 0;
                 string tail = "";
                 lock (_gate)
@@ -368,7 +388,7 @@ public sealed class WhisperServerManager : IAsyncDisposable
             catch (OperationCanceledException)
             {
                 _startInProgress = false;
-                IsReady = false;
+                _ready = false;
                 LastStartFailure = "server start cancelled by caller.";
                 LastOutputTail = LastOutputCore();
                 return false;
@@ -378,7 +398,7 @@ public sealed class WhisperServerManager : IAsyncDisposable
         // Startup timeout elapsed without a healthy endpoint (or the caller
         // cancelled). Clear the in-flight flag so the next attempt is not poisoned.
         _startInProgress = false;
-        IsReady = false;
+        _ready = false;
         LastStartFailure = $"server did not answer /health within {_config.StartupTimeoutSeconds}s (model load in progress on a slow machine?).";
         LastOutputTail = LastOutputCore();
         return false;
@@ -446,7 +466,8 @@ public sealed class WhisperServerManager : IAsyncDisposable
             process.Dispose(); // kills the entire process tree
         }
 
-        IsReady = false;
+        _ready = false;
+        _detached = false;
     }
 
     /// <summary>
@@ -466,6 +487,10 @@ public sealed class WhisperServerManager : IAsyncDisposable
                 _process = null;
             }
             _startInProgress = false;
+            // The manager no longer owns the process, so IsReady's computed
+            // process check must not run against a null handle: mark detached
+            // and keep the last health result (the server keeps serving).
+            _detached = true;
         }
         // IsReady remains true (the server is still healthy on the port)
     }

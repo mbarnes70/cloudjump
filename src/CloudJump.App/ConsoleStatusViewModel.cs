@@ -10,7 +10,9 @@ public sealed class ConsoleStatusViewModel : INotifyPropertyChanged
     private bool _canCopyReplayPath;
     private string _settingsEndpoint = "http://192.168.5.70:8096/v1";
     private string _settingsModel = "qwen4-35b";
-    private string _settingsTtsEndpoint = "http://127.0.0.1:8080/v1";
+    // TTS is optional in v1 (text-only product): unset by default, shown as
+    // "not configured" (neutral) rather than failing red on Test.
+    private string _settingsTtsEndpoint = "";
 
     /// <summary>Bottom status line: session status, scrubbed error, replay path, elapsed.</summary>
     public string StatusLineText
