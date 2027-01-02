@@ -59,10 +59,19 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
     private uint _stagingHeight;
     private Vortice.DXGI.Format _stagingFormat;
     private Direct3D11CaptureFramePool? _framePool;
+    // Size the frame pool was last created/recreated with; compared against each
+    // incoming frame's ContentSize to detect a resolution/DPI change.
+    private Windows.Graphics.SizeInt32 _framePoolSize;
     private GraphicsCaptureSession? _session;
     private GraphicsCaptureItem? _item;
     private long _sequence;
     private bool _completed;
+    // WinRT wrapper around the D3D11 device, retained so the frame pool can be
+    // Recreate()d when the captured content size changes (DPI/resolution change).
+    private IDirect3DDevice? _direct3DDevice;
+    // JPEG encoder lookup is a fixed system enumeration — cache it once instead of
+    // enumerating every system codec on every frame (P2-5R fix: was per-frame).
+    private static readonly Lazy<ImageCodecInfo?> _jpegCodec = new(FindJpegCodec);
     private readonly object _lock = new();
 
     /// <summary>WinRT activation interop for creating a capture item from an HMONITOR.</summary>
@@ -167,12 +176,14 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
             Marshal.Release(itemPtr);
         }
 
+        _direct3DDevice = direct3DDevice;
         _framePool = Direct3D11CaptureFramePool.CreateFreeThreaded(
             direct3DDevice,
             DirectXPixelFormat.B8G8R8A8UIntNormalized,
             2,
             _item.Size);
         _framePool.FrameArrived += OnFrameArrived;
+        _framePoolSize = _item.Size;
         _session = _framePool.CreateCaptureSession(_item);
         _session.StartCapture();
     }
@@ -271,6 +282,26 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
                         _stagingWidth = desc.Width;
                         _stagingHeight = desc.Height;
                         _stagingFormat = desc.Format;
+                    }
+
+                    // Keep the frame pool's buffer size in sync with the captured
+                    // content size (monitor DPI/resolution change). Without Recreate
+                    // the pool keeps delivering frames at the stale initial size
+                    // (P2-5R fix: the pool was created once in Start()). Same _lock
+                    // discipline as the staging recreate; Recreate() keeps the
+                    // existing session and FrameArrived subscription intact. Skipped
+                    // after completion so a late frame never touches a disposed pool.
+                    var contentSize = frame.ContentSize;
+                    if (_framePool != null && !_completed
+                        && (_framePoolSize.Width != contentSize.Width
+                            || _framePoolSize.Height != contentSize.Height))
+                    {
+                        _framePool.Recreate(
+                            _direct3DDevice!,
+                            DirectXPixelFormat.B8G8R8A8UIntNormalized,
+                            2,
+                            contentSize);
+                        _framePoolSize = contentSize;
                     }
 
                     _context!.CopyResource(_staging!, tex);
@@ -376,10 +407,20 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
         };
     }
 
-    private static byte[] EncodeJpeg(Bitmap bmp)
+    /// <summary>
+    /// Locates the system JPEG encoder once (the enumeration is a fixed system
+    /// listing; re-running it per frame was pure overhead — P2-5R fix). Null when
+    /// no JPEG codec is installed; EncodeJpeg falls back to ImageFormat.Jpeg then.
+    /// </summary>
+    private static ImageCodecInfo? FindJpegCodec()
     {
         var encoders = ImageCodecInfo.GetImageEncoders();
-        var jpegCodec = Array.Find(encoders, e => e.MimeType == "image/jpeg");
+        return Array.Find(encoders, e => e.MimeType == "image/jpeg");
+    }
+
+    private static byte[] EncodeJpeg(Bitmap bmp)
+    {
+        var jpegCodec = _jpegCodec.Value;
         using var ms = new MemoryStream();
         if (jpegCodec != null)
         {
@@ -411,7 +452,9 @@ public sealed class GraphicsCaptureFrameSource : IFrameSource, IAsyncDisposable
 
         _session?.Dispose();
         _framePool?.Dispose();
+        _framePool = null;
         _item = null;
+        _direct3DDevice = null;
         lock (_lock)
         {
             _staging?.Dispose();
