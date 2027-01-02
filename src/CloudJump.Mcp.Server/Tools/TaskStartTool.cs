@@ -42,6 +42,10 @@ public sealed class TaskStartTool : IMcpTool
               "type": "string",
               "enum": ["dry-run", "background"],
               "description": "Session mode: dry-run (recording only) or background (real UIA execution). Drive mode is not supported in v1.0."
+            },
+            "target": {
+              "type": "string",
+              "description": "Optional target window: a decimal HWND or a process name (e.g. 'notepad'). Resolved once at session start and pinned; when omitted, the foreground window at session start is used. CJ-P2-16."
             }
           },
           "required": ["taskText", "mode"]
@@ -58,6 +62,7 @@ public sealed class TaskStartTool : IMcpTool
         // Parse arguments
         string taskText;
         string mode;
+        string? target = null; // CJ-P2-16: optional explicit target (HWND or process name)
 
         try
         {
@@ -81,6 +86,12 @@ public sealed class TaskStartTool : IMcpTool
                 ?? throw new ArgumentException("taskText is required");
             mode = arguments.GetProperty("mode").GetString()
                 ?? throw new ArgumentException("mode is required");
+            if (arguments.TryGetProperty("target", out var targetEl) &&
+                targetEl.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(targetEl.GetString()))
+            {
+                target = targetEl.GetString();
+            }
         }
         catch (Exception ex)
         {
@@ -129,7 +140,7 @@ public sealed class TaskStartTool : IMcpTool
 
         try
         {
-            var handle = _manager.StartSession(taskText, sessionMode, cancellationToken);
+            var handle = _manager.StartSession(taskText, sessionMode, target, cancellationToken);
             var result = new McpToolsCallResult
             {
                 Content = new[]
@@ -141,7 +152,8 @@ public sealed class TaskStartTool : IMcpTool
                         {
                             sessionId = handle.SessionId,
                             taskText = handle.TaskText,
-                            mode = handle.Mode.ToString()
+                            mode = handle.Mode.ToString(),
+                            target
                         })
                     }
                 }

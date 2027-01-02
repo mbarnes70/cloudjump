@@ -9,6 +9,8 @@ using CloudJump.Mcp.Session;
 using CloudJump.Safety;
 using CloudJump.Uia;
 
+using System.IO;
+
 namespace CloudJump.Mcp.Server;
 
 /// <summary>
@@ -61,15 +63,54 @@ public static class Program
     {
         try
         {
+            // CJ-P1-13: parse the real CLI surface. --endpoint/--model/--api-key-env/
+            // --timeout select a REAL planner; without --endpoint the fake dry-run
+            // planner is used (explicitly logged on stderr below).
+            McpHostArgs hostArgs;
+            try
+            {
+                hostArgs = McpHostArgsParser.Parse(args);
+            }
+            catch (ArgumentException ex)
+            {
+                Console.Error.WriteLine($"[cloudjump-mcp] argument error: {ex.Message}");
+                return 2;
+            }
+
+            IPlannerClient plannerClient;
+            PlannerConfig plannerConfig;
+            try
+            {
+                (plannerClient, plannerConfig) =
+                    McpHostArgsParser.BuildPlanner(hostArgs, Environment.GetEnvironmentVariable);
+            }
+            catch (ArgumentException ex)
+            {
+                Console.Error.WriteLine($"[cloudjump-mcp] planner config error: {ex.Message}");
+                return 2;
+            }
+
+            // CJ-P1-13: make the fake-vs-real planner choice explicit at startup
+            // (stderr only; never print API key values).
+            if (hostArgs.IsReal)
+            {
+                Console.Error.WriteLine(
+                    $"[cloudjump-mcp] planner: REAL openai-compatible endpoint={hostArgs.Endpoint} " +
+                    $"model={hostArgs.Model} api-key-env={(hostArgs.ApiKeyEnvVar ?? "(none)")} " +
+                    $"timeout={hostArgs.TimeoutSeconds}s");
+            }
+            else
+            {
+                Console.Error.WriteLine(
+                    "[cloudjump-mcp] planner: FAKE (dry-run/test path) — no --endpoint given. " +
+                    "Pass --endpoint <url> --model <name> [--api-key-env <VAR>] [--timeout <sec>] for a real planner.");
+            }
+
             var registry = new McpToolRegistry();
             registry.Register(new EchoTool());
             registry.Register(new FailTool());
 
-            // P6-4: Create the session manager with default configuration
-            // For production use, configure a real IPlannerClient (e.g., OpenAI-compatible endpoint)
             var safetyConfig = new SafetyConfig();
-            var plannerConfig = PlannerConfig.CreateFake();
-            var plannerClient = CreatePlannerClient(args);
 
             // P6-8: Try to create the real UIA adapter for Background mode execution
             // If unavailable (e.g., not on Windows), sessions fall back to dry-run mode
@@ -93,7 +134,16 @@ public static class Program
             // harness to prove host resilience, not exposed to real clients.
 
             var server = new McpServer(registry, ServerVersion);
-            await server.RunAsync(Console.In, Console.Out, default);
+
+            // CJ-P1-13: stdout carries ONLY JSON-RPC protocol messages. Grab the raw
+            // stdout stream reference for the protocol FIRST, then redirect Console.Out
+            // to stderr so ANY stray diagnostic write in this process (libraries, tool
+            // code, Console.WriteLine mistakes) lands on stderr instead of corrupting
+            // the JSON-RPC stream.
+            TextWriter protocolStdout = Console.Out;
+            Console.SetOut(Console.Error);
+
+            await server.RunAsync(Console.In, protocolStdout, default);
             return 0;
         }
         catch (Exception ex)
@@ -103,37 +153,5 @@ public static class Program
             Console.Error.WriteLine($"[cloudjump-mcp] fatal: {ex.GetType().Name}: {ex.Message}");
             return 1;
         }
-    }
-
-    /// <summary>
-    /// Creates a planner client. For production, configure an OpenAI-compatible endpoint.
-    /// For testing/development, uses a FakeProvider.
-    /// </summary>
-    private static IPlannerClient CreatePlannerClient(string[] args)
-    {
-        // Check for --endpoint or --base-url argument for real provider
-        string? baseUrl = null;
-        for (int i = 0; i < args.Length; i++)
-        {
-            if ((args[i] == "--endpoint" || args[i] == "--base-url") && i + 1 < args.Length)
-            {
-                baseUrl = args[i + 1];
-                break;
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(baseUrl))
-        {
-            var options = new OpenAiCompatibleClientOptions
-            {
-                BaseUrl = baseUrl,
-                DefaultTimeoutSeconds = 120
-            };
-            var client = new OpenAiCompatibleClient(options);
-            return new PlannerClientAdapter(client);
-        }
-
-        // Default to fake provider for testing
-        return new FakeProvider();
     }
 }

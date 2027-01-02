@@ -31,6 +31,11 @@ public sealed class McpSessionManager : IDisposable
     private readonly IInstantCommandMatcher? _instantMatcher;
     private readonly IUIAutomationAdapter? _adapter;
     private readonly IRawInputMonitor? _rawInputMonitor;
+
+    // CJ-P2-16: serializes the single-real-input-session check + session creation so
+    // two concurrent task.start calls cannot both pass the check.
+    private readonly object _backgroundGate = new();
+
     private bool _disposed;
 
     /// <summary>
@@ -69,12 +74,25 @@ public sealed class McpSessionManager : IDisposable
     /// </summary>
     /// <param name="taskText">The task to execute.</param>
     /// <param name="mode">Session mode (DryRun or Background). Drive mode is not allowed in v1.0.</param>
+    /// <param name="target">
+    /// CJ-P2-16: optional explicit target — a decimal HWND or a process name. Resolved
+    /// ONCE here (via <see cref="McpTargetResolver"/>) and pinned for the session's
+    /// lifetime for element resolution and root-window targeting. When null, the
+    /// foreground window at session start is captured once (the session is NOT
+    /// re-targeted on every action, and does not follow mid-task focus changes).
+    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The session handle with session ID.</returns>
-    /// <exception cref="ArgumentException">Thrown if mode is Drive (not allowed in v1.0).</exception>
+    /// <exception cref="ArgumentException">Thrown if mode is Drive (not allowed in v1.0) or the target cannot be resolved.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// CJ-P2-16: thrown when a second Background (real-input) session is requested while
+    /// one is already active — only ONE real-input session may drive the desktop at a
+    /// time. Dry-run sessions may run concurrently and are never rejected.
+    /// </exception>
     public SessionHandle StartSession(
         string taskText,
         SessionMode mode,
+        string? target = null,
         CancellationToken cancellationToken = default)
     {
         if (mode == SessionMode.Drive)
@@ -90,20 +108,49 @@ public sealed class McpSessionManager : IDisposable
         // session, releasing its handles.
         CleanupCompletedSessions();
 
+        // CJ-P2-16: resolve the caller-supplied target ONCE, at session start (fail fast
+        // with a clear error rather than silently targeting the foreground window).
+        IntPtr targetHwnd = target is not null ? McpTargetResolver.Resolve(target) : IntPtr.Zero;
+
         var sessionId = GenerateSessionId();
-        var session = new McpSession(
-            sessionId,
-            taskText,
-            mode,
-            _safetyConfig,
-            _plannerClient,
-            _plannerConfig,
-            _elementProvider,
-            _frameProvider,
-            _instantMatcher,
-            adapter: _adapter,
-            replayLogPath: null,
-            rawInputMonitor: _rawInputMonitor);
+
+        // CJ-P2-16: single-real-input-session enforcement lives in the manager (not the
+        // session): a second Background session while one is active is rejected. The
+        // check + creation are serialized so two concurrent task.start calls cannot both
+        // pass. Dry-run sessions may coexist freely.
+        McpSession session;
+        lock (_backgroundGate)
+        {
+            if (mode == SessionMode.Background)
+            {
+                foreach (var kvp in _sessions)
+                {
+                    if (kvp.Value.Mode == SessionMode.Background &&
+                        kvp.Value.State is not (SessionState.Completed or SessionState.Stopped or SessionState.Failed))
+                    {
+                        throw new InvalidOperationException(
+                            $"An active Background (real-input) session '{kvp.Key}' is already running. " +
+                            "Only ONE real-input session may drive the desktop at a time — stop it with task.stop " +
+                            "or wait for it to finish. Dry-run sessions may run concurrently.");
+                    }
+                }
+            }
+
+            session = new McpSession(
+                sessionId,
+                taskText,
+                mode,
+                _safetyConfig,
+                _plannerClient,
+                _plannerConfig,
+                _elementProvider,
+                _frameProvider,
+                _instantMatcher,
+                adapter: _adapter,
+                replayLogPath: null,
+                rawInputMonitor: _rawInputMonitor,
+                targetWindow: targetHwnd);
+        }
 
         _sessions[sessionId] = session;
 

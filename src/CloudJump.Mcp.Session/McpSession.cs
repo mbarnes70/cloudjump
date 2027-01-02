@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 using CloudJump.Actions;
 using CloudJump.Brain;
 using CloudJump.Brain.Planner;
-using CloudJump.Capture;
 using CloudJump.Core.Settings;
 using CloudJump.Input;
 using CloudJump.Protocol;
@@ -55,7 +54,6 @@ internal sealed class McpSessionWiringRecord
 public sealed class McpSession : IDisposable
 {
     private readonly SafetyService _safetyService;
-    private readonly CaptureService _captureService;
     private readonly PlannerSession _plannerSession;
     private readonly Task<PlannerSessionResult> _executionTask;
     private readonly CancellationTokenSource _cts = new();
@@ -76,7 +74,8 @@ public sealed class McpSession : IDisposable
         IUIAutomationAdapter? adapter = null,
         string? replayLogPath = null,
         IRawInputMonitor? rawInputMonitor = null,
-        McpSessionWiringRecord? wiringRecord = null)
+        McpSessionWiringRecord? wiringRecord = null,
+        IntPtr targetWindow = default)
     {
         Id = id;
         TaskText = taskText;
@@ -101,9 +100,8 @@ public sealed class McpSession : IDisposable
             sink: new RealInputSink(),
             gate: _safetyService);
 
-        // Create CaptureService with the safe default policy
-        var capturePolicy = new ExcludeListCapturePolicy(Array.Empty<string>());
-        _captureService = new CaptureService(capturePolicy);
+        // CJ-P2-16: the previously-constructed CaptureService here was dead weight —
+        // nothing ever read from it (only Dispose touched it) — so it is removed.
 
         // Create element and frame providers
         // For Background mode with adapter: use real executor and element provider
@@ -115,16 +113,23 @@ public sealed class McpSession : IDisposable
 
         if (mode == SessionMode.Background && adapter != null)
         {
-            // Background mode with real adapter: create real element provider and executor
-            // Use GetForegroundWindow as the target for element resolution
-            var elementProviderForReal = new McpElementProvider(adapter, () => GetForegroundWindow());
-            
+            // CJ-P2-16: resolve the target window ONCE at session start, not per action.
+            // When the caller supplied an explicit target (HWND or process name, resolved
+            // by McpSessionManager via McpTargetResolver) it is used directly; otherwise
+            // the foreground window AT SESSION START is captured. GetForegroundWindow() is
+            // deliberately NOT re-called at execution time: mid-task focus changes (e.g.
+            // the MCP client itself taking focus) must not silently retarget the session.
+            IntPtr hwnd = targetWindow != IntPtr.Zero ? targetWindow : GetForegroundWindow();
+            ResolvedTargetWindow = hwnd;
+
+            var elementProviderForReal = new McpElementProvider(adapter, () => hwnd);
+
             // Direct construction of InputPlanExecutor (public in CloudJump.Brain)
             var innerExecutor = new InputPlanExecutor(
                 adapter: adapter,
                 input: input,
-                rootWindowProvider: () => GetForegroundWindow());
-            
+                rootWindowProvider: () => hwnd);
+
             // Wrap with ActionDispatchExecutor to handle scroll/open without unfreezing.
             // GEM-P2-1: pass the session's InputService so drag / coordinate-input actions
             // work in Background sessions (previously threw "InputService not configured").
@@ -134,7 +139,7 @@ public sealed class McpSession : IDisposable
                 innerExecutor,
                 _safetyService,
                 adapter,
-                () => GetForegroundWindow(),
+                () => hwnd,
                 inputService: input);
             executorInputService = input;
             
@@ -200,6 +205,13 @@ public sealed class McpSession : IDisposable
     /// When the session was created.
     /// </summary>
     public DateTimeOffset CreatedAt { get; }
+
+    /// <summary>
+    /// CJ-P2-16: the target window resolved ONCE at session start — the caller-supplied
+    /// target (HWND or process name) when given, otherwise the foreground window at
+    /// session start. Zero for dry-run sessions (no real window targeting).
+    /// </summary>
+    public IntPtr ResolvedTargetWindow { get; }
 
     /// <summary>
     /// Current session state.
@@ -294,7 +306,6 @@ public sealed class McpSession : IDisposable
 
         _cts.Cancel();
         _safetyService.StopMonitoring();
-        _captureService.Dispose();
         _safetyService.Dispose();
         _cts.Dispose();
     }

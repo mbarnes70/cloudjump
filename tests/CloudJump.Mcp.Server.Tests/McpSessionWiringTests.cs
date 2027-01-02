@@ -212,6 +212,7 @@ public sealed class McpSessionWiringTests : IDisposable
         public string GetAutomationId(IUIElement element) => "";
 
         public long GetRuntimeIdAsLong(IUIElement element) => 0;
+        public int[] GetFullRuntimeId(IUIElement element) => Array.Empty<int>();
 
         public bool IsOffscreen(IUIElement element) => false;
 
