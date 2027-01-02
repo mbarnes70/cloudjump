@@ -29,6 +29,9 @@ public sealed class FakeInputSink : IInputSink
     public List<CoordinateSendInputsCall> CoordinateSendInputsCalls { get; } = new();
     public List<(IntPtr Hwnd, uint Vk, bool KeyUp)> PostedKeys { get; } = new();
 
+    /// <summary>CJ-P2-3: every WM_CHAR code unit posted (text typing path).</summary>
+    public List<(IntPtr Hwnd, ushort CodeUnit)> PostedChars { get; } = new();
+
     /// <summary>Every record ever sent (flattened), for tag assertions.</summary>
     public IReadOnlyList<SyntheticInputRecord> AllSentRecords =>
         SendInputsCalls.SelectMany(c => c.Records).ToList();
@@ -84,6 +87,15 @@ public sealed class FakeInputSink : IInputSink
         return new KeyScanResult((ushort)c);
     }
 
+    public KeyScanResult ScanKeyForTarget(char c, IntPtr targetWindow)
+    {
+        ScanKeyForTargetCalls.Add((c, targetWindow));
+        return ScanKey(c);
+    }
+
+    /// <summary>CJ-P3-9: records ScanKeyForTarget calls for assertions.</summary>
+    public List<(char Ch, IntPtr TargetWindow)> ScanKeyForTargetCalls { get; } = new();
+
     public bool VerifyWindowOwnership(IntPtr targetWindow, int x, int y) => OwnershipVerified;
 
     public bool IsElevatedWindow(IntPtr hwnd) => ElevatedWindow;
@@ -93,6 +105,14 @@ public sealed class FakeInputSink : IInputSink
         if (!PostSucceeds)
             return false;
         PostedKeys.Add((hwnd, vk, keyUp));
+        return true;
+    }
+
+    public bool PostCharToWindow(IntPtr hwnd, ushort codeUnit)
+    {
+        if (!PostSucceeds)
+            return false;
+        PostedChars.Add((hwnd, codeUnit));
         return true;
     }
 

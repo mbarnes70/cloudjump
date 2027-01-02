@@ -216,7 +216,11 @@ public class DrivePacingAndTaggingTests
         Assert.Equal(InputPathUsed.RawPost, result.Path);
         Assert.Empty(sink.SendInputsCalls);   // no SendInput at all in background mode
         Assert.Empty(sink.AllSentRecords);    // therefore no drive-tagged records
-        Assert.Equal(4, sink.PostedKeys.Count); // h down/up + i down/up
+        // CJ-P2-3: text characters go out as WM_CHAR, one per UTF-16 unit.
+        Assert.Equal(2, sink.PostedChars.Count);
+        Assert.Equal((ushort)'h', sink.PostedChars[0].CodeUnit);
+        Assert.Equal((ushort)'i', sink.PostedChars[1].CodeUnit);
+        Assert.Empty(sink.PostedKeys);        // no raw VK posts for plain text
     }
 
     private sealed class TestElement : IUIElement

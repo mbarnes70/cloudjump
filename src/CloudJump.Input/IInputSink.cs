@@ -50,6 +50,14 @@ public readonly struct KeyScanResult
 
     public bool NeedsShift => (Value & 0x100) != 0;
 
+    /// <summary>
+    /// CJ-P3-9: VkKeyScanEx bit 2/3 set = the character needs Ctrl and/or Alt
+    /// held (an AltGr character on European layouts). We never synthesize
+    /// Ctrl/Alt around a character, so callers must skip these rather than
+    /// type the wrong glyph.
+    /// </summary>
+    public bool NeedsCtrlAlt => (Value & 0x600) != 0;
+
     public KeyScanResult(ushort value) => Value = value;
 
     public static KeyScanResult Failure => new(0xFFFF);
@@ -85,10 +93,21 @@ public interface IInputSink
     bool AreGuardedModifiersDown();
 
     /// <summary>
-    /// VkKeyScanExW for one character on the foreground keyboard layout.
-    /// Use for punctuation and any non-alphanumeric character.
+    /// VkKeyScanExW for one character. Use for punctuation and any
+    /// non-alphanumeric character, and for control characters that are not
+    /// plain text. CJ-P3-9: prefer <see cref="ScanKeyForTarget"/> when a
+    /// target window is known — the layout of the TARGET window's thread,
+    /// not this calling thread's, is the honest mapping.
     /// </summary>
     KeyScanResult ScanKey(char c);
+
+    /// <summary>
+    /// CJ-P3-9: like <see cref="ScanKey"/> but maps using the keyboard
+    /// layout of the thread that owns <paramref name="targetWindow"/> (when
+    /// that thread can be resolved); falls back to the calling thread's
+    /// layout otherwise.
+    /// </summary>
+    KeyScanResult ScanKeyForTarget(char c, IntPtr targetWindow);
 
     /// <summary>
     /// WindowFromPoint check: true when the window at the given screen point
@@ -100,10 +119,22 @@ public interface IInputSink
     bool IsElevatedWindow(IntPtr hwnd);
 
     /// <summary>
-    /// Post a key down/up to the target's own window (background fallback).
-    /// keyUp=false posts WM_KEYDOWN, true posts WM_KEYUP.
+    /// Post a key down/up to the target's own window (background fallback,
+    /// non-character keys). keyUp=false posts WM_KEYDOWN, true posts
+    /// WM_KEYUP. CJ-P2-3: lParam carries the VK's scan code via
+    /// MapVirtualKey (repeat count 1, KF_UP on the up event) — some apps
+    /// reject lParam = 0 posts.
     /// </summary>
     bool PostKeyToWindow(IntPtr hwnd, uint vk, bool keyUp);
+
+    /// <summary>
+    /// CJ-P2-3: post ONE WM_CHAR carrying a UTF-16 code unit of the text
+    /// being typed. PostMessage can not change the target's keyboard state,
+    /// so VK_SHIFT key posts do not produce uppercase/'!'/'@' — WM_CHAR with
+    /// the final character does. Surrogate pairs are posted as two WM_CHAR
+    /// messages (one per code unit).
+    /// </summary>
+    bool PostCharToWindow(IntPtr hwnd, ushort codeUnit);
 
     /// <summary>Post a key-down-then-up pair via WM_KEYDOWN/WM_KEYUP to the window.</summary>
     bool PostKeyPair(IntPtr hwnd, uint vk);

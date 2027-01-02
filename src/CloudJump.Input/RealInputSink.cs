@@ -18,6 +18,9 @@ public sealed class RealInputSink : IInputSink
     private const uint KEYEVENTF_KEYUP = 0x0002;
     private const int WM_KEYDOWN = 0x0100;
     private const int WM_KEYUP = 0x0101;
+    private const int WM_CHAR = 0x0102; // CJ-P2-3: background text typing
+    private const uint MAPVK_VK_TO_VSC = 0;
+    private const int KF_UP = 0x8000; // lParam key-up flag (high bit of the word)
     private const int GA_ROOT = 2;
     private const uint TOKEN_QUERY = 0x0008;
     private const int PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -36,17 +39,21 @@ public sealed class RealInputSink : IInputSink
     private const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
     private const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
 
-    /// <summary>All eight modifier keys the drive-mode guard refuses on.</summary>
+    /// <summary>All eight modifier keys the drive-mode guard refuses on.
+    /// CJ-P3-9: 0x10 is the GENERIC VK_SHIFT (either physical Shift key) and
+    /// 0x11 the GENERIC VK_CONTROL — they are not left/right specific. The
+    /// left/right distinctions live in 0xA0-0xA5; we guard the generic pair
+    /// plus the explicit left/right Ctrl/Alt and Win keys.</summary>
     private static readonly uint[] GuardedModifiers =
     {
-        0x10, // LShift
-        0x11, // RShift
-        0xA2, // LCtrl
-        0xA3, // RCtrl
-        0xA4, // LAlt
-        0xA5, // RAlt
-        0x5B, // LWin
-        0x5C, // RWin
+        0x10, // VK_SHIFT (generic — either Shift key)
+        0x11, // VK_CONTROL (generic — either Ctrl key)
+        0xA2, // VK_LCONTROL
+        0xA3, // VK_RCONTROL
+        0xA4, // VK_LMENU (left Alt)
+        0xA5, // VK_RMENU (right Alt / AltGr)
+        0x5B, // VK_LWIN
+        0x5C, // VK_RWIN
     };
 
     // ===== P/Invoke =====
@@ -101,6 +108,9 @@ public sealed class RealInputSink : IInputSink
 
     [DllImport("user32.dll")]
     private static extern short VkKeyScanExW(char ch, IntPtr dwhkl, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKeyW(uint uCode, uint uMapType);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetKeyboardLayout(uint idThread);
@@ -212,20 +222,27 @@ public sealed class RealInputSink : IInputSink
         int vScreenLeft = GetSystemMetrics(76);   // SM_XVIRTUALSCREEN
         int vScreenTop = GetSystemMetrics(77);    // SM_YVIRTUALSCREEN
 
-        // Map to 0..65535 range
-        // Formula: (coord - origin) * 65535 / extent
-        int normX = vScreenWidth > 0
-            ? (int)(((long)(x - vScreenLeft) * 65535) / vScreenWidth)
-            : 0;
-        int normY = vScreenHeight > 0
-            ? (int)(((long)(y - vScreenTop) * 65535) / vScreenHeight)
-            : 0;
+        return (NormalizeToRange(x, vScreenLeft, vScreenWidth),
+                NormalizeToRange(y, vScreenTop, vScreenHeight));
+    }
 
-        // Clamp to valid range
-        normX = Math.Clamp(normX, 0, 65535);
-        normY = Math.Clamp(normY, 0, 65535);
-
-        return (normX, normY);
+    /// <summary>
+    /// CJ-P3-8: maps one axis from pixel space to the 0..65535 range that
+    /// MOUSEEVENTF_ABSOLUTE expects. Divides by <c>extent - 1</c>, NOT
+    /// extent: pixel indices run 0..extent-1, so the right/bottom pixel must
+    /// normalize to exactly 65535 (dividing by extent clipped 65535 to 65534
+    /// and mis-landed clicks by up to one pixel). Degenerate extents (&lt;= 1)
+    /// normalize to 0.
+    /// </summary>
+    /// <param name="coord">Pixel coordinate (may be negative for monitors left/above the origin).</param>
+    /// <param name="origin">Screen-space origin of the range (SM_XVIRTUALSCREEN / SM_YVIRTUALSCREEN).</param>
+    /// <param name="extent">Pixel extent of the range (SM_CXVIRTUALSCREEN / SM_CYVIRTUALSCREEN).</param>
+    internal static int NormalizeToRange(int coord, int origin, int extent)
+    {
+        if (extent <= 1)
+            return 0;
+        int norm = (int)(((long)(coord - origin) * 65535) / (extent - 1));
+        return Math.Clamp(norm, 0, 65535);
     }
 
     /// <summary>
@@ -289,8 +306,31 @@ public sealed class RealInputSink : IInputSink
 
     public KeyScanResult ScanKey(char c)
     {
-        // GetKeyboardLayout(0) = layout of the calling thread's foreground window.
-        IntPtr layout = GetKeyboardLayout(0);
+        // CJ-P3-9: GetKeyboardLayout(0) returns the CALLING thread's layout —
+        // it knows nothing about any "foreground window". Prefer
+        // ScanKeyForTarget when the target window is known.
+        return ScanKeyForTarget(c, IntPtr.Zero);
+    }
+
+    /// <summary>
+    /// CJ-P3-9: maps a character using the keyboard layout of the thread that
+    /// OWNS the target window (GetWindowThreadProcessId → GetKeyboardLayout),
+    /// falling back to the calling thread's layout when the thread cannot be
+    /// resolved. AltGr characters (Ctrl/Alt bits set by VkKeyScanExW) are
+    /// surfaced via <see cref="KeyScanResult.NeedsCtrlAlt"/> so callers can
+    /// skip them instead of typing the wrong glyph.
+    /// </summary>
+    public KeyScanResult ScanKeyForTarget(char c, IntPtr targetWindow)
+    {
+        IntPtr layout = IntPtr.Zero;
+        if (targetWindow != IntPtr.Zero)
+        {
+            uint threadId = GetWindowThreadProcessId(targetWindow, out _);
+            if (threadId != 0)
+                layout = GetKeyboardLayout(threadId);
+        }
+        if (layout == IntPtr.Zero)
+            layout = GetKeyboardLayout(0); // calling thread's layout (fallback)
         short raw = VkKeyScanExW(c, layout, 0);
         return new KeyScanResult((ushort)raw);
     }
@@ -323,13 +363,33 @@ public sealed class RealInputSink : IInputSink
         return targetIntegrity > 0 && targetIntegrity > ownIntegrity;
     }
 
+    /// <summary>
+    /// CJ-P2-3: builds the WM_KEYDOWN/WM_KEYUP lParam: repeat count 1,
+    /// scan code from MapVirtualKey (some apps reject lParam = 0 posts),
+    /// KF_UP set on the key-up event.
+    /// </summary>
+    internal static IntPtr BuildKeyLParam(uint vk, bool keyUp)
+    {
+        uint scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+        uint lParam = 1u | (scan << 16);
+        if (keyUp)
+            lParam |= (uint)KF_UP << 16; // KF_UP lives in the HIGH word → lParam bit 31
+        return new IntPtr(unchecked((nint)lParam));
+    }
+
     public bool PostKeyToWindow(IntPtr hwnd, uint vk, bool keyUp)
     {
         int msg = keyUp ? WM_KEYUP : WM_KEYDOWN;
         IntPtr wParam = new IntPtr((int)vk);
-        // lParam encodes repeat count/scancode/extended flags; zero is safe
-        // for synthesized key events (no hardware scan code available).
-        return PostMessageW(hwnd, msg, wParam, IntPtr.Zero);
+        return PostMessageW(hwnd, msg, wParam, BuildKeyLParam(vk, keyUp));
+    }
+
+    /// <summary>CJ-P2-3: one WM_CHAR with a UTF-16 code unit — text typing
+    /// must carry the final character because PostMessage cannot change the
+    /// target's keyboard state (VK_SHIFT posts are invisible to it).</summary>
+    public bool PostCharToWindow(IntPtr hwnd, ushort codeUnit)
+    {
+        return PostMessageW(hwnd, WM_CHAR, new IntPtr(unchecked((int)(ushort)codeUnit)), IntPtr.Zero);
     }
 
     public bool PostKeyPair(IntPtr hwnd, uint vk)

@@ -250,7 +250,8 @@ public sealed class InputService
             : InputResult.Fail(InputFailReason.Unsupported, $"Scroll pattern failed: {r.Error ?? "unknown"}");
     }
 
-    /// <summary>Per-character raw typing: paced, capped, shift-aware, ownership-verified.</summary>
+    /// <summary>Per-character raw typing: paced, capped, WM_CHAR for text
+    /// characters (CJ-P2-3), ownership-verified.</summary>
     private async Task<InputResult> BackgroundTypeTextAsync(InputRequest request, CancellationToken ct)
     {
         string text = request.Text!;
@@ -274,28 +275,32 @@ public sealed class InputService
             return InputResult.Fail(InputFailReason.OwnershipCheckFailed,
                 "WindowFromPoint does not resolve to the target window; raw post refused");
 
+        // CJ-P2-3: PostMessage cannot change the target thread's keyboard
+        // state, so synthesizing VK_SHIFT around a VK never produced 'A',
+        // '!', '@'. Text characters are therefore posted as WM_CHAR with the
+        // UTF-16 code unit (surrogate pairs as two messages); only non-text
+        // control characters still go through the WM_KEYDOWN/UP path, which
+        // now carries a proper scan-code lParam.
         int skipped = 0;
         int pacedMs = 0;
         for (int i = 0; i < text.Length; i++)
         {
             ct.ThrowIfCancellationRequested();
             char c = text[i];
-            KeyScanResult scan = _sink.ScanKey(c);
-            if (!scan.Success)
-            {
-                skipped++;
-                continue;
-            }
             bool ok;
-            if (scan.NeedsShift)
+            bool isTextChar = !char.IsControl(c) || c is '\r' or '\n' or '\t';
+            if (isTextChar)
             {
-                ok = _sink.PostKeyToWindow(request.TargetWindow, VK_SHIFT, keyUp: false)
-                     && _sink.PostKeyToWindow(request.TargetWindow, scan.VirtualKey, keyUp: false)
-                     && _sink.PostKeyToWindow(request.TargetWindow, scan.VirtualKey, keyUp: true)
-                     && _sink.PostKeyToWindow(request.TargetWindow, VK_SHIFT, keyUp: true);
+                ok = _sink.PostCharToWindow(request.TargetWindow, c);
             }
             else
             {
+                KeyScanResult scan = _sink.ScanKeyForTarget(c, request.TargetWindow);
+                if (!scan.Success || scan.NeedsCtrlAlt)
+                {
+                    skipped++;
+                    continue;
+                }
                 ok = _sink.PostKeyToWindow(request.TargetWindow, scan.VirtualKey, keyUp: false)
                      && _sink.PostKeyToWindow(request.TargetWindow, scan.VirtualKey, keyUp: true);
             }
@@ -544,7 +549,9 @@ public sealed class InputService
             ct.ThrowIfCancellationRequested();
             char c = text[i];
             KeyScanResult scan = _sink.ScanKey(c);
-            if (!scan.Success)
+            // CJ-P3-9: AltGr characters (Ctrl/Alt bits set by VkKeyScanEx) are
+            // not typeable by synthetic Shift-wrapping — skipping is honest.
+            if (!scan.Success || scan.NeedsCtrlAlt)
             {
                 skipped++;
                 continue;

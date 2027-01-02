@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Drawing;
 using System.Reflection;
 using CloudJump.Uia;
@@ -28,15 +29,19 @@ namespace CloudJump.Input;
 /// </summary>
 public sealed class RealUIAPatternDriver : IUIAPatternDriver
 {
-    private static readonly Dictionary<PatternKind, int> PatternIds = new()
-    {
-        [PatternKind.Invoke] = InvokePattern,
-        [PatternKind.Value] = ValuePattern,
-        [PatternKind.ExpandCollapse] = ExpandCollapsePattern,
-        [PatternKind.SelectionItem] = SelectionItemPattern,
-        [PatternKind.Toggle] = TogglePattern,
-        [PatternKind.Scroll] = ScrollPattern,
-    };
+    /// <summary>CJ-P3-11: ConcurrentDictionary — static caches are shared
+    /// across concurrent MCP sessions and must be safe to read/write in
+    /// parallel.</summary>
+    private static readonly ConcurrentDictionary<PatternKind, int> PatternIds =
+        new(new Dictionary<PatternKind, int>
+        {
+            [PatternKind.Invoke] = InvokePattern,
+            [PatternKind.Value] = ValuePattern,
+            [PatternKind.ExpandCollapse] = ExpandCollapsePattern,
+            [PatternKind.SelectionItem] = SelectionItemPattern,
+            [PatternKind.Toggle] = TogglePattern,
+            [PatternKind.Scroll] = ScrollPattern,
+        });
 
     // UIA pattern property IDs (must match the public UIA_*PatternId constants).
     private const int InvokePattern = 10000;
@@ -247,19 +252,17 @@ public sealed class RealUIAPatternDriver : IUIAPatternDriver
     /// keep the reflective resolution off the hot path.</summary>
     private sealed class FieldHandleField
     {
-        private static readonly Dictionary<Type, PropertyInfo?> _propCache = new();
-        private static readonly Dictionary<Type, FieldInfo?> _fieldCache = new();
+        // CJ-P3-11: ConcurrentDictionary — shared across concurrent MCP sessions.
+        private static readonly ConcurrentDictionary<Type, PropertyInfo?> _propCache = new();
+        private static readonly ConcurrentDictionary<Type, FieldInfo?> _fieldCache = new();
 
         public object GetNativeElement(IUIElement element)
         {
             Type type = element.GetType();
 
             // Current shape: public NativeElement property (typed COM element).
-            if (!_propCache.TryGetValue(type, out PropertyInfo? prop))
-            {
-                prop = type.GetProperty("NativeElement", BindingFlags.Public | BindingFlags.Instance);
-                _propCache[type] = prop;
-            }
+            PropertyInfo? prop = _propCache.GetOrAdd(type,
+                t => t.GetProperty("NativeElement", BindingFlags.Public | BindingFlags.Instance));
             if (prop is not null)
             {
                 object? native = prop.GetValue(element);
@@ -270,11 +273,8 @@ public sealed class RealUIAPatternDriver : IUIAPatternDriver
             // Legacy shape: private '_element' field on the NativeHandle.
             object handle = element.NativeHandle;
             Type handleType = handle.GetType();
-            if (!_fieldCache.TryGetValue(handleType, out FieldInfo? field))
-            {
-                field = handleType.GetField("_element", BindingFlags.Instance | BindingFlags.NonPublic);
-                _fieldCache[handleType] = field;
-            }
+            FieldInfo? field = _fieldCache.GetOrAdd(handleType,
+                t => t.GetField("_element", BindingFlags.Instance | BindingFlags.NonPublic));
             if (field is null)
                 throw new InvalidOperationException(
                     $"Could not resolve a native UIA element on {type.Name} (no 'NativeElement' property, no '_element' field on {handleType.Name}).");
