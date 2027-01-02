@@ -58,14 +58,237 @@ public class WhisperServerDownloaderTests : IDisposable
         Assert.False(WhisperServerDownloader.IsServerPresentAndValid(_dir));
     }
 
+    /// <summary>
+    /// Writes a valid extraction manifest for every file currently in <paramref name="dir"/>
+    /// (mirrors what WriteExtractionManifest produces after a real DownloadAsync).
+    /// </summary>
+    private static void WriteManifestForDir(string dir)
+    {
+        var manifest = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (string file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+        {
+            string relative = Path.GetRelativePath(dir, file).Replace('\\', '/');
+            byte[] data = File.ReadAllBytes(file);
+            manifest[relative] = WhisperServerCatalog.HashHex(data);
+        }
+        string json = System.Text.Json.JsonSerializer.Serialize(manifest);
+        File.WriteAllText(Path.Combine(dir, WhisperServerDownloader.ExtractionManifestFileName), json);
+    }
+
     [Fact]
-    public void IsServerPresentAndValid_ReturnsTrue_WhenExePresentAndNonEmpty()
+    public void IsServerPresentAndValid_ReturnsTrue_WhenExePresentWithValidManifest()
     {
         Directory.CreateDirectory(_dir);
         string exePath = Path.Combine(_dir, WhisperServerCatalog.ExpectedExeName);
         File.WriteAllBytes(exePath, new byte[] { 1, 2, 3 });
+        WriteManifestForDir(_dir);
 
         Assert.True(WhisperServerDownloader.IsServerPresentAndValid(_dir));
+    }
+
+    [Fact]
+    public async Task IsServerPresentAndValid_ReturnsTrue_AfterFullDownload()
+    {
+        // End-to-end: a successful DownloadAsync must leave an install that
+        // IsServerPresentAndValid accepts.
+        byte[] exePayload = new byte[128];
+        Random.Shared.NextBytes(exePayload);
+        byte[] zipData = CreateZipWithExe(exePayload);
+        var testInfo = WhisperServerCatalog.Server with { Sha256 = ComputeSha256Hex(zipData), DownloadUrl = "placeholder://replaced" };
+        using var server = new FakeHttpServer((ctx, ct) => FakeHttpServer.ServeBytesAsync(ctx, zipData, ct));
+        testInfo = testInfo with { DownloadUrl = new Uri(server.BaseAddress, "server.zip").ToString() };
+        using var http = new HttpClient();
+        using var downloader = new WhisperServerDownloader(http, ownsClient: false);
+
+        await downloader.DownloadAsync(testInfo, _dir);
+
+        Assert.True(WhisperServerDownloader.IsServerPresentAndValid(_dir));
+    }
+
+    [Fact]
+    public void IsServerPresentAndValid_ReturnsFalse_WhenExePresentButManifestMissing()
+    {
+        // CJ-P2-14: legacy 0.2.x installs (exe present, no manifest) must be treated
+        // as UNVERIFIED so the caller re-downloads/re-extracts.
+        Directory.CreateDirectory(_dir);
+        File.WriteAllBytes(Path.Combine(_dir, WhisperServerCatalog.ExpectedExeName), new byte[] { 1, 2, 3 });
+
+        Assert.False(WhisperServerDownloader.IsServerPresentAndValid(_dir));
+    }
+
+    [Fact]
+    public void IsServerPresentAndValid_ReturnsFalse_WhenExeTampered()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllBytes(Path.Combine(_dir, WhisperServerCatalog.ExpectedExeName), new byte[] { 1, 2, 3 });
+        WriteManifestForDir(_dir);
+
+        // Tamper AFTER the manifest was written.
+        File.WriteAllBytes(Path.Combine(_dir, WhisperServerCatalog.ExpectedExeName), new byte[] { 9, 9, 9, 9 });
+
+        Assert.False(WhisperServerDownloader.IsServerPresentAndValid(_dir));
+    }
+
+    [Fact]
+    public void IsServerPresentAndValid_ReturnsFalse_WhenManifestEntryFileMissing()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllBytes(Path.Combine(_dir, WhisperServerCatalog.ExpectedExeName), new byte[] { 1, 2, 3 });
+        File.WriteAllBytes(Path.Combine(_dir, "libgcc_s_seh-1.dll"), new byte[] { 0x4D, 0x5A });
+        WriteManifestForDir(_dir);
+
+        File.Delete(Path.Combine(_dir, "libgcc_s_seh-1.dll"));
+
+        Assert.False(WhisperServerDownloader.IsServerPresentAndValid(_dir));
+    }
+
+    [Fact]
+    public void IsServerPresentAndValid_ReturnsFalse_WhenManifestCorrupt()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllBytes(Path.Combine(_dir, WhisperServerCatalog.ExpectedExeName), new byte[] { 1, 2, 3 });
+        File.WriteAllText(Path.Combine(_dir, WhisperServerDownloader.ExtractionManifestFileName), "{ not json !!!");
+
+        Assert.False(WhisperServerDownloader.IsServerPresentAndValid(_dir));
+    }
+
+    [Fact]
+    public void IsServerPresentAndValid_ReturnsFalse_WhenManifestHasTraversalEntry()
+    {
+        // A tampered manifest must not be able to vouch for files outside the directory.
+        Directory.CreateDirectory(_dir);
+        File.WriteAllBytes(Path.Combine(_dir, WhisperServerCatalog.ExpectedExeName), new byte[] { 1, 2, 3 });
+        string outsideFile = Path.Combine(Path.GetTempPath(), $"cloudjump-traversal-{Guid.NewGuid():N}.txt");
+        File.WriteAllBytes(outsideFile, new byte[] { 0xEE });
+        try
+        {
+            string relativeOutside = Path.GetRelativePath(_dir, outsideFile).Replace('\\', '/');
+            string manifestJson = System.Text.Json.JsonSerializer.Serialize(
+                new Dictionary<string, string>
+                {
+                    [WhisperServerCatalog.ExpectedExeName] = WhisperServerCatalog.HashHex(new byte[] { 1, 2, 3 }),
+                    [relativeOutside] = WhisperServerCatalog.HashHex(new byte[] { 0xEE })
+                });
+            File.WriteAllText(Path.Combine(_dir, WhisperServerDownloader.ExtractionManifestFileName), manifestJson);
+
+            Assert.False(WhisperServerDownloader.IsServerPresentAndValid(_dir));
+        }
+        finally
+        {
+            try { File.Delete(outsideFile); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task Download_WritesManifest_CoveringAllExtractedFiles()
+    {
+        byte[] exePayload = new byte[64];
+        Random.Shared.NextBytes(exePayload);
+        byte[] zipData = CreateZipWithExe(exePayload);
+        var testInfo = WhisperServerCatalog.Server with { Sha256 = ComputeSha256Hex(zipData), DownloadUrl = "placeholder://replaced" };
+        using var server = new FakeHttpServer((ctx, ct) => FakeHttpServer.ServeBytesAsync(ctx, zipData, ct));
+        testInfo = testInfo with { DownloadUrl = new Uri(server.BaseAddress, "server.zip").ToString() };
+        using var http = new HttpClient();
+        using var downloader = new WhisperServerDownloader(http, ownsClient: false);
+
+        await downloader.DownloadAsync(testInfo, _dir);
+
+        string manifestPath = Path.Combine(_dir, WhisperServerDownloader.ExtractionManifestFileName);
+        Assert.True(File.Exists(manifestPath));
+        var manifest = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(
+            File.ReadAllText(manifestPath));
+        Assert.NotNull(manifest);
+        Assert.Equal(2, manifest!.Count);
+        Assert.Equal(WhisperServerCatalog.HashHex(exePayload), manifest["whisper-server.exe"]);
+        // Hashes must be lowercase hex.
+        Assert.Matches(new System.Text.RegularExpressions.Regex("^[0-9a-f]{64}$"), manifest["whisper-server.exe"]);
+        Assert.Matches(new System.Text.RegularExpressions.Regex("^[0-9a-f]{64}$"), manifest["libgcc_s_seh-1.dll"]);
+    }
+
+    [Fact]
+    public async Task Download_IncludesSeededRuntimeDlls_InManifest()
+    {
+        // Seeded VC++ runtime DLLs (trusted bundle copies) must be covered by the manifest.
+        byte[] exePayload = new byte[64];
+        Random.Shared.NextBytes(exePayload);
+        byte[] zipData = CreateZipWithExe(exePayload);
+        var testInfo = WhisperServerCatalog.Server with { Sha256 = ComputeSha256Hex(zipData), DownloadUrl = "placeholder://replaced" };
+        using var server = new FakeHttpServer((ctx, ct) => FakeHttpServer.ServeBytesAsync(ctx, zipData, ct));
+        testInfo = testInfo with { DownloadUrl = new Uri(server.BaseAddress, "server.zip").ToString() };
+        using var http = new HttpClient();
+        using var downloader = new WhisperServerDownloader(http, ownsClient: false);
+
+        using var bundle = new TempDir();
+        byte[] dllBytes = { 0x4D, 0x5A, 0x01 };
+        File.WriteAllBytes(Path.Combine(bundle.Path, "MSVCP140.dll"), dllBytes);
+
+        await downloader.DownloadAsync(testInfo, _dir, bundleDirectory: bundle.Path);
+
+        var manifest = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(
+            File.ReadAllText(Path.Combine(_dir, WhisperServerDownloader.ExtractionManifestFileName)));
+        Assert.NotNull(manifest);
+        Assert.True(manifest!.ContainsKey("MSVCP140.dll"));
+        Assert.Equal(WhisperServerCatalog.HashHex(dllBytes), manifest["MSVCP140.dll"]);
+        Assert.True(WhisperServerDownloader.IsServerPresentAndValid(_dir));
+    }
+
+    // --- Zip-slip hardening tests (CJ-P2-14) ---
+
+    private static byte[] CreateZipWithMaliciousEntry(string entryFullName)
+    {
+        using var ms = new MemoryStream();
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var exeEntry = zip.CreateEntry(WhisperServerCatalog.ExpectedExeName);
+            using (var es = exeEntry.Open()) es.Write(new byte[] { 1, 2, 3 });
+            var evilEntry = zip.CreateEntry(entryFullName);
+            using (var vs = evilEntry.Open()) vs.Write(new byte[] { 0xDE, 0xAD });
+        }
+        return ms.ToArray();
+    }
+
+    private static async Task RunDownloadAsync(string dir, byte[] zipData)
+    {
+        var testInfo = WhisperServerCatalog.Server with
+        {
+            Sha256 = ComputeSha256Hex(zipData),
+            DownloadUrl = "placeholder://replaced"
+        };
+        using var server = new FakeHttpServer((ctx, ct) => FakeHttpServer.ServeBytesAsync(ctx, zipData, ct));
+        testInfo = testInfo with { DownloadUrl = new Uri(server.BaseAddress, "server.zip").ToString() };
+        using var http = new HttpClient();
+        using var downloader = new WhisperServerDownloader(http, ownsClient: false);
+        await downloader.DownloadAsync(testInfo, dir);
+    }
+
+    [Fact]
+    public async Task Download_RelativeTraversalEntry_Throws_AndWritesNothingOutside()
+    {
+        byte[] zipData = CreateZipWithMaliciousEntry(@"..\evil.exe");
+        string outsideTarget = Path.GetFullPath(Path.Combine(_dir, "..", "evil.exe"));
+
+        await Assert.ThrowsAsync<IOException>(() => RunDownloadAsync(_dir, zipData));
+
+        Assert.False(File.Exists(outsideTarget));
+        Assert.False(File.Exists(Path.Combine(_dir, "evil.exe")));
+    }
+
+    [Fact]
+    public async Task Download_AbsolutePathEntry_Throws_AndWritesNothingOutside()
+    {
+        byte[] zipData = CreateZipWithMaliciousEntry("C:/evil.exe");
+        // entry name after prefix-strip is rooted → must be rejected outright
+        await Assert.ThrowsAsync<IOException>(() => RunDownloadAsync(_dir, zipData));
+
+        Assert.False(File.Exists(@"C:\evil.exe"));
+    }
+
+    [Fact]
+    public async Task Download_NestedTraversalEntry_Throws()
+    {
+        byte[] zipData = CreateZipWithMaliciousEntry(@"sub/../../evil.exe");
+        await Assert.ThrowsAsync<IOException>(() => RunDownloadAsync(_dir, zipData));
+        Assert.False(File.Exists(Path.GetFullPath(Path.Combine(_dir, "..", "evil.exe"))));
     }
 
     [Fact]

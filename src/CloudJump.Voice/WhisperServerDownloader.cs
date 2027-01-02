@@ -111,6 +111,11 @@ public sealed class WhisperServerDownloader : IDisposable
             var effectiveBundleDir = bundleDirectory ?? Path.Combine(AppContext.BaseDirectory, "whisper");
             SeedVcRuntimeDlls(effectiveBundleDir, destinationDirectory);
 
+            // 3b. Write the per-file hash manifest AFTER seeding so the seeded VC++ runtime
+            // DLLs are covered too: they are trusted bundle copies, and including them in the
+            // manifest means IsServerPresentAndValid also detects tampering with them.
+            WriteExtractionManifest(destinationDirectory);
+
             // 4. Verify the EXE was extracted
             if (!File.Exists(finalExePath))
             {
@@ -244,12 +249,23 @@ public sealed class WhisperServerDownloader : IDisposable
             if (relative.Length == 0)
                 continue;
 
-            // Path-traversal guard: never write outside the destination.
-            if (Path.IsPathRooted(relative) || relative.Split('/').Contains(".."))
+            string targetPath = Path.Combine(destinationDirectory, relative);
+
+            // Zip-slip hardening: resolve the target to its full path and require it to
+            // stay inside the destination directory. Path.Combine returns the second
+            // argument unchanged when it is rooted (e.g. "C:/evil.exe"), so absolute
+            // entries and ".." traversal both fail the containment check below.
+            string fullDestination = Path.GetFullPath(destinationDirectory);
+            if (!fullDestination.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
+                fullDestination += Path.DirectorySeparatorChar;
+            string fullTarget = Path.GetFullPath(targetPath);
+            if (Path.IsPathRooted(relative) ||
+                !fullTarget.StartsWith(fullDestination, StringComparison.OrdinalIgnoreCase))
+            {
                 throw new IOException(
                     $"ZIP entry '{entry.FullName}' attempts a path traversal; refusing to extract.");
+            }
 
-            string targetPath = Path.Combine(destinationDirectory, relative);
             string? targetDir = Path.GetDirectoryName(targetPath);
             if (!string.IsNullOrEmpty(targetDir))
                 Directory.CreateDirectory(targetDir);
@@ -286,8 +302,64 @@ public sealed class WhisperServerDownloader : IDisposable
     }
 
     /// <summary>
-    /// True when the server executable already exists on disk with the right hash.
-    /// Checks the EXE file specifically (not the ZIP).
+    /// Name of the per-file hash manifest written next to the extracted binaries.
+    /// Maps relative file paths (forward-slash separated) to lowercase SHA-256 hex.
+    /// </summary>
+    public const string ExtractionManifestFileName = "extraction-manifest.json";
+
+    /// <summary>
+    /// Writes <see cref="ExtractionManifestFileName"/> into <paramref name="destinationDirectory"/>,
+    /// covering every file currently in that directory tree (relative path -> lowercase SHA-256).
+    /// The manifest itself and any leftover download temp file are excluded.
+    /// Call AFTER seeding so bundle-staged VC++ runtime DLLs are covered by the manifest too.
+    /// </summary>
+    private static void WriteExtractionManifest(string destinationDirectory)
+    {
+        string manifestPath = Path.Combine(destinationDirectory, ExtractionManifestFileName);
+        var manifest = new SortedDictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (string file in Directory.EnumerateFiles(destinationDirectory, "*", SearchOption.AllDirectories))
+        {
+            string fullPath = Path.GetFullPath(file);
+            if (string.Equals(fullPath, Path.GetFullPath(manifestPath), StringComparison.OrdinalIgnoreCase))
+                continue; // the manifest never hashes itself
+            if (file.EndsWith(".zip.tmp", StringComparison.OrdinalIgnoreCase))
+                continue; // leftover download temp (should not exist, but never trust it)
+
+            string relative = Path.GetRelativePath(destinationDirectory, fullPath).Replace('\\', '/');
+            manifest[relative] = ComputeFileSha256Hex(fullPath);
+        }
+
+        string json = System.Text.Json.JsonSerializer.Serialize(
+            manifest,
+            new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+
+        // Atomic-ish write: temp file then replace, so a crash mid-write never leaves
+        // a truncated manifest that would look like a "missing entry" later.
+        string tempManifest = manifestPath + ".tmp";
+        File.WriteAllText(tempManifest, json);
+        File.Move(tempManifest, manifestPath, overwrite: true);
+    }
+
+    /// <summary>
+    /// Computes the lowercase hex SHA-256 of a file on disk.
+    /// </summary>
+    private static string ComputeFileSha256Hex(string filePath)
+    {
+        using var stream = new FileStream(
+            filePath, FileMode.Open, FileAccess.Read, FileShare.Read, CopyBufferSize, useAsync: false);
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(stream, hash);
+        return WhisperServerCatalog.ToHex(hash);
+    }
+
+    /// <summary>
+    /// True when the server install in <paramref name="destinationDirectory"/> is verified:
+    /// the EXE exists AND the extraction manifest exists AND every manifest entry re-hashes
+    /// to its recorded SHA-256. A missing manifest (e.g. pre-manifest 0.2.x installs) is
+    /// treated as UNVERIFIED and returns false so the caller re-downloads/re-extracts —
+    /// that is intentional: the whole point is to detect tampering in the user-writable
+    /// extraction directory.
     /// </summary>
     public static bool IsServerPresentAndValid(string destinationDirectory)
     {
@@ -297,18 +369,53 @@ public sealed class WhisperServerDownloader : IDisposable
             return false;
         }
 
+        string manifestPath = Path.Combine(destinationDirectory, ExtractionManifestFileName);
+        if (!File.Exists(manifestPath))
+        {
+            return false; // no manifest = unverified install
+        }
+
         try
         {
-            // We can't easily verify the EXE's hash without knowing it.
-            // Instead, we verify that the EXE exists and is non-empty,
-            // and that the ZIP was verified before extraction (guaranteed by DownloadAsync).
-            // For a more thorough check, we'd need to store the EXE's hash separately.
-            // For now, existence + non-empty is sufficient as a "present" check.
-            var fileInfo = new FileInfo(path);
-            return fileInfo.Length > 0;
+            var manifest = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(
+                File.ReadAllText(manifestPath));
+            if (manifest is null || manifest.Count == 0)
+                return false;
+
+            // The EXE itself must be covered by the manifest.
+            if (!manifest.ContainsKey(WhisperServerCatalog.ExpectedExeName))
+                return false;
+
+            string fullDestination = Path.GetFullPath(destinationDirectory);
+            if (!fullDestination.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
+                fullDestination += Path.DirectorySeparatorChar;
+
+            foreach (var (relative, expected) in manifest)
+            {
+                string targetPath = Path.Combine(destinationDirectory, relative);
+                string fullTarget = Path.GetFullPath(targetPath);
+
+                // A tampered manifest must not be able to point us at arbitrary files.
+                if (Path.IsPathRooted(relative) ||
+                    !fullTarget.StartsWith(fullDestination, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                if (!File.Exists(fullTarget))
+                    return false; // manifest entry missing on disk
+
+                string actual = ComputeFileSha256Hex(fullTarget);
+                if (!string.Equals(actual, expected, StringComparison.Ordinal))
+                    return false; // hash mismatch — tampered or corrupt
+            }
+
+            return true;
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                                   or System.Text.Json.JsonException)
         {
+            // Unreadable/corrupt manifest or file = unverified.
             return false;
         }
     }
@@ -322,6 +429,12 @@ public sealed class WhisperServerDownloader : IDisposable
     ///    files that shipped in the downloaded ZIP)
     /// Missing source DLLs are silently skipped — the download path must not
     /// become fail-closed.
+    ///
+    /// Manifest note: in the DownloadAsync flow this runs BEFORE WriteExtractionManifest,
+    /// so any DLLs seeded here are included in the extraction manifest and are therefore
+    /// tamper-checked by IsServerPresentAndValid like every other extracted file. (They
+    /// are trusted installer/bundle copies, but including them costs nothing and closes
+    /// the same tampering hole.)
     /// </summary>
     /// <param name="bundleDirectory">The app's bundle directory (e.g. AppContext.BaseDirectory + "\\whisper"). Can be null.</param>
     /// <param name="destinationDirectory">The extraction directory where the ZIP was unpacked.</param>
