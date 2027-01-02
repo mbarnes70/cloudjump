@@ -270,7 +270,23 @@
                             <CheckBox x:Name="KillSwitchEnabledCheck" Content="Kill Switch Enabled" IsChecked="True"
                                       Checked="OnSafetyToggleChanged" Unchecked="OnSafetyToggleChanged" />
                         </StackPanel>
-                    <!-- Update Check (stub, off by default) -->
+                        <!-- User#5 (t_d7ddaa4b): the former "Test confirmation"
+                             button, relabelled and moved OUT of the Run/Stop
+                             cluster. It is a demo of the confirmation popup —
+                             nothing is ever sent — and still exercises the real
+                             ConfirmationGate (OnTestConfirmation). -->
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Button x:Name="TestConfirmButton" Content="Preview confirmation popup" MinWidth="170"
+                                    Click="OnTestConfirmation" VerticalAlignment="Center"
+                                    ToolTipService.ToolTip="Demo only: opens a sample 'Send test email?' confirmation popup (20 s countdown) through the real ConfirmationGate. Nothing is sent." />
+                            <CheckBox x:Name="AutoProceedCheck" Content="Auto-proceed on timeout"
+                                      IsChecked="True" VerticalAlignment="Center"
+                                      ToolTipService.ToolTip="When checked, the confirmation popup auto-Allows on expiry; unchecked auto-Denies (SafetyConfig.CountdownAutoProceeds)." />
+                        </StackPanel>
+                        <TextBlock Foreground="#FF888888" FontSize="12" TextWrapping="Wrap"
+                                   Text="Preview confirmation popup is a demo of the confirmation pill — it exercises the real safety gate but never sends, deletes or pays anything."
+                                   ToolTipService.ToolTip="Nothing is sent by the preview; it only shows what a real confirmation looks like." />
+                        <!-- Update Check (stub, off by default) -->
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <CheckBox x:Name="UpdateCheckEnabledCheck" Content="Check for updates"
                                   IsChecked="False" VerticalAlignment="Center"
@@ -281,6 +297,23 @@
                                 Click="OnCheckNowClicked"
                                 ToolTipService.ToolTip="Immediately check for available updates." />
                     </StackPanel>
+
+                        <!-- User#1 (t_d7ddaa4b): onboarding + data controls.
+                             "Show tour" re-runs onboarding without touching data;
+                             "Reset app data…" is destructive (deletes
+                             %APPDATA%\CloudJump and %LOCALAPPDATA%\CloudJump,
+                             then restarts the app, so the onboarding shows again). -->
+                        <StackPanel Spacing="6" BorderBrush="#FF444444" BorderThickness="0,1,0,0" Padding="0,6,0,0">
+                            <TextBlock Text="Onboarding &amp; data:" Foreground="#FF888888" FontSize="12" />
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Button x:Name="ShowTourButton" Content="Show tour" MinWidth="90"
+                                        Click="OnOnboardingClicked" VerticalAlignment="Center"
+                                        ToolTipService.ToolTip="Re-run the onboarding tour. Your settings and data are kept." />
+                                <Button x:Name="ResetDataButton" Content="Reset app data…" MinWidth="120"
+                                        Click="OnResetAppDataClicked" VerticalAlignment="Center"
+                                        ToolTipService.ToolTip="DESTRUCTIVE: deletes ALL CloudJump settings and data (%APPDATA%\CloudJump and %LOCALAPPDATA%\CloudJump), then restarts the app so onboarding shows again. You will be asked to confirm." />
+                            </StackPanel>
+                        </StackPanel>
                     </StackPanel>
                 </StackPanel>
             </ScrollViewer>
@@ -318,12 +351,6 @@
                     <Button x:Name="StopButton" Content="Stop" MinWidth="64"
                             Click="OnStopClicked" VerticalAlignment="Top" IsEnabled="False"
                             ToolTipService.ToolTip="Cancels the in-flight dry-run session." />
-                    <Button x:Name="TestConfirmButton" Content="Test confirmation" MinWidth="100"
-                            Click="OnTestConfirmation" VerticalAlignment="Top"
-                            ToolTipService.ToolTip="Opens a sample confirmation popup (20 s countdown) through the real ConfirmationGate." />
-                    <CheckBox x:Name="AutoProceedCheck" Content="Auto-proceed on timeout"
-                              IsChecked="True" VerticalAlignment="Center" Margin="6,0,0,0"
-                              ToolTipService.ToolTip="When checked, the confirmation popup auto-Allows on expiry; unchecked auto-Denies (SafetyConfig.CountdownAutoProceeds)." />
                 </StackPanel>
                 <!-- FB-19: one-line how-to-give-tasks pointer (visible hint near the
                      task input; complements the TaskInput placeholder). -->

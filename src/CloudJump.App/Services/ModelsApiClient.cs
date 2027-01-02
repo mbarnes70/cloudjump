@@ -48,6 +48,13 @@ public sealed class ConnectionTestResult
     public static ConnectionTestResult Success() => new() { IsConnected = true, Status = ConnectionStatus.Connected };
 
     public static ConnectionTestResult Failure(string error, ConnectionStatus status) => new() { IsConnected = false, Error = error, Status = status };
+
+    /// <summary>
+    /// Neutral "service optional / endpoint unset" result (t_3aa15ceb fix 2):
+    /// deliberately NOT <see cref="ConnectionStatus.Failed"/> so an unconfigured
+    /// optional service (TTS in v1) never paints the connection dot red.
+    /// </summary>
+    public static ConnectionTestResult NotConfigured(string message) => new() { IsConnected = false, Error = null, Status = ConnectionStatus.NotConfigured };
 }
 
 /// <summary>

@@ -870,8 +870,36 @@ namespace CloudJump.App
                     return;
                 }
 
+                // t_3aa15ceb fix 1: "Enable Voice" ALSO runs the STT health
+                // check — the SAME /health + transcription probe the Test
+                // button uses (shared SttHealthCheck helper) — and lights the
+                // STT dot green/red immediately, so the user gets real
+                // feedback instead of a silent server.
+                VoiceStatusLabel.Text = "voice: health check…";
+                VoiceComposition.TryParseLoopbackPort(settings.Voice.SttEndpoint, out var sttPort, out _);
+                var sttTarget = new Uri($"http://127.0.0.1:{sttPort}/");
+                var modelFileName = WhisperModelCatalog.Get(
+                    settings.Voice.Model == WhisperModel.Turbo ? "turbo" : "small").FileName;
+                var check = await SttHealthCheck.CheckAsync(sttTarget, modelFileName);
+                _uiQueue.TryEnqueue(() =>
+                {
+                    if (check.IsHealthy)
+                    {
+                        SetSttEndpointDot(SttEndpointStatus, healthy: true, detail: "transcription OK (auto-checked on enable)");
+                    }
+                    else
+                    {
+                        SetSttEndpointDot(SttEndpointStatus, healthy: false, detail: check.Error ?? "unhealthy");
+                    }
+                });
+                if (!check.IsHealthy)
+                {
+                    BootLog.Info($"[voice] enable health check flagged a problem: {Scrub(check.Error ?? "unknown")}");
+                }
+
                 _voice = composition;
                 composition.Session.TranscriptReady += OnVoiceTranscriptReady;
+
                 composition.Ptt.Held += () => DispatcherQueue.TryEnqueue(() =>
                     VoiceStatusLabel.Text = "voice: ● listening");
                 composition.Ptt.Released += () => DispatcherQueue.TryEnqueue(() =>
@@ -1636,7 +1664,11 @@ namespace CloudJump.App
                 var ttsEndpoint = TtsEndpointBox.Text.Trim();
                 if (string.IsNullOrWhiteSpace(ttsEndpoint))
                 {
-                    result = ConnectionTestResult.Failure("TTS endpoint not configured", ConnectionStatus.Failed);
+                    // t_3aa15ceb fix 2: TTS is optional in v1 (text-only product,
+                    // DESIGN.md) — an unset endpoint is "not configured" (neutral),
+                    // never a red "Failed". The old default pointed at the whisper
+                    // STT server, which 404'd on TTS and showed false red.
+                    result = ConnectionTestResult.NotConfigured("TTS is not configured (optional in v1 — text only).");
                 }
                 else
                 {
@@ -1715,42 +1747,11 @@ namespace CloudJump.App
             }
 
             // Helper: transcription probe (posts a 1-second silence WAV to /v1/audio/transcriptions).
+            // t_3aa15ceb fix 1: this is now a thin delegate to the SHARED
+            // SttHealthCheck.ProbeTranscriptionAsync in CloudJump.Voice — the
+            // exact logic "Enable Voice" runs — instead of a local copy.
             async Task<(bool Ok, string? Error)> ProbeTranscriptionAsync(Uri baseUrl, string modelFileName, CancellationToken ct)
-            {
-                try
-                {
-                    // 16 kHz mono 16-bit PCM, 1 second = 32000 samples = 64000 bytes.
-                    var wav = BuildSilenceWav16kHz16bitMono(1);
-                    using var content = new MultipartFormDataContent();
-                    content.Add(new ByteArrayContent(wav), "file", "silence.wav");
-                    content.Add(new StringContent(modelFileName), "model");
-                    content.Add(new StringContent("en"), "language");
-
-                    // Reuse the loopback client factory + guard.
-                    using var client = LoopbackHttpClientFactory.Create(baseUrl);
-                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    cts.CancelAfter(TimeSpan.FromSeconds(60)); // transcription can take ~10-30s on slow VMs
-                    using var request = new HttpRequestMessage(HttpMethod.Post, WhisperEndpoints.Transcriptions) { Content = content };
-                    using var response = await client.SendAsync(request, cts.Token).ConfigureAwait(false);
-
-                    if (response.IsSuccessStatusCode)
-                    {
-                        var json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                        return (WhisperSttClient.ExtractTextField(json) != null, null);
-                    }
-
-                    var errBody = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                    return (false, $"HTTP {(int)response.StatusCode}: {Scrub(errBody)}");
-                }
-                catch (TaskCanceledException)
-                {
-                    return (false, "transcription probe timed out (model load or inference took >60s).");
-                }
-                catch (Exception ex)
-                {
-                    return (false, $"transcription probe failed: {Scrub(ex.Message)}");
-                }
-            }
+                => await SttHealthCheck.ProbeTranscriptionAsync(baseUrl, modelFileName, "en", cancellationToken: ct);
 
             // Helper: auto-start bundled server + verify transcription, then detach.
             async Task<(bool Ok, string? Error)> AutoStartAndVerifyAsync(int port, string modelPath, string modelFileName, CancellationToken ct)
@@ -1887,45 +1888,10 @@ namespace CloudJump.App
             });
         }
 
-        /// <summary>
-        /// Builds a minimal 16 kHz mono 16-bit PCM WAV containing <paramref name="seconds"/> of silence.
-        /// </summary>
-        private static byte[] BuildSilenceWav16kHz16bitMono(int seconds)
-        {
-            int sampleRate = 16000;
-            int channels = 1;
-            int bitsPerSample = 16;
-            int bytesPerSample = bitsPerSample / 8;
-            int sampleCount = sampleRate * seconds;
-            int dataSize = sampleCount * channels * bytesPerSample;
-            int fileSize = 36 + dataSize; // RIFF header (12) + fmt chunk (24) + data chunk (8) + data
-
-            var bytes = new byte[fileSize];
-            using (var ms = new MemoryStream(bytes))
-            using (var bw = new BinaryWriter(ms))
-            {
-                // RIFF header
-                bw.Write(Encoding.ASCII.GetBytes("RIFF"));
-                bw.Write(fileSize - 8);
-                bw.Write(Encoding.ASCII.GetBytes("WAVE"));
-
-                // fmt chunk
-                bw.Write(Encoding.ASCII.GetBytes("fmt "));
-                bw.Write(16); // PCM fmt chunk size
-                bw.Write((short)1); // audio format = PCM
-                bw.Write((short)channels);
-                bw.Write(sampleRate);
-                bw.Write(sampleRate * channels * bytesPerSample); // byte rate
-                bw.Write((short)(channels * bytesPerSample)); // block align
-                bw.Write((short)bitsPerSample);
-
-                // data chunk
-                bw.Write(Encoding.ASCII.GetBytes("data"));
-                bw.Write(dataSize);
-                // silence = zero bytes (already zero-initialized)
-            }
-            return bytes;
-        }
+        // t_3aa15ceb: the private silence-WAV builder was removed here; the
+        // single implementation now lives in the shared
+        // CloudJump.Voice SttHealthCheck.BuildSilenceWav16kHz16bitMono (used by
+        // both the Test button and Enable Voice).
 
         /// <summary>
         /// Sets the STT-endpoint status dot (RM-0.2.0 D2): green when reachable,
@@ -1972,6 +1938,8 @@ namespace CloudJump.App
                 ConnectionStatus.Testing => (Microsoft.UI.Colors.Orange, "Testing…"),
                 ConnectionStatus.Failed => (Microsoft.UI.Colors.Red,
                     string.IsNullOrWhiteSpace(error) ? "Failed" : $"Failed: {error}"),
+                ConnectionStatus.NotConfigured => (Microsoft.UI.Colors.Gray,
+                    string.IsNullOrWhiteSpace(error) ? "Not configured (optional)" : error),
                 _ => (Microsoft.UI.Colors.Gray, "Not tested"),
             };
             dot.Foreground = new SolidColorBrush(fgColor);
@@ -2484,6 +2452,77 @@ namespace CloudJump.App
             // the user the explicit outcome they were waiting for.
             SetStatus($"Confirmation test: {summary}. No email was sent — this only exercises the gate.");
             BootLog.Info($"[confirm] test gate: {summary} (ShouldProceed={result.ShouldProceed}, TimedOut={result.TimedOut})");
+        }
+
+        // === User#1 (t_d7ddaa4b): "Reset app data" (destructive) ===
+
+        /// <summary>
+        /// Settings → Onboarding &amp; data → "Reset app data…". After an
+        /// explicit ContentDialog confirmation, deletes
+        /// %APPDATA%\CloudJump and %LOCALAPPDATA%\CloudJump (settings, models,
+        /// replay, runs) and restarts the app, so the next launch is a genuine
+        /// first run (IsFirstRun sees no settings.json → onboarding shows).
+        /// The uninstaller offers the same cleanup (D1, packaging/Product.wxs).
+        /// </summary>
+        private async void OnResetAppDataClicked(object sender, RoutedEventArgs e)
+        {
+            var root = Content.XamlRoot;
+            if (root is null)
+            {
+                return;
+            }
+
+            var confirm = new Microsoft.UI.Xaml.Controls.ContentDialog
+            {
+                XamlRoot = root,
+                Title = "Reset app data?",
+                Content = "This deletes ALL CloudJump settings and data "
+                    + "(%APPDATA%\\CloudJump and %LOCALAPPDATA%\\CloudJump — settings, "
+                    + "models, replay, runs). The app will restart and the onboarding "
+                    + "tour will show again. This cannot be undone.",
+                PrimaryButtonText = "Delete & restart",
+                CloseButtonText = "Cancel",
+                DefaultButton = Microsoft.UI.Xaml.Controls.ContentDialogButton.Close,
+            };
+            var choice = await confirm.ShowAsync();
+            if (choice != Microsoft.UI.Xaml.Controls.ContentDialogResult.Primary)
+            {
+                return;
+            }
+
+            var removed = UserDataReset.DeleteDataDirs();
+            BootLog.Info($"[reset] app data reset requested; deleted: {(removed.Count == 0 ? "(nothing)" : string.Join(", ", removed))}");
+
+            // Relaunch a fresh instance BEFORE exiting: SingleInstanceGuard's
+            // mutex would make an immediately-started instance bail out, so
+            // the relaunch is detached via cmd with a delay long enough for
+            // this instance's shutdown to release it. Best effort: if the
+            // relaunch fails, still exit (the user can start the app again).
+            try
+            {
+                var exe = System.Environment.ProcessPath;
+                if (!string.IsNullOrWhiteSpace(exe) && File.Exists(exe))
+                {
+                    var dir = System.IO.Path.GetDirectoryName(exe) ?? ".";
+                    // Detached launcher: wait ~6 s, then start the app.
+                    var launcher = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                        "cmd.exe",
+                        $"/C ping -n 7 127.0.0.1 >nul & start \"\" \"{exe}\"")
+                    {
+                        UseShellExecute = true,
+                        CreateNoWindow = true,
+                        WorkingDirectory = dir,
+                    });
+                    _ = launcher;
+                }
+            }
+            catch (Exception ex)
+            {
+                BootLog.Info($"[reset] relaunch failed: {Scrub(ex.Message)}");
+            }
+
+            StatusLine.Text = "App data reset — restarting…";
+            await ShutdownAsync();
         }
 
         private void OnPillCancel(object sender, RoutedEventArgs e)

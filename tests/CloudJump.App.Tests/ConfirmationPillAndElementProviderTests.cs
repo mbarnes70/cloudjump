@@ -158,6 +158,7 @@ public class ConfirmationPillAndElementProviderTests
         public string GetName(IUIElement element) => _inner.GetName(element);
         public string GetAutomationId(IUIElement element) => _inner.GetAutomationId(element);
         public long GetRuntimeIdAsLong(IUIElement element) => _inner.GetRuntimeIdAsLong(element);
+        public int[] GetFullRuntimeId(IUIElement element) => _inner.GetFullRuntimeId(element);
         public bool IsOffscreen(IUIElement element) => _inner.IsOffscreen(element);
         public bool HasInteractivePatterns(IUIElement element) => _inner.HasInteractivePatterns(element);
         public IReadOnlyList<IUIElement> GetChildren(IUIElement element) => _inner.GetChildren(element);
@@ -174,6 +175,7 @@ public class ConfirmationPillAndElementProviderTests
         public string GetName(IUIElement element) => "x";
         public string GetAutomationId(IUIElement element) => "";
         public long GetRuntimeIdAsLong(IUIElement element) => 0;
+        public int[] GetFullRuntimeId(IUIElement element) => Array.Empty<int>();
         public bool IsOffscreen(IUIElement element) => false;
         public bool HasInteractivePatterns(IUIElement element) => false;
         public IReadOnlyList<IUIElement> GetChildren(IUIElement element) => Array.Empty<IUIElement>();

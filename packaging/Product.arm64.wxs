@@ -79,6 +79,22 @@
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="ApplicationProgramsFolder" Name="CloudJump" />
     </StandardDirectory>
+    <!-- D1 (t_d7ddaa4b): user-data cleanup on uninstall.
+         The app's user data lives in %APPDATA%\CloudJump (settings.json,
+         boot log, capture exclusions) and %LOCALAPPDATA%\CloudJump (models,
+         replay, runs). Both are deliberately NOT part of the component tree,
+         so plain uninstalls leave them alone. When the user answers YES to
+         the uninstall prompt ("Delete CloudJump settings & data?"), the
+         REMOVEUSERDATA property is set and the RemoveUserData custom action
+         (below) deletes both directories — making the next install a true
+         first run (onboarding shows again). NO = data preserved (also the
+         behavior for silent uninstalls, which never see the prompt). -->
+    <StandardDirectory Id="AppDataFolder">
+      <Directory Id="AppDataCloudJumpDir" Name="CloudJump" />
+    </StandardDirectory>
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="LocalAppDataCloudJumpDir" Name="CloudJump" />
+    </StandardDirectory>
 
     <!-- Start-menu shortcut (part of MainFeature). -->
     <Component Id="StartMenuShortcutComponent" Guid="{1FCC7F5B-89E6-42BA-9CEB-4EA37AD48F54}" Directory="ApplicationProgramsFolder">
@@ -143,5 +159,40 @@
     <!-- Feature-tree wizard: welcome -> license -> feature selection
          (desktop shortcut is tickable here) -> confirm -> progress. -->
     <ui:WixUI Id="WixUI_FeatureTree" />
+
+    <!-- ================================================================
+         D1 (t_d7ddaa4b): uninstall-time "Delete CloudJump settings & data?"
+         prompt + conditional cleanup of the two user-data directories.
+
+         How it works:
+           1. UninstallDataPrompt — immediate VBScript custom action in the
+              INSTALL UI SEQUENCE (runs only for interactive uninstalls,
+              REMOVE="ALL"): asks "Delete CloudJump settings & data?" via
+              MsgBox. YES sets the public property REMOVEUSERDATA=1.
+              Silent uninstalls (/qn, /qb) skip the UI sequence entirely and
+              therefore never prompt — data is preserved (safe default).
+           2. SetRemoveUserDataCA — immediate, in the EXECUTE sequence,
+              REMOVEUSERDATA-conditioned: snapshots the two directory paths
+              into RemoveUserData.CustomActionData (deferred CAs can only
+              read CustomActionData).
+           3. RemoveUserData — deferred, per-user (Impersonate=yes),
+              REMOVEUSERDATA-conditioned, runs after RemoveFiles: deletes
+              %APPDATA%\CloudJump and %LOCALAPPDATA%\CloudJump (incl.
+              settings.json, models, replay, runs). Failures are ignored
+              (Return="ignore") so uninstall always completes.
+         -->
+    <CustomAction Id="UninstallDataPrompt" Script="vbscript" ScriptSourceFile="UninstallDataPrompt.vbs" Execute="immediate" Return="check" />
+    <SetProperty Id="RemoveUserData" Value="[AppDataFolder]CloudJump|[LocalAppDataFolder]CloudJump" Before="RemoveUserData" Sequence="execute" Condition="REMOVEUSERDATA" />
+    <CustomAction Id="RemoveUserData" Script="vbscript" ScriptSourceFile="UninstallDataCleanup.vbs" Execute="deferred" Impersonate="yes" Return="ignore" />
+
+    <InstallUISequence>
+      <!-- Only during uninstall; UI sequence = interactive uninstalls only. -->
+      <Custom Action="UninstallDataPrompt" Sequence="1450" Condition='REMOVE="ALL"' />
+    </InstallUISequence>
+    <InstallExecuteSequence>
+      <!-- Data cleanup runs near the end of uninstall, after the app's
+           files are gone (nothing holds handles on the data dirs). -->
+      <Custom Action="RemoveUserData" After="RemoveFiles" Condition='REMOVE="ALL" AND REMOVEUSERDATA' />
+    </InstallExecuteSequence>
   </Package>
 </Wix>
