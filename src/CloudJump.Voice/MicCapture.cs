@@ -170,6 +170,10 @@ public sealed class WinrtMicCapture : IMicCapture
         // WAVERR_STILLPLAYING (0x21)). The stop path retries unprepare until
         // the driver drains it.
         private const int WAVERR_STILLPLAYING = 0x21;
+        // MMSYSERR_HANDLEBUSY (mmsystem.h: #define MMSYSERR_HANDLEBUSY 0x25):
+        // the handle is temporarily busy (driver still processing); the stop
+        // path retries unprepare on this code too, same as STILLPLAYING.
+        private const int MMSYSERR_HANDLEBUSY = 0x25;
         private const int CALLBACK_FUNCTION = 0x00000003;
         // WAVE_MAPPER: Predefined device id meaning "the system default capture device".
         // Source: mmsystem.h - #define WAVE_MAPPER (-1) → 0xFFFFFFFF as uint.
@@ -184,6 +188,21 @@ public sealed class WinrtMicCapture : IMicCapture
         private readonly WaveInProc _waveInCallback; // kept alive for the P/Invoke callback
         private volatile bool _disposed;
         private volatile bool _isCapturing;
+        // CJ-P1-10 (clipping fix): drain mode. Set by StopInternal BEFORE
+        // _isCapturing goes false and BEFORE waveInStop/waveInReset. While
+        // draining, MM_WIM_DATA callbacks (including the reset-flushed buffers
+        // holding the tail of the utterance) are still EMITTED to subscribers,
+        // but never re-queued. The old code dropped every callback that
+        // arrived after _isCapturing went false — which is exactly what
+        // waveInReset produces — clipping the last ~100-800 ms of every
+        // recording.
+        private volatile bool _draining;
+        // CJ-P1-10 (use-after-free guard): count of OS capture callbacks
+        // currently executing. StopInternal waits (bounded) for this to reach
+        // zero after waveInReset and before unprepare/close/free, so no
+        // callback can touch the pinned headers or the PCM HGlobal buffers
+        // while they are being torn down.
+        private int _inFlightCallbacks;
         private IntPtr _waveInHandle = IntPtr.Zero;
         private WAVEHDR[] _headers = [];
         private IntPtr[] _bufferMemory = [];
@@ -364,40 +383,83 @@ public sealed class WinrtMicCapture : IMicCapture
     private void WaveInProcHandler(IntPtr hWaveIn, uint uMsg, IntPtr dwInstance, IntPtr dwParam1, IntPtr dwParam2)
         {
             if (uMsg != MM_WIM_DATA) return;
-            if (_disposed || !_isCapturing) return;
             if (dwParam1 == IntPtr.Zero) return;
 
-            // Snapshot the arrays once: StopInternal may swap in empty arrays
-            // concurrently; operating on one consistent snapshot is safe (a
-            // stale re-queue simply fails on the stopped handle and is ignored).
-            WAVEHDR[] headers = _headers;
-            IntPtr[] buffers = _bufferMemory;
-
-            WAVEHDR header = Marshal.PtrToStructure<WAVEHDR>(dwParam1);
-            int index = (int)header.dwUser;
-            if (index < 0 || index >= buffers.Length || buffers[index] == IntPtr.Zero) return;
-
-            int recorded = header.dwBytesRecorded;
-            if (recorded < 0 || recorded > ChunkSizeBytes) recorded = ChunkSizeBytes;
-            byte[] pcm = new byte[recorded];
-            if (recorded > 0)
-            {
-                Marshal.Copy(buffers[index], pcm, 0, recorded);
-            }
-
+            // CJ-P1-10 (use-after-free guard): register this callback as
+            // IN-FLIGHT before touching any state the stop path frees.
+            // StopInternal waits (bounded) for the counter to reach zero
+            // after waveInReset and before unprepare/close/free, so the
+            // snapshots below can never be torn out from under a running
+            // callback. The cheap message checks above are safe before the
+            // increment: they touch no shared state.
+            Interlocked.Increment(ref _inFlightCallbacks);
             try
             {
-                OnAudioCaptured?.Invoke(new ReadOnlyMemory<byte>(pcm));
-            }
-            catch
-            {
-                // A subscriber error must never crash the OS callback thread.
-            }
+                // After Dispose the object (and its buffers) may already be
+                // gone; subscribers are detached by then, so dropping is the
+                // safe choice. (VoiceSession disposes via Stop() first, which
+                // drains and emits the tail BEFORE _disposed is set here.)
+                if (_disposed) return;
 
-            // Re-queue the buffer so the device keeps streaming. If the handle was
-            // stopped/closed in the meantime this simply fails and we stop.
-            int headerSize = Marshal.SizeOf<WAVEHDR>();
-            _ = waveInAddBuffer(_waveInHandle, ref headers[index], headerSize);
+                // CJ-P1-10 (clipping fix): EMIT during the stop drain as
+                // well. waveInReset fires MM_WIM_DATA for every queued
+                // buffer — including the partially filled one holding the
+                // tail of the utterance — but StopInternal sets
+                // _isCapturing=false BEFORE calling reset. The old
+                // `_isCapturing == false => drop` check threw that tail away
+                // (the last ~100-800 ms of every recording was clipped).
+                bool capturing = _isCapturing;
+                bool draining = _draining;
+                if (!capturing && !draining) return;
+
+                // Snapshot the arrays once: StopInternal may swap in empty
+                // arrays concurrently; operating on one consistent snapshot
+                // is safe.
+                WAVEHDR[] headers = _headers;
+                IntPtr[] buffers = _bufferMemory;
+
+                WAVEHDR header = Marshal.PtrToStructure<WAVEHDR>(dwParam1);
+                int index = (int)header.dwUser;
+                if (index < 0 || index >= buffers.Length || buffers[index] == IntPtr.Zero) return;
+
+                int recorded = header.dwBytesRecorded;
+                if (recorded < 0 || recorded > ChunkSizeBytes) recorded = ChunkSizeBytes;
+                byte[] pcm = new byte[recorded];
+                if (recorded > 0)
+                {
+                    // Copy into managed memory BEFORE invoking subscribers:
+                    // the native buffer must never escape this callback.
+                    Marshal.Copy(buffers[index], pcm, 0, recorded);
+                }
+
+                try
+                {
+                    OnAudioCaptured?.Invoke(new ReadOnlyMemory<byte>(pcm));
+                }
+                catch
+                {
+                    // A subscriber error must never crash the OS callback thread.
+                }
+
+                // CJ-P1-10: re-queue ONLY while actively capturing and not
+                // draining. The old code re-queued unconditionally — even
+                // after stop had begun — racing waveInClose with a buffer
+                // add on a stopping/closing device. The fresh _draining
+                // re-check right before the call narrows the race window to
+                // the nanoseconds between check and call; a stray re-queue
+                // that still sneaks through simply fails on the stopped
+                // handle (ignored), and the unprepare retry loop in
+                // StopInternal covers the resulting header state.
+                if (capturing && !_draining && !_disposed)
+                {
+                    int headerSize = Marshal.SizeOf<WAVEHDR>();
+                    _ = waveInAddBuffer(_waveInHandle, ref headers[index], headerSize);
+                }
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _inFlightCallbacks);
+            }
         }
 
     public void Stop()
@@ -416,8 +478,17 @@ public sealed class WinrtMicCapture : IMicCapture
     /// </summary>
         private void StopInternal()
         {
+            // CJ-P1-10: enter drain mode BEFORE _isCapturing goes false and
+            // before waveInStop/waveInReset, so reset-flushed buffers (which
+            // carry the tail of the utterance) are still emitted but never
+            // re-queued.
+            _draining = true;
             _isCapturing = false;
-            if (_waveInHandle == IntPtr.Zero) return;
+            if (_waveInHandle == IntPtr.Zero)
+            {
+                _draining = false;
+                return;
+            }
 
             _ = waveInStop(_waveInHandle);
             // GEM-P0-1: waveInReset returns every buffer still queued with the
@@ -425,13 +496,23 @@ public sealed class WinrtMicCapture : IMicCapture
             // prepared/queued when we unprepare and close below.
             _ = waveInReset(_waveInHandle);
 
+            // CJ-P1-10 (use-after-free guard): the reset-flushed MM_WIM_DATA
+            // callbacks run on OS threads and may still be in flight when
+            // waveInReset returns. Wait (bounded) for the in-flight counter
+            // to reach zero BEFORE unprepare/close/free below, so no callback
+            // can touch the pinned headers or the PCM HGlobal buffers while
+            // they are being torn down. The old code relied on waveInClose's
+            // internal drain, which is not guaranteed across drivers.
+            WaitForInFlightCallbacks();
+
             int headerSize = Marshal.SizeOf<WAVEHDR>();
             // Unconditionally unprepare all headers to avoid use-after-free from in-flight
             // OS callbacks. Ignore MMSYSERR_INVALHDR: some buffers may already be unprepared.
-            // Retry on WAVERR_STILLPLAYING while the driver is still draining a
-            // buffer (Reset/Stop complete asynchronously); give up after ~0.5 s
-            // rather than spinning forever — waveInClose below will also wait
-            // for in-flight callbacks.
+            // Retry on WAVERR_STILLPLAYING / MMSYSERR_HANDLEBUSY while the driver is still
+            // draining a buffer (Reset/Stop complete asynchronously; a buffer
+            // re-queued by a callback that raced the drain check can land
+            // here); give up after ~0.5 s rather than spinning forever —
+            // waveInClose below will also wait for in-flight callbacks.
             foreach (ref WAVEHDR header in _headers.AsSpan())
             {
                 int rc;
@@ -439,12 +520,12 @@ public sealed class WinrtMicCapture : IMicCapture
                 do
                 {
                     rc = waveInUnprepareHeader(_waveInHandle, ref header, headerSize);
-                    if (rc != WAVERR_STILLPLAYING) break;
+                    if (rc != WAVERR_STILLPLAYING && rc != MMSYSERR_HANDLEBUSY) break;
                     attempts++;
                     if (attempts > 50) break;
                     Thread.Sleep(10);
                 }
-                while (rc == WAVERR_STILLPLAYING);
+                while (rc == WAVERR_STILLPLAYING || rc == MMSYSERR_HANDLEBUSY);
             }
 
             _ = waveInClose(_waveInHandle);
@@ -464,7 +545,28 @@ public sealed class WinrtMicCapture : IMicCapture
             }
             _bufferMemory = [];
             _headers = [];
+
+            // Teardown complete: leave drain mode. Any stray callback that
+            // still fires (device closed — should not happen) sees
+            // !capturing && !draining and drops.
+            _draining = false;
         }
+
+    /// <summary>
+    /// CJ-P1-10: bounded spin waiting for in-flight OS capture callbacks to
+    /// finish (~2 s cap; in practice the counter hits zero within one
+    /// buffer-fill period). The cap only prevents a wedged driver from
+    /// hanging Stop() forever — the unprepare retry loop and waveInClose
+    /// remain as backstops.
+    /// </summary>
+    private void WaitForInFlightCallbacks()
+    {
+        for (int i = 0; i < 2000; i++)
+        {
+            if (Volatile.Read(ref _inFlightCallbacks) == 0) return;
+            Thread.Sleep(1);
+        }
+    }
 
     public void Dispose()
     {

@@ -47,12 +47,18 @@ public sealed class CaptureServiceLifecycleTests
     }
 
     [Fact]
-    public void Start_AfterStop_Throws()
+    public void Start_AfterStop_RestartsCapture_CJ_P1_8()
     {
+        // CJ-P1-8 regression: capture must be RESTARTABLE — a stopped (or failed)
+        // session can be started again without recreating the service. Previously
+        // Start() threw InvalidOperationException after Stop() ("restart is not
+        // supported"), permanently latching the service dead.
         var svc = new CaptureService();
         svc.Start();
         svc.Stop();
-        Assert.Throws<InvalidOperationException>(() => svc.Start());
+        svc.Start(); // must NOT throw
+        Assert.True(svc.QueuedFrameCount <= CaptureService.MaxQueuedFrames);
+        svc.Stop(); // and stopping the restarted run is clean too
         svc.Dispose();
     }
 

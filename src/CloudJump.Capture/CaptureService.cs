@@ -36,13 +36,19 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
     /// </summary>
     public const int MaxQueuedFrames = 4;
 
-    private readonly Channel<FrameData> _frameChannel;
+    // CJ-P1-8: capture is restartable. Each Start() begins a fresh RUN with its
+    // own bounded channel and its own linked CancellationTokenSource; Stop()
+    // cancels the current run and completes ONLY that run's channel, so
+    // consumers of the stopped run finish cleanly and a later Start() observes
+    // a fresh channel. There is no one-way "stopped" latch anymore: a failed or
+    // stopped session can always be restarted without recreating the service.
+    private readonly object _gate = new();
+    private Channel<FrameData> _frameChannel; // current run's channel (swapped per Start)
     private readonly CancellationTokenSource _disposeCts;
-    private CancellationTokenSource? _runCts;
-    private int _running; // 0 = stopped, 1 = running (Interlocked-guarded)
-    private bool _stopped; // Stop() was called; restart is not supported
+    private CancellationTokenSource? _runCts; // current run's linked CTS (guarded by _gate)
+    private bool _running; // guarded by _gate
     private readonly ICapturePolicy? _policy;
-    private bool _disposed;
+    private bool _disposed; // guarded by _gate
 
     // JPEG encoding assistance (System.Drawing.Common provides this inbox in .NET 10 Windows TFM)
     private static readonly ImageCodecInfo? _jpegCodec;
@@ -79,85 +85,132 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
     {
         _policy = policy;
         _disposeCts = new CancellationTokenSource();
-        _frameChannel = Channel.CreateBounded<FrameData>(new BoundedChannelOptions(MaxQueuedFrames)
-        {
-            FullMode = BoundedChannelFullMode.DropOldest // a stalled consumer drops the oldest frame, never blocks the loop
-        });
+        _frameChannel = NewFrameChannel();
         // P0 memory fix: previously the ctor fire-and-forget started a continuous
         // ~10 fps capture loop writing into an UNBOUNDED channel. Nothing consumed
         // the frames, so they accumulated (~8 GB observed). Capture is now on-demand.
     }
 
     /// <summary>
-    /// Starts the capture loop (idempotent). No-op if already running.
-    /// Throws <see cref="ObjectDisposedException"/> after Dispose, and
-    /// <see cref="InvalidOperationException"/> after <see cref="Stop"/>
-    /// (restart is not supported — create a new CaptureService).
+    /// Creates a fresh bounded frame channel for one capture run (CJ-P1-8: every
+    /// Start() gets its own channel so a restart never inherits a completed one).
+    /// </summary>
+    private static Channel<FrameData> NewFrameChannel() =>
+        Channel.CreateBounded<FrameData>(new BoundedChannelOptions(MaxQueuedFrames)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest // a stalled consumer drops the oldest frame, never blocks the loop
+        });
+
+    /// <summary>
+    /// Starts the capture loop (idempotent while already running). CJ-P1-8:
+    /// restartable — after a <see cref="Stop"/> this begins a fresh run (new
+    /// channel + new run CTS); a failed or stopped session is never latched dead.
+    /// Throws <see cref="ObjectDisposedException"/> after Dispose.
     /// </summary>
     public void Start()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_stopped)
+        Channel<FrameData> channel;
+        CancellationTokenSource runCts;
+        lock (_gate)
         {
-            throw new InvalidOperationException(
-                "CaptureService.Stop() was called; capture cannot restart. Create a new CaptureService.");
-        }
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_running)
+            {
+                return; // already running
+            }
 
-        if (Interlocked.Exchange(ref _running, 1) == 1)
-        {
-            return; // already running
+            channel = NewFrameChannel();
+            _frameChannel = channel;
+            runCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+            _runCts = runCts;
+            _running = true;
         }
-
-        var runCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
-        _runCts = runCts;
-        _ = Task.Run(() => CaptureLoopAsync(runCts.Token));
+        _ = Task.Run(() => CaptureLoopAsync(channel, runCts));
     }
 
     /// <summary>
-    /// Stops the capture loop (idempotent). The channel completes, so consumers
-    /// observing <see cref="GetFramesAsync"/> finish cleanly. After Stop(),
-    /// <see cref="Start"/> throws — create a new CaptureService to capture again.
+    /// Stops the capture loop (idempotent). Cancels the current run; its loop
+    /// completes ONLY that run's channel, so consumers observing
+    /// <see cref="GetFramesAsync"/> for the stopped run finish cleanly.
+    /// CJ-P1-8: capture can be started again afterwards (restartable).
     /// </summary>
     public void Stop()
     {
-        if (Interlocked.Exchange(ref _running, 0) == 0 && _runCts is null)
+        CancellationTokenSource? runCts;
+        lock (_gate)
         {
-            return; // never started / already stopped
+            if (!_running)
+            {
+                return; // never started / already stopped
+            }
+            _running = false;
+            runCts = _runCts;
+            _runCts = null;
         }
+        TryCancel(runCts);
+    }
 
-        _stopped = true;
-        _runCts?.Cancel();
+    /// <summary>
+    /// CJ-P1-9 guard: cancel a CTS without racing its disposal. A run CTS may
+    /// already have been disposed by its own loop's exit path; cancelling a
+    /// disposed CTS would throw ObjectDisposedException, which here means the
+    /// cancellation already happened.
+    /// </summary>
+    private static void TryCancel(CancellationTokenSource? cts)
+    {
+        if (cts is null) return;
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Already disposed — cancellation was already effected.
+        }
     }
 
     /// <summary>Frames currently buffered (diagnostics; bounded by <see cref="MaxQueuedFrames"/>).</summary>
     public int QueuedFrameCount => _frameChannel.Reader.Count;
 
     /// <summary>
-    /// Captures frames via GDI+ (primary monitor). Writes FrameData to the channel.
+    /// Captures frames via GDI+ (primary monitor). Writes FrameData to the run's
+    /// channel; on exit (cancel or dispose) completes ONLY that channel and
+    /// disposes the run CTS it owns, so Stop→Start cycles never leak or cross-cancel.
     /// </summary>
-    private async Task CaptureLoopAsync(CancellationToken ct)
+    private async Task CaptureLoopAsync(Channel<FrameData> channel, CancellationTokenSource runCts)
     {
-        while (!ct.IsCancellationRequested)
+        try
         {
-            try
+            while (!runCts.IsCancellationRequested)
             {
-                var frame = await CaptureFrameAsync(ct);
-                if (frame != null)
+                try
                 {
-                    await _frameChannel.Writer.WriteAsync(frame, ct);
+                    var frame = await CaptureFrameAsync(runCts.Token);
+                    if (frame != null)
+                    {
+                        await channel.Writer.WriteAsync(frame, runCts.Token);
+                    }
+                    await Task.Delay(100, runCts.Token);
                 }
-                await Task.Delay(100, ct);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch (Exception)
-            {
-                // Capture error (e.g., headless session) — skip and continue
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (Exception)
+                {
+                    // Capture error (e.g., headless session) — skip and continue
+                }
             }
         }
-        _frameChannel.Writer.TryComplete();
+        finally
+        {
+            // Complete THIS run's channel only (a restarted run uses a fresh one).
+            channel.Writer.TryComplete();
+            // The loop owns this run CTS: dispose it here so rapid Start/Stop
+            // cycles cannot leak linked CTS registrations. Stop()/Dispose() only
+            // ever Cancel() it (guarded via TryCancel), so there is no double dispose.
+            runCts.Dispose();
+        }
     }
 
     /// <summary>
@@ -183,13 +236,10 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
             using var g = Graphics.FromImage(bmp);
             g.CopyFromScreen(virtualScreen.Left, virtualScreen.Top, 0, 0, bmp.Size);
 
-            // Extract BGRA32 pixel data via LockBits
-            var rect = new Rectangle(0, 0, screenW, screenH);
-            var bmpData = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-            var totalBytes = Math.Abs(bmpData.Stride) * screenH;
-            var data = new byte[totalBytes];
-            Marshal.Copy(bmpData.Scan0, data, 0, totalBytes);
-            bmp.UnlockBits(bmpData);
+            // CJ-P1-8 / review CJ-P3-4: previously this block LockBits-copied the
+            // FULL-resolution screen into a second byte[] (~100 MB LOH per frame at
+            // 4K) that was never read — pixels come from the downscaled bitmap below.
+            // Removed; the copy was pure waste.
 
             // Source identity: full-screen GDI capture is a whole-desktop frame.
             // Private-mode per-window attribution is the Phase-4 compositing seam
@@ -311,9 +361,24 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Captures a single frame on demand, OUTSIDE any capture run (CJ-P1-8:
+    /// "capture on demand per planner turn" — no Start()/Stop() session needed).
+    /// The capture exclusion policy is applied; a refused or failed capture
+    /// returns null. Never throws for capture failures (headless/RDP => null).
+    /// </summary>
+    public Task<FrameData?> CaptureOnceAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return CaptureFrameAsync(cancellationToken);
+    }
+
     /// <inheritdoc />
     public IAsyncEnumerable<FrameData> GetFramesAsync()
     {
+        // Snapshot the CURRENT run's channel: enumerating a stopped run completes
+        // when that run's loop finishes; after a restart, call GetFramesAsync()
+        // again to observe the fresh run (CJ-P1-8).
         // Channel.Reader.ReadAllAsync() returns IAsyncEnumerable<T> in .NET 6+
         return _frameChannel.Reader.ReadAllAsync();
     }
@@ -321,14 +386,22 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
     /// <inheritdoc />
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _runCts?.Cancel();
-        _disposeCts.Cancel();
-        _frameChannel.Writer.TryComplete();
-        _disposeCts.Dispose();
-        // _runCts intentionally not disposed here: the loop may still observe its
-        // token briefly; cancelling is sufficient and avoids dispose races.
+        // CJ-P1-9: atomic dispose — the plain `if (_disposed) return` check used to
+        // race two concurrent Dispose calls into a double _disposeCts.Cancel()/
+        // Dispose() (ObjectDisposedException). All transitions are under _gate now.
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _running = false;
+            // Cancel (never dispose) the run CTS: the running loop owns it and
+            // disposes it in its finally; disposing here would race that.
+            TryCancel(_runCts);
+            _runCts = null;
+            TryCancel(_disposeCts);
+            _frameChannel.Writer.TryComplete();
+            _disposeCts.Dispose();
+        }
     }
 
     /// <inheritdoc />
