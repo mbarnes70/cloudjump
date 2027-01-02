@@ -32,6 +32,16 @@ public sealed class SystemTimeProvider : ITimeProvider
 /// </summary>
 public sealed class ChangeGating : IFrameSource
 {
+    /// <summary>
+    /// Default Hamming-distance threshold on the 64-bit average hash (CJ-P2-6).
+    /// The old default of 32 was so high that almost no real change (a dialog
+    /// opening, text appearing) passed the gate, degrading it to "one frame
+    /// every 2 s". 6 lets modest real-world changes through while still
+    /// suppressing sub-pixel noise / anti-aliasing jitter. Still configurable
+    /// per instance via the constructor.
+    /// </summary>
+    public const double DefaultChangeThreshold = 6.0;
+
     private readonly IFrameSource _source;
     private readonly double _changeThreshold; // Hamming distance threshold
     private readonly ITimeProvider _timeProvider;
@@ -39,11 +49,14 @@ public sealed class ChangeGating : IFrameSource
     private DateTime _lastEmitTime;
     private readonly object _lock = new();
 
-    /// <summary>Constructs change-gating with a default Hamming-distance threshold of 32.</summary>
+    /// <summary>
+    /// Constructs change-gating with the <see cref="DefaultChangeThreshold"/>
+    /// (6) Hamming-distance default — low enough that real UI changes pass.
+    /// </summary>
     /// <param name="source">The upstream frame source.</param>
-    /// <param name="changeThreshold">Hamming distance threshold (0-64). Default 32.</param>
+    /// <param name="changeThreshold">Hamming distance threshold (0-64). Default <see cref="DefaultChangeThreshold"/>.</param>
     /// <param name="timeProvider">Time provider for testable time (default: system clock).</param>
-    public ChangeGating(IFrameSource source, double changeThreshold = 32.0, ITimeProvider? timeProvider = null)
+    public ChangeGating(IFrameSource source, double changeThreshold = DefaultChangeThreshold, ITimeProvider? timeProvider = null)
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _changeThreshold = changeThreshold;

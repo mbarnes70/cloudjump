@@ -49,7 +49,11 @@ public static class MonitorMetadata
             info.cbSize = Marshal.SizeOf<MONITORINFOEXW>();
             if (GetMonitorInfoW(hmonitor, ref info))
             {
-                bounds = new Rect(info.rcMonitor.Left, info.rcMonitor.Top, info.rcMonitor.Right, info.rcMonitor.Bottom);
+                // CJ-P2-4: Rect is (x, y, width, height) — the old call site passed
+                // Right/Bottom as width/height, which is only correct for the primary
+                // monitor at the origin; any other monitor got bogus dimensions and
+                // the compositor masked the wrong pixels.
+                bounds = FromMonitorRect(info.rcMonitor.Left, info.rcMonitor.Top, info.rcMonitor.Right, info.rcMonitor.Bottom);
             }
 
             if (GetDpiForMonitor(hmonitor, MDT_EFFECTIVE_DPI, out uint dpiX, out _) == 0 && dpiX > 0)
@@ -64,4 +68,13 @@ public static class MonitorMetadata
 
         return new FrameMetadata(scale, bounds);
     }
+
+    /// <summary>
+    /// Converts a Win32 monitor RECT (Left/Top/Right/Bottom EDGES) into the
+    /// (x, y, width, height) <see cref="Rect"/> convention used everywhere else in
+    /// CloudJump.Capture. CJ-P2-4: kept as a separate method so the edge-to-extent
+    /// conversion is unit-testable without a real HMONITOR.
+    /// </summary>
+    internal static Rect FromMonitorRect(int left, int top, int right, int bottom) =>
+        new(left, top, right - left, bottom - top);
 }

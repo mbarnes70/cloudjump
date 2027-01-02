@@ -4,13 +4,18 @@
 /// program's content can ever enter an encoded/emitted frame.
 /// </summary>
 /// <remarks>
-/// Pure image math on the BGRA32 frame buffer — no Win32 window enumeration.
-/// CaptureSourceContext carries only a WindowHandle (no bounds), so callers
-/// supply the target window rects explicitly via the rect-based API. The
-/// IPrivateModeCompositor seam method fails closed (returns null → frame is
-/// dropped) because with no rect source it cannot prove a frame is clean;
-/// it never falls back to the full screen. Wiring into CapturePolicyGate /
-/// CaptureService is deferred to the orchestrator (no call site exists yet).
+/// Pure image math on the BGRA32 frame buffer — no Win32 window enumeration in
+/// the compositor itself. CaptureSourceContext carries only a WindowHandle
+/// (no bounds), so callers supply the target window rects explicitly via the
+/// rect-based API. CJ-P2-10: the rect API also accepts OCCLUDER rects —
+/// windows ABOVE the target in Z-order whose pixels cover part of the target
+/// rect; those pixels are blacked out too, because what is visible on screen
+/// there is the occluding window's content, not the target's (resolve them via
+/// WindowEnumerator.GetOccludingRects). The IPrivateModeCompositor seam method
+/// fails closed (returns null → frame is dropped) because with no rect source
+/// it cannot prove a frame is clean; it never falls back to the full screen.
+/// Wiring into CapturePolicyGate / CaptureService is deferred to the
+/// orchestrator (no call site exists yet).
 /// </remarks>
 namespace CloudJump.Capture;
 
@@ -39,8 +44,17 @@ public sealed class PrivateModeCompositor : IPrivateModeCompositor
     /// frame (window minimized/closed/off-screen), the whole frame is black —
     /// never the untouched full screen.
     /// </summary>
+    /// <param name="frame">The captured frame to mask.</param>
+    /// <param name="targetRects">The target app's window rects (screen coordinates).</param>
+    /// <param name="occluderRects">
+    /// CJ-P2-10: rects of OTHER windows that sit ABOVE the target window in
+    /// Z-order and overlap the target rects (screen coordinates, same mapping
+    /// as the target rects). Pixels inside these rects belong to the occluding
+    /// window on screen, so they are blacked out even though they are inside a
+    /// target rect. Null/empty = no occlusion known (target assumed topmost).
+    /// </param>
     /// <returns>The masked frame, or null for degenerate (zero-size/empty) input.</returns>
-    public static FrameData? Composite(FrameData frame, IReadOnlyList<Rect> targetRects)
+    public static FrameData? Composite(FrameData frame, IReadOnlyList<Rect> targetRects, IReadOnlyList<Rect>? occluderRects = null)
     {
         if (frame.Width <= 0 || frame.Height <= 0)
         {
@@ -69,7 +83,8 @@ public sealed class PrivateModeCompositor : IPrivateModeCompositor
         }
 
         // Per-row coverage: for each row, zero the pixels not covered by any target
-        // rect intersecting that row.
+        // rect intersecting that row, then subtract the occluder rects (CJ-P2-10:
+        // pixels of higher-Z windows overlapping the target are NOT the target's).
         var covered = new bool[frame.Width];
         for (var y = 0; y < frame.Height; y++)
         {
@@ -97,6 +112,35 @@ public sealed class PrivateModeCompositor : IPrivateModeCompositor
                 for (var x = cx0; x < cx1; x++)
                 {
                     covered[x] = true;
+                }
+            }
+
+            // CJ-P2-10: black out pixels covered by occluding (higher-Z) windows.
+            if (occluderRects != null)
+            {
+                foreach (var occ in occluderRects)
+                {
+                    if (occ.IsEmpty)
+                    {
+                        continue;
+                    }
+
+                    var ox0 = (int)MathF.Floor(occ.X * sx + ox);
+                    var oy0 = (int)MathF.Floor(occ.Y * sy + oy);
+                    var ox1 = (int)MathF.Ceiling((occ.X + occ.Width) * sx + ox);
+                    var oy1 = (int)MathF.Ceiling((occ.Y + occ.Height) * sy + oy);
+
+                    if (y < oy0 || y >= oy1)
+                    {
+                        continue;
+                    }
+
+                    var cox0 = Math.Clamp(ox0, 0, frame.Width);
+                    var cox1 = Math.Clamp(ox1, 0, frame.Width);
+                    for (var x = cox0; x < cox1; x++)
+                    {
+                        covered[x] = false;
+                    }
                 }
             }
 

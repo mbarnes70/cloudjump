@@ -242,8 +242,15 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
             // Removed; the copy was pure waste.
 
             // Source identity: full-screen GDI capture is a whole-desktop frame.
-            // Private-mode per-window attribution is the Phase-4 compositing seam
-            // (see IPrivateModeCompositor); until then the policy sees a Desktop source.
+            // CJ-P2-9: Kind=Desktop with empty ProcessName is HONEST here — a
+            // whole-desktop frame genuinely has no single-process identity, so
+            // frame-level policy refusal (HardRefusals / exclude list) can never
+            // fire for it. Per-process enforcement therefore happens below: the
+            // rects of top-level windows the policy would refuse are MASKED to
+            // black before encoding (RefusedWindowMasker), so refused content
+            // (terminals, VS Code, user-excluded apps) never reaches the encoder.
+            // Private-mode per-window attribution remains the Phase-4 compositing
+            // seam (see IPrivateModeCompositor).
             var source = new CaptureSourceContext
             {
                 Kind = CaptureSourceKind.Desktop,
@@ -263,6 +270,19 @@ public sealed class CaptureService : IFrameSource, IAsyncDisposable
 
             // Create downscaled bitmap for JPEG encoding and pixel extraction
             using var downscaledBmp = DownscaleBitmap(bmp, downW, downH);
+
+            // CJ-P2-9: mask refused top-level windows' rects to opaque black
+            // BEFORE JPEG encode / pixel extraction, so excluded processes
+            // (terminals, VS Code, user exclude list) can never appear in an
+            // emitted whole-desktop frame. Best-effort + bounded.
+            RefusedWindowMasker.MaskRefusedWindows(
+                downscaledBmp,
+                _policy,
+                virtualScreen.Left,
+                virtualScreen.Top,
+                (float)downW / screenW,
+                (float)downH / screenH);
+
             var jpegBytes = JpegEncodeBitmap(downscaledBmp);
             var downscaledPixels = ExtractBgraPixels(downscaledBmp, downW, downH);
 

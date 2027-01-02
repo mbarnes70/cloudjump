@@ -15,6 +15,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- CJ-P2-4: unit tests exercise the monitor-RECT conversion and other
+         internal seams without a real HMONITOR. -->
+    <InternalsVisibleTo Include="CloudJump.Capture.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- WinRT projections (Microsoft.Windows.SDK.NET / WinRT.Runtime) and
          System.Drawing.Common come inbox with the net10.0-windows10.0.19041.0 TFM.
          The ONLY NuGet dependency: D3D11 COM interop for the Graphics.Capture

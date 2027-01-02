@@ -80,7 +80,12 @@ public sealed class PrivateModeFrameSource : IFrameSource
                 continue; // FAIL CLOSED: unknown target rects → drop, never emit full screen
             }
 
-            var masked = PrivateModeCompositor.Composite(frame, rects);
+            // CJ-P2-10: subtract higher-Z windows overlapping the target rects —
+            // what is visible there on screen is the occluding window's content.
+            // Best-effort: unknown handle / enumeration failure → no occluders.
+            var occluders = ResolveOccluders(frame.Source, rects);
+
+            var masked = PrivateModeCompositor.Composite(frame, rects, occluders);
             if (masked == null)
             {
                 DroppedFrameCount++;
@@ -104,5 +109,35 @@ public sealed class PrivateModeFrameSource : IFrameSource
         }
 
         return _rectProvider?.Invoke(source);
+    }
+
+    /// <summary>
+    /// CJ-P2-10: resolves occluding (higher-Z) window rects for the target.
+    /// Requires a real top-level window handle on the source context; without
+    /// one (or when enumeration fails) no occlusion info is available and an
+    /// empty list is returned — the target is then assumed unoccluded. Windows
+    /// of the target's own process are excluded from occlusion (its dialogs are
+    /// legitimate target content).
+    /// </summary>
+    private static IReadOnlyList<Rect> ResolveOccluders(CaptureSourceContext? source, IReadOnlyList<Rect> rects)
+    {
+        if (source == null || source.WindowHandle == 0)
+        {
+            return Array.Empty<Rect>();
+        }
+
+        List<Rect>? all = null;
+        string? excludeProcess = string.IsNullOrEmpty(source.ProcessName) ? null : source.ProcessName;
+        foreach (var rect in rects)
+        {
+            IReadOnlyList<Rect> occluders = WindowEnumerator.GetOccludingRects(source.WindowHandle, rect, excludeProcess);
+            if (occluders.Count == 0)
+            {
+                continue;
+            }
+            all ??= new List<Rect>();
+            all.AddRange(occluders);
+        }
+        return (IReadOnlyList<Rect>?)all ?? Array.Empty<Rect>();
     }
 }

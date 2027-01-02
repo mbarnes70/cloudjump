@@ -12,7 +12,7 @@ public struct FrameMetadata
     /// <summary>Per-monitor DPI scale factor (e.g. 1.0, 1.25, 1.5, 2.0).</summary>
     public float ScaleFactor { get; init; }
 
-    /// <summary>Monitor rectangle in virtualized screen coordinates (left, top, right, bottom).</summary>
+    /// <summary>Monitor rectangle in virtualized screen coordinates (x, y, width, height).</summary>
     public Rect Bounds { get; init; }
 
     /// <summary>Constructs a FrameMetadata instance.</summary>
