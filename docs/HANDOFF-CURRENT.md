@@ -21,13 +21,13 @@
 
 ## 1. Header
 
-**Last updated: 2027-01-01 23:25 ET**
+**Last updated: 2027-01-02 00:10 ET**
 
 | Field | Value |
 |---|---|
 | Project | CloudJump — voice-driven desktop automation (WinUI 3 app + planner + safety gate) |
 | Repo | `C:/Users/mbarn/cloudjump`, branch `main`, remote `github.com/mbarnes70/cloudjump` (PUBLIC) |
-| HEAD | `72c65b6` — local ahead of origin (push at next milestone) |
+| HEAD | `4f3c764` — local ahead of origin (push at next milestone) |
 | Current version | **0.2.2** (csproj = single source of truth; ProductCode is version-derived). 0.2.1 superseded. |
 | Orchestrator | Hermes profile `local-model---boss` (this session's rules live in its MEMORY/skills) |
 | Worker roster | freellmapi-1/2/3 (full tasks), freellmapi-4 (light only, shares Qwen4 inference box), freellmapi-5 RETIRED. Kanban board: `hermes kanban --board cloudjump` |
@@ -74,11 +74,22 @@
   target window resolved ONCE at session start via new McpTargetResolver — decimal HWND
   or process name — and pinned, dead CaptureService removed). Run 502 closed by
   orchestrator post-integration.
-- **RUNNING:** t_872e7cac (freellmapi-3, CJ-P1-3 remainder: DoubleClick/RightClick/Again
-  + modifier chords, Input); t_54fff5ae (freellmapi-1, CJ-P2-8 EgressGuard wiring,
-  Safety+Brain+App); t_f015129f (freellmapi-4, CJ-P3-5/6 Voice+Actions); t_6872ea95
-  (freellmapi-2, CJ-P3-10 remainder UiaExporter shared adapter). All four workers busy;
-  every uncommitted file in the tree belongs to one of them.
+- **Wave-4 commits (2027-01-02 00:00-00:10, orchestrator-verified in an isolated
+  worktree at HEAD+diff because sibling Uia WIP was mid-edit and breaking in-tree
+  builds):** t_f015129f (CJ-P3-5 Voice single-buffer audio + CJ-P3-6 Actions capped
+  settle/pacing delays) COMMITTED `7c74616` (Voice.Tests 178/178, Actions.Tests
+  71/71, both builds 0W/0E); t_872e7cac (CJ-P1-3 remainder: DoubleClick/RightClick +
+  modifier chords, guard preserved) COMMITTED `4f3c764` (Input.Tests 132/132, 0W/0E).
+- **RUNNING:** t_391e4814 (freellmapi-3, Brain-side wiring of the new Input kinds:
+  double click / right click / again / next tab / press ctrl+s in PlannerSession +
+  InputPlanExecutor); t_54fff5ae (freellmapi-1, CJ-P2-8 EgressGuard wiring,
+  Safety+Brain+App); t_6872ea95 (freellmapi-2, CJ-P3-10 remainder UiaExporter shared
+  adapter — currently mid-edit, its file breaks in-tree builds until it lands).
+- **QUEUED:** t_9270fc7f (WIX1163, freellmapi-2 after t_6872ea95); t_d42cb618
+  (CJ-P2-13R Voice Job-Object/Detach-PID/silent-Crashed, freellmapi-4 — starting);
+  t_50972f37 (CJ-P2-2R scroll >6 absolute-fallback fix, freellmapi-3 after t_391e4814);
+  t_bd78085c (CJ-P2-5R GraphicsCaptureFrameSource codec-cache/pool-recreate, LIGHT,
+  freellmapi-1 after t_54fff5ae).
 - **Wave-3 commits (2027-01-01 ~22:00-22:25, orchestrator-verified):**
   t_60b4aa68 capture correctness batch COMMITTED `396cdc8` (Capture 112/112, 0W —
   CJ-P2-4 monitor RECT edge→extent, CJ-P2-6 gating threshold 32→6 configurable,
@@ -90,20 +101,9 @@
   t_9a3dc4cd input correctness batch COMMITTED `8351b36` (Input.Tests 115/115, 0W —
   CJ-P2-3 WM_CHAR background typing, CJ-P3-8 coord off-by-one via extent-1,
   CJ-P3-9 keyboard-layout honesty, CJ-P3-11 ConcurrentDictionary caches).
-- **NEWLY FILED (2027-01-01 22:25):** t_872e7cac (freellmapi-3): CJ-P1-3 remainder —
-  DoubleClick/RightClick/Again execution + modifier-chord carry-through (Input).
-  t_54fff5ae (freellmapi-1): CJ-P2-8 EgressGuard wiring into OpenAiCompatibleClient +
-  ModelsApiClient via egress DelegatingHandler (Safety+Brain+App).
-  t_f015129f (freellmapi-4): CJ-P3-5 Voice single-buffer audio + CJ-P3-6 Actions
-  settle-delay caps (Voice+Actions).
-- **Backlog audit @ HEAD (2027-01-01 22:30):** CJ-P3-10 (Uia) PARTIALLY open —
-  `GetIUnknownForObject` leak GONE from src (re-verified; only stale build artifacts
-  match), but UiaExporter.cs:22/:60 still `new RealUIAutomationAdapter()` per export
-  (fresh CUIAutomation COM object each call) → remainder filed as t_6872ea95
-  (freellmapi-2, queues after MCP). WIX1163 VBScript uninstall-prompt replacement
-  FILED 2027-01-01 23:20 as t_9270fc7f (freellmapi-2, queues after t_6872ea95;
-  anchors: packaging/Product.wxs:189-201, Product.arm64.wxs:184-196).
-  CJ-P1-3 remainder now filed (t_872e7cac).
+- **Backlog audit @ HEAD (2027-01-02 00:05):** FULL Antigravity P2/P3 audit complete —
+  see section 3. CJ-P3-10 UiaExporter remainder is t_6872ea95 (running); the
+  `GetIUnknownForObject` leak is gone from src. WIX1163 = t_9270fc7f (queued).
 - **ENDGAME:** all backlog done+verified+committed → full-solution gate (per-project
   counts, 0 warnings) → ONE test MSI (x64) signed per windows-msi-release skill →
   VM 192.168.5.79 clean-install test. **Do NOT publish (D-41).**
@@ -114,11 +114,14 @@
 
 - [x] **Wave-3 verifications:** t_60b4aa68 (`396cdc8`), t_b32d8ca5 (`b93a8fe`),
   t_9a3dc4cd (`8351b36`), t_d351cde0 (`72c65b6`) DONE+committed.
-- [x] **File remaining backlog:** WIX1163 VBScript replacement FILED as t_9270fc7f
-  (freellmapi-2). Filed: t_872e7cac (P1-3 remainder), t_54fff5ae (P2-8),
-  t_f015129f (P3-5/6), t_6872ea95 (P3-10 remainder), t_9270fc7f (WIX1163).
-  NOTE: after these five, audit the Antigravity review for any remaining unfiled
-  P2/P3 items before the endgame gate.
+- [x] **File remaining backlog:** DONE — full Antigravity P2/P3 audit completed
+  2027-01-02 00:05 against HEAD: nearly all items already fixed (explicit CJ-xx
+  comments verified at anchors). Three genuine residuals FILED: t_d42cb618
+  (CJ-P2-13R: Job-Object + Detach PID + silent-exit Crashed, Voice),
+  t_50972f37 (CJ-P2-2R: scroll amount >6 absolute-percent fallback, Input),
+  t_bd78085c (CJ-P2-5R: GraphicsCaptureFrameSource codec-cache/pool-recreate,
+  LIGHT, Capture — unused in production). Baselines recorded on cards: Voice 178,
+  Input 132, Capture 112.
 - [ ] **ENDGAME:** full-solution gate → test MSI (x64) → sign → VM clean-install test.
   NOT published (D-41 needs explicit user go-ahead).
 - [ ] Housekeeping (low priority): gate worktree cleanup after endgame; push local commits
@@ -169,6 +172,10 @@
 
 ## 6. Recently closed (newest first — trim per section 8)
 
+- **2027-01-02 (00:10):** t_f015129f committed `7c74616` (Voice 178/178, Actions
+  71/71) and t_872e7cac committed `4f3c764` (Input 132/132) — verified in isolated
+  worktree at HEAD+diff (sibling Uia WIP blocked in-tree builds); full Antigravity
+  P2/P3 audit done — 3 residuals filed (t_d42cb618, t_50972f37, t_bd78085c).
 - **2027-01-01 (23:20):** t_d351cde0 MCP hardening committed `72c65b6` (62/62,
   orchestrator-verified after compile gate cleared); WIX1163 filed as t_9270fc7f;
   all known backlog now filed — 4 workers running, 2 queued for freellmapi-2.
