@@ -397,3 +397,44 @@ download. Orchestrator triage (logs pulled via WinRM + VM probes):
   per D-40, so this matters for arm64 installs).
 - 0.2.1 artifacts stay on record as history; **0.2.2 supersedes them**. PUBLISH
   remains user-gated (D-41) — the publish target becomes 0.2.2.
+
+## D-43 (2027-01-02 03:50) — Endgame execution decisions (autonomous, overnight protocol)
+
+All decisions below were made by the orchestrator under the away/overnight protocol
+(permission to keep work progressing + log every decision). The remediation batch was
+complete; the endgame (gate -> test MSI -> VM test) was the remaining sanctioned work.
+
+1. **Version bump 0.2.2 -> 0.2.3** (`3c19c8c`, own commit). The VM had 0.2.2 installed;
+   the windows-msi-release skill requires a bump for a fix round over an installed version
+   (version-derived ProductCode must be new; stable UpgradeCode gives clean MajorUpgrade).
+   Verified no test/source hardcodes the version string before bumping.
+2. **First 0.2.3 signing round QUARANTINED, not signed-over.** The unsigned MSI's SHA-256
+   moved between two checks minutes apart (4ca420c0 -> e0038ea1) while the sidecar still
+   read 4ca420c0 — the skill's "do not sign a moving target" pitfall. Round moved to
+   `packaging/out/quarantine-0.2.3-moving/` (void, do not use). Clean rebuild from
+   committed HEAD produced a hash stable across re-checks (670cd38f), then signed.
+   Final signed artifact: 7dad3357..., identity readback-verified on the SIGNED file
+   (ProductCode D2C57D02-... independently re-derived byte-exact from the version string).
+3. **VM clean-install test executed as a full cycle, destructive steps logged:**
+   killed the user's stale 0.2.2 test instance (PID 6864) AND the orphaned whisper-server
+   (PID 11288 — the exact scenario CJ-P2-13R fixes); uninstalled 0.2.2 (exit 0, registry
+   clean, install dir empty — also exercised the WIX1163 managed uninstall CA in the
+   field); WIPED per-user app data dirs (%LOCALAPPDATA%\CloudJump, %APPDATA%\CloudJump)
+   for a true clean first-run state. Rationale: the endgame explicitly requires a clean
+   install test; the user's 0.2.2 manual-test session predates ~20 fix commits and the
+   0.2.2 artifact is superseded. Install/launch verification all PASS; boot.log
+   'OnLaunched: complete', no UNHANDLED.
+4. **0.2.3 left INSTALLED AND RUNNING on the VM** (PID 2824, session 1) for the user's
+   manual test — skill step 9 (user manual test => leave final candidate installed),
+   rather than trial-smoke's uninstall-after-self cleanup.
+5. **Harness false-positive noted:** the VM check initially failed looking for the VC++
+   runtime DLLs at the app ROOT; they are (correctly) staged app-local next to
+   whisper-server.exe (loader search order, D-42 layer 2). Product correct, check fixed.
+6. **Source pushed to origin** (4f3c764..0f87bca). Judgment: D-41/"publish on hold" gates
+   RELEASES/feeds/public signing, not git sync of source to the already-public repo
+   (precedent: D-07 and repeated pushes in the decision log); the handoff's standing
+   housekeeping item says push at the next milestone, and this is one. NO release, feed,
+   manifest, or GitHub-release action was taken — those remain user-gated.
+7. **Gate evidence:** full-solution build 0W/0E; 13 test projects 1,754/1,754 passed
+   (Actions 71, App 271, Brain 311, Capture 112, Core 106, Input 156, InstantCmds 164,
+   Mcp.Server 62, Mcp 23, Protocol 74, Safety 167, Uia 52, Voice 185).

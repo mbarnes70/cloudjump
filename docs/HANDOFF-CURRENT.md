@@ -27,7 +27,7 @@
 |---|---|
 | Project | CloudJump — voice-driven desktop automation (WinUI 3 app + planner + safety gate) |
 | Repo | `C:/Users/mbarn/cloudjump`, branch `main`, remote `github.com/mbarnes70/cloudjump` (PUBLIC) |
-| HEAD | `3c19c8c` (version bump) + this doc commit — local ahead of origin (push at next milestone) |
+| HEAD | `0f87bca` + this doc commit — pushed to origin (origin == main) |
 | Current version | **0.2.3** (csproj = single source of truth; ProductCode is version-derived). 0.2.2 superseded. |
 | Orchestrator | Hermes profile `local-model---boss` (this session's rules live in its MEMORY/skills) |
 | Worker roster | freellmapi-1/2/3 (full tasks), freellmapi-4 (light only, shares Qwen4 inference box), freellmapi-5 RETIRED. Kanban board: `hermes kanban --board cloudjump` |
@@ -77,8 +77,8 @@
   publish go/no-go decision (D-41). On go: regenerate the update manifest for the signed
   0.2.3 MSI, then follow docs/RELEASE-RUNBOOK-v1.1.md.
 - [ ] Housekeeping (low priority): delete `packaging/out/quarantine-0.2.3-moving/` once
-  nobody needs the moving-target round for forensics; push local commits to origin at the
-  next milestone.
+  nobody needs the moving-target round for forensics. ~~Push local commits to origin~~
+  DONE 2027-01-02 03:50 ET (`4f3c764..0f87bca` pushed; origin == main).
 
 ## 4. Artifacts & key facts (verify against disk/board before trusting; re-hash if stale)
 
