@@ -21,13 +21,13 @@
 
 ## 1. Header
 
-**Last updated: 2027-01-01 18:30 ET**
+**Last updated: 2027-01-01 20:25 ET**
 
 | Field | Value |
 |---|---|
 | Project | CloudJump — voice-driven desktop automation (WinUI 3 app + planner + safety gate) |
 | Repo | `C:/Users/mbarn/cloudjump`, branch `main`, remote `github.com/mbarnes70/cloudjump` (PUBLIC) |
-| HEAD | `39f03fe` (+docs) — local ahead of origin (push at next milestone) |
+| HEAD | `07b0f92` (+docs) — local ahead of origin (push at next milestone) |
 | Current version | **0.2.2** (csproj = single source of truth; ProductCode is version-derived). 0.2.1 superseded. |
 | Orchestrator | Hermes profile `local-model---boss` (this session's rules live in its MEMORY/skills) |
 | Worker roster | freellmapi-1/2/3 (full tasks), freellmapi-4 (light only, shares Qwen4 inference box), freellmapi-5 RETIRED. Kanban board: `hermes kanban --board cloudjump` |
@@ -55,18 +55,28 @@
   back — belongs to t_0c7876c5); t_d7ddaa4b (App/WiX: uninstall data prompt, Show tour /
   Reset data, confirmation-preview relabel) committed `39f03fe` (App.Tests 255/255, WiX
   compile OK; NOTE: 2x WIX1163 VBScript-deprecation warnings — follow-up candidate to
-  replace the uninstall-prompt CAs with a WiX-native mechanism).
+  replace the uninstall-prompt CAs with a WiX-native mechanism); **t_1619d569 (Brain
+  hardening: CJ-P2-15/17 lenient success parse + per-request auth, CJ-P3-1/2 shared
+  JsonSerializerOptions + disposal, CJ-P3-12 gate subscriber-fault containment) committed
+  `07b0f92`** (orchestrator-verified: Brain build 0 warnings, Brain.Tests 291/291, Safety
+  build 0 warnings, Safety.Tests 167/167).
 - **RUNNING:** t_0c7876c5 (freellmapi-4, CJ-P1-8/9/10 capture+mic — VoiceSession.cs +
-  MicCapture.cs + CaptureService.cs in tree), t_1619d569 (freellmapi-2, Brain hardening
-  batch — Brain files + ConfirmationGate.cs in tree).
-- **NEWLY FILED:** t_e12267aa (freellmapi-3): CJ-P2-14 whisper hash-manifest verification
-  + zip-slip. t_b32d8ca5 (freellmapi-1): CJ-P2-11/12 + CJ-P3-7 updater TOCTOU +
-  streaming download + AppFrameProvider dispose.
-- Unfiled backlog (file as workers free up): CJ-P1-3 (instant #0 refs/chords), CJ-P1-4
-  (per-action recovery), CJ-P1-13 (MCP planner config), CJ-P2-8 (EgressGuard wiring),
-  CJ-P2-9/10 (capture exclusion/occlusion — after t_0c7876c5), CJ-P2-16 (MCP
-  single-session), CJ-P3-4…11 remainder (P3-6 Actions delay cap, P3-8/9 Input, P3-10 Uia,
-  P3-11 Input), MCP CreateFake default-deny, WIX1163 VBScript replacement.
+  MicCapture.cs + CaptureService.cs + Capture tests in tree), t_e12267aa (freellmapi-3,
+  CJ-P2-14 whisper hash-manifest + zip-slip — WhisperServerDownloader.cs + its tests in
+  tree), t_b32d8ca5 (freellmapi-1, CJ-P2-11/12 + CJ-P3-7 updater TOCTOU + streaming +
+  AppFrameProvider dispose — UpdateService.cs in tree).
+- **NEWLY FILED:** t_d351cde0 (freellmapi-2): CJ-P1-13 + CJ-P2-16 MCP hardening — real
+  PlannerConfig from CLI args (--model/--api-key-env/--timeout), stdout→stderr guard,
+  single active real-input session, target-window-once, drop unused CaptureService.
+- **Backlog audit @ HEAD (2027-01-01 20:20):** CJ-P1-3 PARTIALLY done (`#focus` targeting
+  landed in `3cca159`; modifier chords + DoubleClick/RightClick/Again still open —
+  InputPlanExecutor.ParseSingleKey still rejects `+`); CJ-P1-4 DONE (per-action
+  PlanExecutionException recovery in 3cca159); CJ-P3-3 DONE (reasoning_effort retry
+  scoped in 3cca159). Still unfiled: CJ-P1-3 remainder (chords/double-click/right-click/
+  again — Brain Planner + Input), CJ-P2-8 (EgressGuard wiring), CJ-P2-9/10 (capture
+  exclusion/occlusion — after t_0c7876c5), CJ-P3-4…11 remainder (P3-6 Actions delay cap,
+  P3-8/9/11 Input, P3-10 Uia), MCP CreateFake default-deny (covered by t_d351cde0),
+  WIX1163 VBScript replacement.
 - **ENDGAME:** all backlog done+verified+committed → full-solution gate (per-project
   counts, 0 warnings) → ONE test MSI (x64) signed per windows-msi-release skill →
   VM 192.168.5.79 clean-install test. **Do NOT publish (D-41).**
@@ -75,11 +85,10 @@
 
 ## 3. Pending / open items (check off as they close)
 
-- [ ] **Wave-2 verifications:** t_0c7876c5 (Capture/mic) + t_1619d569 (Brain) running —
-  verify + commit each as it goes done (rule 1). t_3aa15ceb + t_d7ddaa4b DONE (b48c279,
-  39f03fe).
-- [ ] **Running/filed:** t_e12267aa (freellmapi-3, CJ-P2-14), t_b32d8ca5 (freellmapi-1,
-  updater TOCTOU batch).
+- [ ] **Wave-2 verifications:** t_0c7876c5 (Capture/mic) + t_e12267aa (whisper manifest)
+  + t_b32d8ca5 (updater TOCTOU) RUNNING — verify + commit each as it goes done (rule 1).
+  t_3aa15ceb + t_d7ddaa4b + t_c2ae6761 + t_1619d569 DONE (b48c279, 39f03fe, b71caf2,
+  07b0f92).
 - [ ] **File remaining backlog** as workers free up (list in section 2).
 - [ ] **ENDGAME:** full-solution gate → test MSI (x64) → sign → VM clean-install test.
   NOT published (D-41 needs explicit user go-ahead).
@@ -131,6 +140,9 @@
 
 ## 6. Recently closed (newest first — trim per section 8)
 
+- **2027-01-01 (evening):** t_1619d569 Brain hardening committed `07b0f92` (Brain
+  291/291, Safety 167/167); MCP hardening t_d351cde0 filed (freellmapi-2); backlog
+  audited — CJ-P1-4 + CJ-P3-3 found already fixed in `3cca159`, CJ-P1-3 partial.
 - **2027-01-01 (evening):** remediation core wave committed (`3cca159`, `b4d3bec`,
   `79483d7`, `c9e8ac5`); Safety hardening `b71caf2` (t_c2ae6761, 165/165); wave-2 filed
   (t_3aa15ceb, t_d7ddaa4b, t_c2ae6761, t_0c7876c5); Brain batch t_1619d569 filed.
