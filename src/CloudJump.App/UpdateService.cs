@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
@@ -32,8 +33,25 @@ public sealed record UpdateCheckResult(
 public sealed class UpdateService : IDisposable
 {
     private readonly HttpClient _httpClient;
+    // CJ-P2-12: dedicated download client. Only created when the caller does not
+    // inject one; the default HttpClient.Timeout (100 s) can abort large MSI
+    // downloads mid-stream, so the download client uses an infinite timeout and
+    // relies on the caller-supplied CancellationToken instead.
+    private readonly HttpClient _downloadHttpClient;
+    private readonly bool _ownsDownloadHttpClient;
     private readonly ICryptoServiceProvider _cryptoProvider;
     private bool _disposed;
+
+    /// <summary>
+    /// CJ-P2-11: optional SHA-1 thumbprint (uppercase or lowercase hex, no
+    /// separators) of the Authenticode signer certificate the MSI is expected
+    /// to carry. When null (default), the Authenticode result is logged as a
+    /// warning and the install continues (honest degradation — the development
+    /// MSI is signed with a self-signed test certificate). When set, an update
+    /// whose Authenticode signature is missing, invalid, or signed by a
+    /// different publisher is refused.
+    /// </summary>
+    public string? ExpectedPublisherThumbprint { get; set; }
 
     // Public key embedded at compile time (hex-encoded 32 bytes)
     // Generated from packaging/updater-key/public.pem
@@ -51,8 +69,32 @@ public sealed class UpdateService : IDisposable
     public UpdateService(HttpClient? httpClient = null, ICryptoServiceProvider? cryptoProvider = null)
     {
         _httpClient = httpClient ?? new HttpClient();
+        if (httpClient is null)
+        {
+            // Production path: caller injected no client, so we own a dedicated
+            // long-lived download client (CJ-P2-12).
+            _downloadHttpClient = CreateDownloadHttpClient();
+            _ownsDownloadHttpClient = true;
+        }
+        else
+        {
+            // Test/diagnostic path: reuse the injected client so tests can
+            // control responses for DownloadMsiAsync too.
+            _downloadHttpClient = httpClient;
+            _ownsDownloadHttpClient = false;
+        }
         _cryptoProvider = cryptoProvider ?? throw new ArgumentNullException(nameof(cryptoProvider), "Crypto provider is required for signature verification (fail-closed).");
     }
+
+    /// <summary>
+    /// CJ-P2-12: HttpClient for MSI downloads — infinite timeout so a large
+    /// download is bounded by the caller's CancellationToken, not by the
+    /// default 100 s HttpClient.Timeout.
+    /// </summary>
+    internal static HttpClient CreateDownloadHttpClient() => new HttpClient
+    {
+        Timeout = Timeout.InfiniteTimeSpan
+    };
 
     /// <summary>
     /// Checks for updates against the manifest URL.
@@ -216,10 +258,47 @@ public sealed class UpdateService : IDisposable
         if (string.IsNullOrWhiteSpace(msiPath) || !File.Exists(msiPath))
             return false;
 
-        // Final verification of MSI hash (fail closed)
-        var verified = await VerifyMsiHashAsync(msiPath, expectedSha256).ConfigureAwait(false);
-        if (!verified)
+        // CJ-P2-11 (TOCTOU mitigation): open the MSI and HOLD the handle open
+        // with FileShare.Read (which denies others write/delete access) through
+        // the hash verification, the UNBOUNDED consent-dialog wait, and the
+        // msiexec launch. While the handle is open, the directory entry cannot
+        // be deleted or replaced, so msiexec's open of msiPath resolves to the
+        // exact same file object we verified — the file cannot be swapped in
+        // the gap between verification and launch.
+        FileStream? msiStream = null;
+        try
+        {
+            msiStream = new FileStream(msiPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        }
+        catch (Exception ex)
+        {
+            BootLog.Info($"Update: could not open MSI '{msiPath}' with FileShare.Read pin: {ex.Message}");
             return false;
+        }
+        try
+        {
+            return await InstallAndRelaunchCoreAsync(msiStream, msiPath, expectedSha256, parentWindow, isForced).ConfigureAwait(false);
+        }
+        finally
+        {
+            msiStream.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Core of <see cref="InstallAndRelaunchAsync"/>; runs with the MSI file
+    /// pinned open via <paramref name="msiStream"/> (FileShare.Read).
+    /// </summary>
+    private async Task<bool> InstallAndRelaunchCoreAsync(
+        FileStream msiStream, string msiPath, string expectedSha256, Window? parentWindow, bool isForced)
+    {
+        // Final verification of MSI hash (fail closed) — computed from the PINNED
+        // open handle so the bytes we verify are the bytes msiexec will read.
+        if (!await VerifyStreamHashMatchesAsync(msiStream, expectedSha256, default).ConfigureAwait(false))
+        {
+            BootLog.Info($"Update: MSI hash verification failed for '{msiPath}' — refusing to install.");
+            return false;
+        }
 
         // Consent prompt - V1 simple MessageBox
         var result = false;
@@ -273,6 +352,25 @@ public sealed class UpdateService : IDisposable
         }
 
         if (!result)
+            return false;
+
+        // CJ-P2-11: re-hash RIGHT BEFORE launching msiexec, from the SAME pinned
+        // open handle. The handle keeps the directory entry alive and immutable,
+        // so if the file bytes were somehow altered through another writable
+        // alias, this catches it; abort on any mismatch.
+        msiStream.Seek(0, SeekOrigin.Begin);
+        if (!await VerifyStreamHashMatchesAsync(msiStream, expectedSha256, default).ConfigureAwait(false))
+        {
+            BootLog.Info($"Update: MSI re-hash failed immediately before launch for '{msiPath}' — possible tampering; aborting update.");
+            return false;
+        }
+
+        // CJ-P2-11: verify the Authenticode signature before launching. When an
+        // expected publisher thumbprint is configured, an invalid signature or a
+        // different signer refuses the update; when none is configured, the
+        // result is logged as an explicit warning and the install continues
+        // (honest degradation — the dev MSI uses a self-signed test cert).
+        if (!EvaluateAuthenticodeBeforeLaunch(msiPath))
             return false;
 
         // Launch msiexec for silent/passive install
@@ -347,7 +445,13 @@ public sealed class UpdateService : IDisposable
             var fileName = Path.GetFileName(new Uri(url).LocalPath) ?? "update.msi";
             var localPath = Path.Combine(updatesDir, fileName);
 
-            using var response = await _httpClient.GetAsync(url, ct).ConfigureAwait(false);
+            // CJ-P2-12: ResponseHeadersRead + dedicated long-timeout client. The
+            // body streams to disk without buffering the whole MSI in memory,
+            // and the download is bounded by the caller's CancellationToken
+            // rather than HttpClient's default 100 s Timeout.
+            using var response = await _downloadHttpClient
+                .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)
+                .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
                 return null;
 
@@ -357,13 +461,20 @@ public sealed class UpdateService : IDisposable
                 await response.Content.CopyToAsync(fs, ct).ConfigureAwait(false);
             }
 
-            // Verify SHA-256
-            using var sha256 = SHA256.Create();
-            using var fileStream = File.OpenRead(tempPath);
-            var actualHash = BitConverter.ToString(await sha256.ComputeHashAsync(fileStream, ct).ConfigureAwait(false))
-                .Replace("-", "").ToLowerInvariant();
+            // Verify SHA-256. The hash read must be scoped and closed BEFORE the
+            // rename below — a still-open handle makes File.Move throw sharing
+            // violations on Windows.
+            bool hashMatches;
+            {
+                using var sha256 = SHA256.Create();
+                using var fileStream = File.OpenRead(tempPath);
+                var actualHash = BitConverter.ToString(await sha256.ComputeHashAsync(fileStream, ct).ConfigureAwait(false))
+                    .Replace("-", "").ToLowerInvariant();
 
-            if (!string.Equals(actualHash, expectedSha256.ToLowerInvariant(), StringComparison.OrdinalIgnoreCase))
+                hashMatches = string.Equals(actualHash, expectedSha256.ToLowerInvariant(), StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (!hashMatches)
             {
                 File.Delete(tempPath);
                 return null;
@@ -376,8 +487,9 @@ public sealed class UpdateService : IDisposable
 
             return localPath;
         }
-        catch
+        catch (Exception ex)
         {
+            BootLog.Info($"Update: MSI download from '{url}' failed: {ex.Message}");
             // Cleanup: remove any partial .tmp file on download/verification failure
             if (tempPath is not null && File.Exists(tempPath))
                 File.Delete(tempPath);
@@ -395,9 +507,29 @@ public sealed class UpdateService : IDisposable
 
         try
         {
-            using var sha256 = SHA256.Create();
             using var fileStream = File.OpenRead(msiPath);
-            var actualHash = BitConverter.ToString(await sha256.ComputeHashAsync(fileStream, ct).ConfigureAwait(false))
+            return await VerifyStreamHashMatchesAsync(fileStream, expectedSha256, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Computes the SHA-256 of an open stream and compares it (case-insensitive)
+    /// with the expected hash. The stream position must already point at the
+    /// data to hash; the stream is left positioned after the hashed bytes.
+    /// </summary>
+    private static async Task<bool> VerifyStreamHashMatchesAsync(Stream stream, string expectedSha256, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(expectedSha256))
+            return false;
+
+        try
+        {
+            using var sha256 = SHA256.Create();
+            var actualHash = BitConverter.ToString(await sha256.ComputeHashAsync(stream, ct).ConfigureAwait(false))
                 .Replace("-", "").ToLowerInvariant();
 
             return string.Equals(actualHash, expectedSha256.ToLowerInvariant(), StringComparison.OrdinalIgnoreCase);
@@ -406,6 +538,229 @@ public sealed class UpdateService : IDisposable
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// CJ-P2-11: runs the Authenticode gate immediately before msiexec launch.
+    /// Returns true when the update may proceed:
+    /// - signature valid and (no expected thumbprint configured, OR signer matches), or
+    /// - verification inconclusive AND no expected thumbprint configured
+    ///   (logged as an explicit warning — honest degradation for self-signed test builds).
+    /// Returns false when a thumbprint IS configured and the signature is
+    /// missing, invalid, or signed by a different publisher.
+    /// </summary>
+    private bool EvaluateAuthenticodeBeforeLaunch(string msiPath)
+    {
+        var expected = ExpectedPublisherThumbprint;
+        var valid = TryVerifyAuthenticode(msiPath, out var signerThumbprint, out var error);
+
+        if (valid)
+        {
+            if (expected is null)
+            {
+                BootLog.Info($"Authenticode: MSI signed OK (signer thumbprint {signerThumbprint}); " +
+                             "no expected publisher thumbprint configured — proceeding (CJ-P2-11 honest degradation).");
+                return true;
+            }
+            if (!string.Equals(signerThumbprint, expected, StringComparison.OrdinalIgnoreCase))
+            {
+                BootLog.Info($"Authenticode: signer thumbprint {signerThumbprint} does not match expected publisher " +
+                             $"{expected} — refusing to install update.");
+                return false;
+            }
+            BootLog.Info("Authenticode: signer thumbprint matches expected publisher — proceeding with update.");
+            return true;
+        }
+
+        if (expected is null)
+        {
+            BootLog.Info($"Authenticode: verification not conclusive ({error}); no expected publisher thumbprint " +
+                         "configured — proceeding with warning (self-signed test builds are permitted, CJ-P2-11).");
+            return true;
+        }
+
+        BootLog.Info($"Authenticode: verification failed ({error}) and an expected publisher thumbprint is " +
+                     "configured — refusing to install update.");
+        return false;
+    }
+
+    // ===== Authenticode verification (CJ-P2-11) — WinVerifyTrust P/Invoke =====
+
+    /// <summary>
+    /// WINTRUST_ACTION_GENERIC_VERIFY_V2 (Softpub.h): Authenticode policy provider.
+    /// </summary>
+    private static readonly Guid WinTrustActionGenericVerifyV2 =
+        new Guid("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
+
+    private const uint WTD_UI_NONE = 2;
+    private const uint WTD_REVOKE_NONE = 0;
+    private const uint WTD_CHOICE_FILE = 1;
+    private const uint WTD_STATEACTION_VERIFY = 1;
+    private const uint WTD_STATEACTION_CLOSE = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WINTRUST_FILE_INFO
+    {
+        public uint cbStruct;
+        public IntPtr pcwszFilePath;
+        public IntPtr hFile;
+        public IntPtr pgKnownSubject;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WINTRUST_DATA
+    {
+        public uint cbStruct;
+        public IntPtr pPolicyCallbackData;
+        public IntPtr pSIPClientData;
+        public uint dwUIChoice;
+        public uint fdwRevocationChecks;
+        public uint dwUnionChoice;
+        public IntPtr pFile;               // union: WINTRUST_FILE_INFO* when dwUnionChoice == WTD_CHOICE_FILE
+        public uint dwStateAction;
+        public IntPtr hWVTStateData;
+        public IntPtr pwszURLReference;
+        public uint dwProvFlags;
+        public uint dwUIContext;
+    }
+
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false)]
+    private static extern int WinVerifyTrust(
+        IntPtr hWnd,
+        [MarshalAs(UnmanagedType.LPStruct)] Guid pgActionID,
+        ref WINTRUST_DATA pWVTData);
+
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false)]
+    private static extern IntPtr WTHelperProvDataFromStateData(IntPtr hStateData);
+
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false)]
+    private static extern IntPtr WTHelperGetProvSignerFromChain(
+        IntPtr pProvData, int idxSigner, bool fCounterSigner, int idxCounterSigner);
+
+    /// <summary>
+    /// Verifies the Authenticode signature of <paramref name="filePath"/> with
+    /// WinVerifyTrust (wintrust.dll, no NuGet packages) and extracts the signer
+    /// certificate's SHA-1 thumbprint via the WinTrust helper chain.
+    /// Native offsets used to walk CRYPT_PROVIDER_SGNR -> pasCertChain (offset 24),
+    /// CRYPT_PROVIDER_CERT -> pCert (offset 8), CERT_CONTEXT -> pbCertEncoded (8),
+    /// cbCertEncoded (16) are the documented x64 layouts in wintrust.h.
+    /// </summary>
+    /// <returns>True when the file's signature is valid; signerThumbprint is the
+    /// signer certificate SHA-1 thumbprint (uppercase hex, no separators).</returns>
+    internal static bool TryVerifyAuthenticode(string filePath, out string? signerThumbprint, out string? error)
+    {
+        signerThumbprint = null;
+        error = null;
+
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        {
+            error = "file does not exist";
+            return false;
+        }
+
+        IntPtr pFilePath = IntPtr.Zero;
+        IntPtr pFileInfo = IntPtr.Zero;
+        try
+        {
+            pFilePath = Marshal.StringToHGlobalUni(filePath);
+            var fileInfo = new WINTRUST_FILE_INFO
+            {
+                cbStruct = (uint)Marshal.SizeOf<WINTRUST_FILE_INFO>(),
+                pcwszFilePath = pFilePath,
+                hFile = IntPtr.Zero,
+                pgKnownSubject = IntPtr.Zero
+            };
+            pFileInfo = Marshal.AllocHGlobal(Marshal.SizeOf<WINTRUST_FILE_INFO>());
+            Marshal.StructureToPtr(fileInfo, pFileInfo, fDeleteOld: false);
+
+            var data = new WINTRUST_DATA
+            {
+                cbStruct = (uint)Marshal.SizeOf<WINTRUST_DATA>(),
+                pPolicyCallbackData = IntPtr.Zero,
+                pSIPClientData = IntPtr.Zero,
+                dwUIChoice = WTD_UI_NONE,
+                fdwRevocationChecks = WTD_REVOKE_NONE,
+                dwUnionChoice = WTD_CHOICE_FILE,
+                pFile = pFileInfo,
+                dwStateAction = WTD_STATEACTION_VERIFY,
+                hWVTStateData = IntPtr.Zero,
+                pwszURLReference = IntPtr.Zero,
+                dwProvFlags = 0,
+                dwUIContext = 0
+            };
+
+            int hr = WinVerifyTrust(IntPtr.Zero, WinTrustActionGenericVerifyV2, ref data);
+
+            if (hr == 0)
+            {
+                // Extract the signer certificate thumbprint from the verify state.
+                signerThumbprint = ExtractSignerThumbprint(data.hWVTStateData);
+                if (signerThumbprint is null)
+                {
+                    error = "signature valid but signer certificate could not be extracted";
+                }
+            }
+            else
+            {
+                error = $"WinVerifyTrust failed with 0x{hr:X8}";
+            }
+
+            // Release the verify state regardless of outcome.
+            data.dwStateAction = WTD_STATEACTION_CLOSE;
+            _ = WinVerifyTrust(IntPtr.Zero, WinTrustActionGenericVerifyV2, ref data);
+
+            return hr == 0 && signerThumbprint is not null;
+        }
+        catch (Exception ex)
+        {
+            error = $"Authenticode check threw: {ex.Message}";
+            return false;
+        }
+        finally
+        {
+            if (pFileInfo != IntPtr.Zero) Marshal.FreeHGlobal(pFileInfo);
+            if (pFilePath != IntPtr.Zero) Marshal.FreeHGlobal(pFilePath);
+        }
+    }
+
+    /// <summary>
+    /// Walks the WinTrust provider state to the first signer certificate and
+    /// returns its SHA-1 thumbprint, or null when the chain cannot be walked.
+    /// </summary>
+    private static string? ExtractSignerThumbprint(IntPtr hWVTStateData)
+    {
+        if (hWVTStateData == IntPtr.Zero)
+            return null;
+
+        var pProvData = WTHelperProvDataFromStateData(hWVTStateData);
+        if (pProvData == IntPtr.Zero)
+            return null;
+
+        var pSigner = WTHelperGetProvSignerFromChain(pProvData, 0, fCounterSigner: false, idxCounterSigner: 0);
+        if (pSigner == IntPtr.Zero)
+            return null;
+
+        // CRYPT_PROVIDER_SGNR.pasCertChain. Field order per wintrust.h is
+        // cbStruct(0), sftVerifyAsOf(4..11, FILETIME is 4-aligned), csCertChain(12),
+        // pasCertChain(16 on x64). Verified empirically against kernel32.dll.
+        var pCertChain = Marshal.ReadIntPtr(pSigner, 16);
+        if (pCertChain == IntPtr.Zero)
+            return null;
+
+        // CRYPT_PROVIDER_CERT.pCert (offset 8) -> CERT_CONTEXT*
+        var pCertContext = Marshal.ReadIntPtr(pCertChain, 8);
+        if (pCertContext == IntPtr.Zero)
+            return null;
+
+        // CERT_CONTEXT: pbCertEncoded (offset 8), cbCertEncoded (offset 16)
+        var pbCertEncoded = Marshal.ReadIntPtr(pCertContext, 8);
+        var cbCertEncoded = Marshal.ReadInt32(pCertContext, 16);
+        if (pbCertEncoded == IntPtr.Zero || cbCertEncoded <= 0)
+            return null;
+
+        var der = new byte[cbCertEncoded];
+        Marshal.Copy(pbCertEncoded, der, 0, cbCertEncoded);
+        return Convert.ToHexString(SHA1.HashData(der));
     }
 
     /// <summary>
@@ -456,6 +811,8 @@ public sealed class UpdateService : IDisposable
             if (disposing)
             {
                 _httpClient?.Dispose();
+                if (_ownsDownloadHttpClient)
+                    _downloadHttpClient.Dispose();
             }
             _disposed = true;
         }
